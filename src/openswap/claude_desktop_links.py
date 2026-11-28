@@ -384,7 +384,7 @@ class DesktopSignInLinks:
         try:
             self.events.put_nowait((self.clock(), value))
         except queue.Full:
-            pass
+            _logger.info("Claude sign-in links: link_dropped reason=queue_full route=%s", link_route(value))
 
     def _needed(self):
         """True, False, or None when the store cannot say; only False releases."""
