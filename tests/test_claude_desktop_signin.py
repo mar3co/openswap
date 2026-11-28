@@ -199,7 +199,8 @@ def test_unbound_callback_asks_for_profile_without_exposing_link_or_claiming_aut
 
 
 @pytest.mark.parametrize("reason", ["cancel", "invalid", "busy", "disabled", "blocked", "archived", "expired", "closed"])
-def test_menu_guards_do_not_send_or_launch(menu, store, app, reason, monkeypatch):
+def test_menu_guards_do_not_send_or_launch(menu, store, app, reason, monkeypatch, caplog):
+    caplog.set_level("INFO", logger="openswap")
     p = store.add("Work")
     process_list(app, store, [] if reason == "closed" else [(33, p)])
     menu._app_factory = lambda: app
@@ -217,6 +218,9 @@ def test_menu_guards_do_not_send_or_launch(menu, store, app, reason, monkeypatch
     app.popen.assert_not_called()
     if reason == "closed":
         assert menu.show_error.call_args.args[0] == "Open the intended Claude profile and start again there."
+    if reason in {"busy", "disabled", "blocked", "expired"}:
+        assert "link_ignored" in caplog.text
+    assert "fixture-" not in caplog.text
 
 
 def test_discovery_runs_off_the_main_thread_and_holds_further_links(menu, store, app, monkeypatch):
