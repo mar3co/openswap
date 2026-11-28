@@ -480,6 +480,8 @@ class ClaudeDesktopMenu:
         inferred email, or the number of running profiles.
         """
         if self.busy or self.blocked() or not self.enabled() or not fresh():
+            _logger.info("Claude sign-in links: link_ignored busy=%s blocked=%s enabled=%s fresh=%s",
+                         self.busy, self.blocked(), self.enabled(), fresh())
             return
         from openswap.claude_desktop_signin import callback_link
         try:

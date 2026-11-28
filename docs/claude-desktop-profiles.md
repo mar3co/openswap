@@ -117,7 +117,7 @@ OpenSwap's data folder (`~/Library/Application Support/OpenSwap` on macOS).
 Failures include the operation, exception type and code locations, and numeric
 macOS error codes when available. Each Claude link OpenSwap handles is
 recorded with what happened to it: passed to Claude, repeated, refused, waiting
-for a profile choice, canceled, expired, dropped when OpenSwap quits or Desktop
+for a profile choice, ignored while OpenSwap is busy, canceled, expired, dropped when OpenSwap quits or Desktop
 features are turned off, or delivered to a profile (by profile
 ID and process). A link appears only as its kind (sign-in, connector, or Code
 connector) or as a known Claude host and route name, such as `code/continue`;
