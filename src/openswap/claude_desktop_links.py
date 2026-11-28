@@ -11,7 +11,6 @@ import hashlib
 import logging
 import os
 import queue
-import re
 import time
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -153,15 +152,23 @@ def claude_link(value):
         return False
 
 
-# claude:// hosts seen in Claude 7.37095.0; only these are named in the log.
-ROUTE_HOSTS = frozenset({"claude.ai", "code", "cowork", "login", "resume"})
+# claude:// hosts and first path segments in Claude 7.37095.0's link handler;
+# only these are named in the log.
+ROUTE_HOSTS = frozenset({"claude.ai", "code", "cowork", "debug-handoff", "hotkey", "login", "preview",
+                         "resume", "sable-otter", "simulator"})
+ROUTE_SEGMENTS = frozenset({
+    "", "admin-settings", "artifact", "chat", "claude-code-desktop", "code", "continue", "cowork", "create",
+    "customize", "design", "directory", "epitaxy", "google-auth", "local_sessions", "magic-link",
+    "mcp-auth-callback", "needs-input", "new", "project", "resume", "scheduled-task", "settings",
+    "shared-artifact", "space", "sso-callback", "task", "tasks",
+})
 
 
 def link_route(value):
     """A short label for where a link points, safe to log.
 
     Recognized callbacks are named by kind only. Anything else is named by a
-    known Claude host and a word-only first path segment; any other host or
+    known Claude host and a known first path segment; any other host or
     segment, which could be a token or ID, is "other".
     """
     try:
@@ -174,7 +181,7 @@ def link_route(value):
             return "unparsable"
         if host not in ROUTE_HOSTS:
             return "other"
-        return f"{host}/{segment}" if re.fullmatch(r"[a-z-]{0,32}", segment) else f"{host}/other"
+        return f"{host}/{segment if segment in ROUTE_SEGMENTS else 'other'}"
     if kind == "connector":
         return "connector_sdk" if urlsplit(value).path == "/mcp-auth-callback/sdk" else "connector"
     return kind
@@ -566,6 +573,7 @@ class DesktopSignInLinks:
             except queue.Empty:
                 break
             if self.clock() - item[0] > MAX_AGE:
+                _logger.info("Claude sign-in links: link_expired route=%s", link_route(item[1]))
                 continue
             if ordinary_link(item[1]):
                 try:
@@ -577,6 +585,8 @@ class DesktopSignInLinks:
                     _logger.info("Claude sign-in links: link_forwarded route=%s", link_route(item[1]))
             elif keep_callbacks:
                 live.append(item)
+            else:
+                _logger.info("Claude sign-in links: link_dropped route=%s", link_route(item[1]))
         for item in live:
             try:
                 self.events.put_nowait(item)
