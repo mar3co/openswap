@@ -13,6 +13,10 @@ opensoft.me/swap/changelog shows this file.
 
 ## Unreleased
 
+### Improved
+
+- OpenSwap's log now records where each Claude sign-in or app-connection link went, including which profile it was sent to, so a sign-in that lands in the wrong place can be traced. Links never appear in the log in full.
+
 ### Fixed
 
 - A Claude Desktop or VS Code turn you stop with Esc, or that ends on an API error, now shows on your iPhone and Apple Watch once the session has waited a minute, as a finished turn does.

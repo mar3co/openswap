@@ -115,7 +115,12 @@ once it can be read, or says that automatic sign-in could not be set up.
 Sign-in link setup and Reconnect outcomes are recorded in `openswap.log` in
 OpenSwap's data folder (`~/Library/Application Support/OpenSwap` on macOS).
 Failures include the operation, exception type and code locations, and numeric
-macOS error codes when available. Repeated profile-store read failures are
+macOS error codes when available. Each Claude link OpenSwap handles is
+recorded with what happened to it: passed to Claude, repeated, refused, waiting
+for a profile choice, canceled, expired, or delivered to a profile (by profile
+ID and process). A link appears only as its kind (sign-in, connector, or Code
+connector) or as a known Claude host and route name, such as `code/continue`;
+anything else is logged as `other`. Repeated profile-store read failures are
 logged once until the store recovers or the error changes. These diagnostics
 exclude callback URLs, credentials, exception messages and native error details
 that could contain a sign-in link.

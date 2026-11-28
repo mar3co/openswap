@@ -11,6 +11,7 @@ import hashlib
 import logging
 import os
 import queue
+import re
 import time
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -150,6 +151,33 @@ def claude_link(value):
         return urlsplit(value).scheme == "claude"
     except ValueError:
         return False
+
+
+# claude:// hosts seen in Claude 7.37095.0; only these are named in the log.
+ROUTE_HOSTS = frozenset({"claude.ai", "code", "cowork", "login", "resume"})
+
+
+def link_route(value):
+    """A short label for where a link points, safe to log.
+
+    Recognized callbacks are named by kind only. Anything else is named by a
+    known Claude host and a word-only first path segment; any other host or
+    segment, which could be a token or ID, is "other".
+    """
+    try:
+        _, kind = callback_link(value)
+    except ClaudeDesktopError:
+        try:
+            parsed = urlsplit(value)
+            host, segment = parsed.hostname, parsed.path.lstrip("/").split("/", 1)[0]
+        except ValueError:
+            return "unparsable"
+        if host not in ROUTE_HOSTS:
+            return "other"
+        return f"{host}/{segment}" if re.fullmatch(r"[a-z-]{0,32}", segment) else f"{host}/other"
+    if kind == "connector":
+        return "connector_sdk" if urlsplit(value).path == "/mcp-auth-callback/sdk" else "connector"
+    return kind
 
 
 def ordinary_link(value):
@@ -545,6 +573,8 @@ class DesktopSignInLinks:
                 except Exception as exc:
                     log_failure("forward_failed", exc)
                     self.show_error("Could not open the Claude link. Start again from the intended profile.")
+                else:
+                    _logger.info("Claude sign-in links: link_forwarded route=%s", link_route(item[1]))
             elif keep_callbacks:
                 live.append(item)
         for item in live:
@@ -613,19 +643,21 @@ class DesktopSignInLinks:
             try:
                 callback_link(value)
             except ClaudeDesktopError:
-                log_failure("callback_unsupported")
+                _logger.warning("Claude sign-in links: callback_unsupported route=%s", link_route(value))
                 self.show_error("This Claude link is not supported. Start again from the intended Claude profile.")
                 return
             # One-time callbacks are deduplicated; ordinary links were forwarded by the sift.
             self.seen = {key: at for key, at in self.seen.items() if now - at < MAX_AGE}
             digest = hashlib.sha256(value.encode("ascii")).digest()
             if digest in self.seen:
+                _logger.info("Claude sign-in links: link_duplicate route=%s", link_route(value))
                 return
             self.seen[digest] = now
             if not self.enabled() or self.stopping:
                 log_failure("callback_while_disabled")
                 self.show_error("Open the Claude Desktop tab and start again from the intended profile.")
                 return
+            _logger.info("Claude sign-in links: link_received route=%s", link_route(value))
             self.dispatching = True
             try:
                 self.receive_signin(value, lambda: self.clock() - received <= MAX_AGE)

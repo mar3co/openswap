@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 import time
@@ -14,6 +15,8 @@ from openswap.exceptions import ClaudeSwitchError
 from openswap.claude_desktop_monitor import PAUSED_STATUS, ProfileIdentityMonitor
 
 RELAUNCH_TRIES = 3
+
+_logger = logging.getLogger("openswap")
 
 
 def focus_profile(pid: int) -> None:
@@ -547,12 +550,14 @@ class ClaudeDesktopMenu:
         value, fresh = held
         connector, candidates = result["connector"], result["candidates"]
         if not fresh():
+            _logger.info("Claude sign-in links: link_expired")
             self.show_error("This link expired. Start again from the intended Claude profile.")
             return
         if self.blocked() or self._signin_stopped():
             return
         unchecked = result["default_unchecked"] or result["managed_unchecked"]
         if not candidates:
+            _logger.info("Claude sign-in links: link_no_open_profile unchecked=%s", unchecked)
             self.show_error("Could not check the open Claude profiles. Start again from the intended Claude profile."
                             if unchecked else "Open the intended Claude profile and start again there.")
             return
@@ -570,13 +575,16 @@ class ClaudeDesktopMenu:
                                        choices=placeholder + [p.name for p, _ in candidates], selected=0,
                                        ok="Continue", cancel="Cancel")
             if response.clicked != 1:
+                _logger.info("Claude sign-in links: link_choice_cancelled")
                 return
             choice = response.choice - len(placeholder)
             if 0 <= choice < len(candidates):
                 break
             if not (placeholder and response.choice == 0):
+                _logger.info("Claude sign-in links: link_choice_cancelled")
                 return
         if not fresh():
+            _logger.info("Claude sign-in links: link_expired")
             self.show_error("This link expired. Start again from the intended Claude profile.")
             return
         if self.busy or self.blocked() or not self.enabled():
@@ -593,7 +601,9 @@ class ClaudeDesktopMenu:
                 result = finish_signin(self.store, profile.id, value, app=self._app_factory(),
                                        sender=self.signin_sender, expected_pid=pid)
                 self._results.put((result, None))
-            except Exception:
+            except Exception as exc:
+                from openswap.claude_desktop_links import log_failure
+                log_failure("delivery_failed", exc)
                 # A callback is a credential. Keep native error details and the
                 # callback out of UI errors, result queues and logs.
                 self._results.put((None, ClaudeDesktopError(
@@ -985,6 +995,9 @@ class ClaudeDesktopMenu:
             focus_profile(result["pid"])
         except Exception:
             pass  # opening succeeded; focus failure is not a login failure
+        if result.get("state") in {"connector_sent", "signin_sent"}:
+            _logger.info("Claude sign-in links: link_delivered state=%s profile=%s kind=%s pid=%s",
+                         result["state"], result["profile"]["id"], result["profile"]["kind"], result["pid"])
         if result.get("state") == "connector_sent":
             self._notify("Connection link sent", f"Check the connection in {result['profile']['name']}.")
             return

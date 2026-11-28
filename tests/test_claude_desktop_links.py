@@ -6,7 +6,7 @@ from unittest.mock import Mock, call
 import pytest
 
 from openswap.claude_desktop_links import (
-    DesktopSignInLinks, MAX_AGE, OWNERSHIP_CHECK, OWNERSHIP_LOST, PAUSED, RECHECK, SETUP_FAILED, RESTORE_TIMEOUT, claim_step, ordinary_link, ownership_lost)
+    DesktopSignInLinks, MAX_AGE, OWNERSHIP_CHECK, OWNERSHIP_LOST, PAUSED, RECHECK, SETUP_FAILED, RESTORE_TIMEOUT, claim_step, link_route, ordinary_link, ownership_lost)
 from tests.test_claude_desktop_signin import GOOGLE, MAGIC, SSO
 
 
@@ -1055,3 +1055,23 @@ def test_a_pause_from_an_earlier_run_is_explained_once_and_never_claims(env, sta
         relaunch(e)
     assert e.native.requests == []
     assert e.error.call_args_list == ([((PAUSED,),)] if notice else [])
+
+
+@pytest.mark.parametrize(("link", "route"), [
+    (GOOGLE, "signin"),
+    (MAGIC, "signin"),
+    ("claude://claude.ai/mcp-auth-callback/sdk?code=secret&state=s", "connector_sdk"),
+    ("claude://claude.ai/mcp-auth-callback/abc-123?step=finish", "connector"),
+    ("claude://code/continue?session=local_secret", "code/continue"),
+    ("claude://claude.ai/artifact/private-id", "claude.ai/artifact"),
+    ("claude://user:secret@claude.ai/new", "claude.ai/new"),
+    ("claude://claude.ai/oauth/token=secret", "claude.ai/oauth"),
+    ("claude://claude.ai/a%2Fsecret", "claude.ai/other"),
+    ("claude://claude.ai/0123456789abcdef", "claude.ai/other"),
+    ("claude:SECRETTOKEN", "other"),
+    ("claude:///abcdef", "other"),
+    ("claude://abcdefsecrettoken1234/x", "other"),
+    ("claude://[bad/x", "unparsable"),
+])
+def test_link_route_names_where_a_link_points_without_its_payload(link, route):
+    assert link_route(link) == route
