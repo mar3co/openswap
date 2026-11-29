@@ -438,6 +438,8 @@ def _codex_notice(event: str, raw: bytes) -> dict | None:
         else:
             notice["tool_key"] = tool_key(tool_input)
     elif event == "Stop":
+        if isinstance(data.get("turn_id"), str) and data["turn_id"]:
+            notice["tool_key"] = tool_key(data["turn_id"])
         message = masked_text(data.get("last_assistant_message"), DETAIL_CAPS["last_message"])
         if message:
             notice["last_message"] = message

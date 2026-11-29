@@ -154,6 +154,8 @@ The command-line executable is `openswap`.
 Remote tasks are off by default, and jobs do not run until you pass the live check and enable live execution on this Mac; the pairing, account and folder setup is described in [the worker protocol doc](docs/worker-protocol.md#choosing-the-account-and-research-folders) and the live steps in [Running jobs live](docs/worker-protocol.md#running-jobs-live-codex).
 Pairing does not start the worker: the portal shows the Mac Offline until you run `openswap worker enable` (or turn on Settings → Remote → **Local worker**). On a terminal, `pair` asks whether to start it now; `openswap worker status` says so while the Mac is paired but the worker is off.
 
+To answer a running Codex session from an iPhone or Apple Watch, connect the session to the local Codex app server and enable replies on the paired Mac. [Codex setup and supported replies](docs/worker-protocol.md#answering-codex-from-a-phone-or-watch).
+
 `openswap help` lists the main commands. Full list: [CLI reference](https://github.com/mar3co/openswap/wiki/CLI-Reference).
 
 The main tabs are **Claude Code** and **Codex**. Enabling Desktop features adds

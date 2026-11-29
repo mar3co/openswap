@@ -1644,3 +1644,29 @@ def test_f2_a_queued_prompts_waiting_never_keeps_an_allow_open_after_its_subagen
     env.store.tick()
     assert env.closes() == {x.id: "answered_on_mac"} and z in env.store._items
     assert env.outcomes() == {"r1": "sent"}
+
+def test_codex_question_uses_the_normal_report_reply_and_ack_path(env, monkeypatch):
+    from openswap.worker.codex_replies import CodexReplies
+
+    bridge = CodexReplies(env.home)
+    env.store.codex = bridge
+    bridge.threads[SESSION] = ("/work", "turn", False)
+    monkeypatch.setattr(bridge, "poll", lambda wanted: None)
+    sent = []
+    monkeypatch.setattr(bridge, "_write", sent.append)
+    bridge._receive({"method": "item/tool/requestUserInput", "id": 17, "params": {
+        "threadId": SESSION, "turnId": "turn", "itemId": "call",
+        "questions": [{"id": "format", "header": "Format", "question": "Which format?",
+                       "options": [{"label": "Text"}, {"label": "JSON"}]}]}})
+    env.store.tick()
+    env.clock.now += 8
+    env.store.tick()
+    item, = env.report()["items"]
+    assert item["actions"] == ["answer"] and item["provider"] == "codex"
+    for _ in range(2):
+        env.reply(item["id"], "answer", answers=[{"question": 0, "option": 1}])
+    assert sent == [{"id": 17, "result": {"answers": {"format": {"answers": ["JSON"]}}}}]
+    assert env.outcomes() == {"r1": "sent"}
+    bridge._receive({"method": "serverRequest/resolved", "params": {"threadId": SESSION, "requestId": 17}})
+    env.store.tick()
+    assert not env.report()["items"]

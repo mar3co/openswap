@@ -828,6 +828,10 @@ def remote_attention_rows(worker_status: dict, *, enabled: bool) -> list[dict]:
     codex = CODEX_HOOKS_STATUS.get(switches.get("codex"))
     if notices and codex:
         rows.append(_remote_hint("remote_attention_codex", codex))
+    if notices and switches.get("replies") is True:
+        rows.append(_remote_hint("remote_attention_codex_replies",
+            "For Codex replies, run codex app-server daemon start on this Mac, then start your session "
+            "with codex --remote unix:// in the project folder."))
     launcher = switches.get("launcher")
     if notices and switches.get("replies") is True and isinstance(launcher, str):
         rows.append(_remote_hint("remote_attention_replies_note", REMOTE_REPLIES_HOW.format(launcher=launcher)))
