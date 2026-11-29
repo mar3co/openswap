@@ -1820,7 +1820,8 @@ def test_codex_hook_entry_point_sends_the_notice(monkeypatch, capsys):
     code, took = _run_main(monkeypatch, ["codex", "Stop"], stdin)
     assert (code, capsys.readouterr()) == (0, ("", "")) and took < 1
     assert [{k: v for k, v in n.items() if k != "at"} for n in sent] == [
-        {"provider": "codex", "event": "Stop", "session_id": THREAD, "cwd": "/r", "last_message": "Done"}]
+        {"provider": "codex", "event": "Stop", "session_id": THREAD, "cwd": "/r", "last_message": "Done",
+         "tool_key": attention.tool_key("t")}]
 
 
 def test_codex_hook_hash_is_the_one_codex_records():

@@ -1792,7 +1792,7 @@ def _attention_store(backup_root: Path):
     except Exception:
         logger.warning("Session notice hooks could not be checked", exc_info=True)
     mac = sys.platform == "darwin"
-    return AttentionStore(backup_root, enabled=notices,
+    store = AttentionStore(backup_root, enabled=notices,
                           records=_session_records(backup_root),
                           codex_answers=lambda threads: read_codex_answers([codex_home()], threads),
                           switches=lambda: load_attention_settings(backup_root),
@@ -1800,6 +1800,11 @@ def _attention_store(backup_root: Path):
                           install=lambda: hooks.reconcile(backup_root, installs_only=True),
                           idle_seconds=read_idle_seconds if mac else None,
                           owns_console=owns_console if mac else None)
+    if mac:
+        from openswap.worker.codex_replies import CodexReplies
+
+        store.codex = CodexReplies(codex_home())
+    return store
 
 
 def _session_records(backup_root: Path):

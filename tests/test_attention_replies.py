@@ -1644,3 +1644,125 @@ def test_f2_a_queued_prompts_waiting_never_keeps_an_allow_open_after_its_subagen
     env.store.tick()
     assert env.closes() == {x.id: "answered_on_mac"} and z in env.store._items
     assert env.outcomes() == {"r1": "sent"}
+
+def test_codex_question_uses_the_normal_report_reply_and_ack_path(env, monkeypatch):
+    from openswap.worker.codex_replies import CodexReplies
+
+    bridge = CodexReplies(env.home)
+    env.store.codex = bridge
+    bridge.threads[SESSION] = ("/work", "turn", False)
+    monkeypatch.setattr(bridge, "poll", lambda wanted: None)
+    sent = []
+    monkeypatch.setattr(bridge, "_write", sent.append)
+    bridge._receive({"method": "item/tool/requestUserInput", "id": 17, "params": {
+        "threadId": SESSION, "turnId": "turn", "itemId": "call",
+        "questions": [{"id": "format", "header": "Format", "question": "Which format?",
+                       "options": [{"label": "Text"}, {"label": "JSON"}]}]}})
+    env.store.tick()
+    env.clock.now += 8
+    env.store.tick()
+    item, = env.report()["items"]
+    assert item["actions"] == ["answer"] and item["provider"] == "codex"
+    for _ in range(2):
+        env.reply(item["id"], "answer", answers=[{"question": 0, "option": 1}])
+    assert sent == [{"id": 17, "result": {"answers": {"format": {"answers": ["JSON"]}}}}]
+    assert env.outcomes() == {"r1": "sent"}
+    bridge._receive({"method": "serverRequest/resolved", "params": {"threadId": SESSION, "requestId": 17}})
+    env.store.tick()
+    assert not env.report()["items"]
+
+
+@pytest.mark.parametrize("hook_first", [True, False])
+def test_one_codex_permission_for_the_hook_and_app_server(env, monkeypatch, hook_first):
+    from openswap.worker.codex_replies import CodexReplies
+
+    bridge = env.store.codex = CodexReplies(env.home)
+    bridge.threads[SESSION] = ("/work", "turn", False)
+    monkeypatch.setattr(bridge, "poll", lambda wanted: None)
+    hook = validate_notice(attention._codex_notice("PermissionRequest", json.dumps({
+        "session_id": SESSION, "cwd": "/work", "turn_id": "turn", "tool_name": "Bash",
+        "tool_input": {"command": "npm test", "description": "Run the tests"},
+    }).encode()))
+    # Independent transports can arrive in either order, even after the first one was published.
+    def rpc():
+        bridge._receive({"method": "item/commandExecution/requestApproval", "id": 17, "params": {
+            "threadId": SESSION, "turnId": "turn", "itemId": "call", "command": "/bin/zsh -lc npm test",
+            "cwd": "/work"}})
+        env.store.tick()
+    def notice():
+        env.store.notice(hook)
+    first, second = (notice, rpc) if hook_first else (rpc, notice)
+    first()
+    env.clock.now += 8
+    env.store.tick()
+    before, = env.report()["items"]
+    second()
+    env.store.tick()
+    after, = env.report()["items"]
+    assert before["id"] == after["id"]
+    assert after["actions"] == ["allow", "deny"]
+    assert after["detail"]["description"] == "/bin/zsh -lc npm test"
+    if hook_first:
+        assert before["actions"] == [] and before["created_at"] != after["created_at"]
+
+
+@pytest.mark.parametrize("outcome", ["accepted", "rejected", "new_turn", "lost_before", "lost_after"])
+def test_codex_followup_waits_for_the_matching_turn_and_the_server_response(env, monkeypatch, outcome):
+    from openswap.worker.codex_replies import CodexReplies
+
+    bridge = env.store.codex = CodexReplies(env.home)
+    bridge.threads[SESSION] = ("/work", "turn", True)
+    monkeypatch.setattr(bridge, "poll", lambda wanted: None)
+    written = []
+    monkeypatch.setattr(bridge, "_write", written.append)
+    env.store.notice({"provider": "codex", "event": "Stop", "session_id": SESSION, "cwd": "/work",
+                      "tool_key": attention.tool_key("turn")})
+    env.clock.now += 600
+    env.store.tick()
+    item, = env.report()["items"]
+    assert item["actions"] == ["message"]
+    env.reply(item["id"], "message", text="Continue")
+    assert env.outcomes() == {}  # a heartbeat must not fix the outcome before the native RPC answers
+    assert [request["method"] for request in written] == ["thread/turns/list"]
+    if outcome == "lost_before":
+        bridge.close()
+        assert env.outcomes() == {"r1": "refused"}
+        return
+    latest = "newer" if outcome == "new_turn" else "turn"
+    bridge._receive({"id": written[0]["id"], "result": {"data": [{"id": latest, "status": "completed"}]}})
+    if outcome == "new_turn":
+        assert len(written) == 1 and env.outcomes() == {"r1": "refused"}
+        return
+    assert written[1]["method"] == "turn/start" and env.outcomes() == {}
+    if outcome == "lost_after":
+        bridge.close()
+        assert env.outcomes() == {"r1": "sent"}
+    elif outcome == "accepted":
+        bridge._receive({"id": written[1]["id"], "result": {"turn": {"id": "next"}}})
+        assert env.outcomes() == {"r1": "applied"}
+    else:
+        bridge._receive({"id": written[1]["id"], "error": {"code": -32600}})
+        assert env.outcomes() == {"r1": "refused"}
+
+
+def test_codex_uncertain_approval_write_cannot_be_sent_twice(env, monkeypatch):
+    from openswap.worker.codex_replies import CodexReplies
+
+    bridge = env.store.codex = CodexReplies(env.home)
+    bridge.threads[SESSION] = ("/work", "turn", False)
+    monkeypatch.setattr(bridge, "poll", lambda wanted: None)
+    frames = []
+    def uncertain_write(frame):
+        frames.append(frame)
+        raise OSError("disconnected during write")
+    monkeypatch.setattr(bridge, "_write", uncertain_write)
+    bridge._receive({"method": "item/commandExecution/requestApproval", "id": 19, "params": {
+        "threadId": SESSION, "turnId": "turn", "itemId": "call", "command": "npm test", "cwd": "/work"}})
+    env.store.tick()
+    env.clock.now += 8
+    env.store.tick()
+    item, = env.report()["items"]
+    env.reply(item["id"], "allow")
+    env.reply(item["id"], "allow", offered=False)
+    assert env.outcomes() == {"r1": "sent"} and len(frames) == 1
+    assert env.report()["items"][0]["actions"] == []

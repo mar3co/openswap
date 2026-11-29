@@ -391,7 +391,7 @@ _CLAUDE_FIELDS = {"provider", "event", "session_id", "cwd", "at", "pid", "entryp
                   "tool_key", "description", "questions", "notification_type", "last_message", "prompt_kind",
                   "preview_key", "answers", "reply", "answerable"}
 _CODEX_FIELDS = {"provider", "event", "session_id", "cwd", "at", "pid", "agent_id", "tool_name", "tool_key",
-                 "description", "last_message"}
+                 "description", "last_message", "preview_key"}
 PROMPT_KINDS = frozenset({"channel", "task", "end", "local"})
 # The token a delivered message carries back in its channel turn's tag.
 REPLY_TOKEN = re.compile(r"[a-z0-9]{1,32}")
@@ -822,6 +822,7 @@ class AttentionStore:
         # The session files: ``records()`` reads them as (records, complete).
         self._read_records = records
         # Codex's log: ``codex_answers(threads)`` as ``read_codex_answers``.
+        self.codex = None  # optional app-server connection, driven by the attention thread
         self._read_codex_answers = codex_answers
         self._codex_seen: dict[str, float] = {}  # Codex log rows already applied, with their times
         self._records: dict[str, list[SessionRecord]] = {}  # by session ID: its live processes' records
@@ -1548,11 +1549,19 @@ class AttentionStore:
         subagent and no hook for its own helper threads), so they open and
         close that thread's items only; a subagent's approval is its own."""
         event, thread, at = notice["event"], notice["session_id"], self._at(notice)
-        mine = [i for i in self._items if i.provider == "codex" and i.session == thread]
+        mine = [i for i in self._items if i.provider == "codex" and i.session == thread and i.entrypoint != "codex-rpc"]
         own = [i for i in mine if i.agent == notice.get("agent_id", "")]
         prompts = [i for i in own if i.kind == "permission"]
         tool_name = notice.get("tool_name", "")
         if event == "PermissionRequest":
+            # A native prompt can arrive before this async hook. Pair one hook with one request.
+            key = notice.get("preview_key")
+            if key and not notice.get("agent_id"):
+                native = next((i for i in self._items if i.entrypoint == "codex-rpc" and i.session == thread
+                               and i.preview_key == key and not i.tool_name), None)
+                if native is not None:
+                    native.tool_name = tool_name
+                    return True
             self._open("permission", "codex", thread, notice, published=False, tool_name=tool_name,
                        tool_key=notice.get("tool_key", ""),
                        detail={"tool_name": tool_name, "description": notice.get("description", "")})
@@ -1570,7 +1579,7 @@ class AttentionStore:
                 return changed  # a late Stop of an earlier turn
             finished = [i for i in own if i.kind == "finished"]
             self._close(finished, "superseded")
-            self._open("finished", "codex", thread, notice, published=False,
+            self._open("finished", "codex", thread, notice, published=False, tool_key=notice.get("tool_key", ""),
                        detail={"last_message": notice.get("last_message", "")})
             if not publishes and any(i.published for i in finished):
                 # A turn replacing one the phone dropped is decided as soon as the settings read again.
@@ -1619,7 +1628,7 @@ class AttentionStore:
         with self._lock:
             threads: dict[str, float] = {}
             for item in self._items:
-                if item.provider == "codex" and item.kind == "permission":
+                if item.provider == "codex" and item.kind == "permission" and item.entrypoint != "codex-rpc":
                     thread = item.agent or item.session
                     threads[thread] = min(item.created_at, threads.get(thread, math.inf))
             if not threads:
@@ -1637,7 +1646,7 @@ class AttentionStore:
                     if row in self._codex_seen:
                         continue
                     self._codex_seen[row] = at
-                    asked = sorted((i for i in self._items if i.provider == "codex" and i.kind == "permission"
+                    asked = sorted((i for i in self._items if i.provider == "codex" and i.kind == "permission" and i.entrypoint != "codex-rpc"
                                     and (i.agent or i.session) == thread and i.created_at <= at
                                     and i not in answered), key=lambda i: i.created_at)
                     answered.extend(asked[:1])
@@ -1769,11 +1778,46 @@ class AttentionStore:
             if changed:
                 self._commit()
 
+    def _poll_codex(self):
+        switches = self.switches()
+        with self._lock:
+            cutoff = self.clock() - CODEX_ITEM_SECONDS
+            wanted = {s for s, at in self._prompted.items() if isinstance(s, str) and at > cutoff}
+            wanted.update(i.session for i in self._items if i.provider == "codex" and not i.agent
+                          and i.entrypoint != "codex-rpc" and i.created_at > cutoff)
+        self.codex.poll(wanted if switches.readable and switches.notices and switches.replies else set())
+        with self._lock:
+            native = {i.tool_key: i for i in self._items if i.entrypoint == "codex-rpc"}
+            gone = [i for key, i in native.items() if key not in self.codex.prompts]
+            disconnected = [i for i in gone if i.session not in self.codex.threads or i.id in self._sent]
+            changed = self._close(disconnected, "unknown")
+            changed = self._close([i for i in gone if i not in disconnected], "answered_on_mac") or changed
+            for key, prompt in self.codex.prompts.items():
+                if key not in native:
+                    cwd = self.codex.threads[prompt.thread][0]
+                    # If the hook has already announced this command, keep its public occurrence ID.
+                    hook = next((i for i in self._items if prompt.hook_key and i.provider == "codex"
+                                 and i.session == prompt.thread and not i.agent and i.kind == "permission"
+                                 and i.entrypoint != "codex-rpc" and i.preview_key == prompt.hook_key), None)
+                    if hook is None:
+                        self._open(prompt.kind, "codex", prompt.thread,
+                                   {"cwd": cwd, "entrypoint": "codex-rpc", "preview_key": prompt.hook_key},
+                                   published=False, tool_key=key, detail=prompt.detail)
+                    else:
+                        hook.entrypoint, hook.tool_key, hook.detail = "codex-rpc", key, prompt.detail
+                        # Mobile caches detail by item, kind and creation timestamp.
+                        hook.created_at = max(self.clock(), hook.created_at + 0.001)
+                    changed = True
+            if changed:
+                self._commit()
+
     def tick(self) -> None:
         """Close the answers whose grace has passed; end the Codex items whose
         process ended, expire old ones, and decide (``_settle``) those still
         open after their wait along with those already held. Replies or notices
         turned off release every waiting hook, without a reply."""
+        if self.codex is not None:
+            self._poll_codex()
         with self._lock:
             waiting = [w for w in self._waiters + self._wakers if not w.done.is_set()]
         if waiting:
@@ -2457,6 +2501,12 @@ class AttentionStore:
         file says ``idle`` while its one wake hook can take a message
         (``_waker``). Allow only while details are on and show the very call it
         would allow, never for a withheld call (``_withheld``)."""
+        if item.provider == "codex":
+            if (self.codex is None or not switches.notices or not switches.replies or not item.published
+                    or item.id in self._sent or item.id in self._unknown):
+                return []
+            return [a for a in self.codex.actions(item) if switches.details or
+                    a == "deny" or (a == "message" and item.kind == "finished")]
         if (not (switches.notices and switches.replies) or item.provider != "claude" or not item.published
                 or item.id in self._unknown or not self._alone(item) or self._unsure(item)):
             return []
@@ -2615,6 +2665,8 @@ class AttentionStore:
         own process may have been seen for it, and the record that the reply
         was handled must be saved first; returns the outcome, or None once
         ``sent`` was recorded here."""
+        if item.provider == "codex":
+            return self._deliver_codex(reply, item, until)
         action = reply["action"]
         with self._lock:
             hook = self._hook_replies(item)
@@ -2713,6 +2765,53 @@ class AttentionStore:
             else:
                 with self._lock:
                     self._not_handed_over(reply["id"])
+        return None
+
+    def _deliver_codex(self, reply, item, until):
+        reply_id = reply["id"]
+        with self._lock:
+            if item not in self._items or reply["action"] not in self._actions(item, self.switches()):
+                return "item_closed"
+            self._sent[item.id] = Sent(reply_id, reply["action"], self.clock())
+            self._inflight[reply_id] = item.id
+            self._record(reply_id, "sent", until, queue=False)
+            try:
+                self._save()
+            except OSError:
+                self._not_handed_over(reply_id)
+                return "refused"
+
+        def completed(accepted):
+            if accepted is None:
+                self.handed_over(reply_id)
+                return
+            with self._lock:
+                if accepted:
+                    self._inflight.pop(reply_id, None)
+                    self._record(reply_id, "applied")
+                    if item in self._items:
+                        self._close([item], "answered_from_watch", won=[item])
+                    self._commit()
+                else:
+                    self._not_handed_over(reply_id)
+        def can_send():
+            switches = self.switches()
+            with self._lock:
+                return (switches.readable and switches.notices and switches.replies and item in self._items
+                        and self.clock() < until - HANDLED_KEEP_SECONDS)
+        try:
+            sent = self.codex.send(item, reply, completed, can_send)
+        except OSError:
+            # A socket write can fail after delivery. Keep the durable reservation.
+            completed(None)
+            return None
+        except (ValueError, KeyError, IndexError):
+            sent = False
+        if not sent:
+            completed(False)
+        elif item.entrypoint == "codex-rpc":
+            completed(None)  # JSON-RPC replies themselves receive no acknowledgment
+        # A turn/start will acknowledge, or close() will settle its uncertain delivery.
         return None
 
     def handed_over(self, reply_id: str) -> None:

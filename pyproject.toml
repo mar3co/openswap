@@ -11,6 +11,7 @@ dependencies = [
     # fallback and the legacy purge sweep no-ops when it's absent.
     "keyring>=25.0.0; sys_platform == 'win32'",
     "truststore>=0.10.4",
+    "websockets>=15,<17; sys_platform == 'darwin'",
 ]
 authors = [{name = "OpenSoft"}]
 license = {text = "MIT"}

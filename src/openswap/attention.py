@@ -257,6 +257,11 @@ def tool_key(tool_input: object) -> str:
     return hashlib.sha256(encoded.encode("utf-8", "surrogatepass")).hexdigest()[:32]
 
 
+def codex_command_key(turn: object, command: object) -> str:
+    """Match a Bash permission hook to its app-server request without exporting the command."""
+    return tool_key([turn, command]) if isinstance(turn, str) and turn and isinstance(command, str) and command else ""
+
+
 def question_key(tool_input: object) -> str:
     """``tool_key`` for ``AskUserQuestion``: of its questions only, since the
     answers join its input by ``PostToolUse``."""
@@ -431,6 +436,8 @@ def _codex_notice(event: str, raw: bytes) -> dict | None:
         if isinstance(tool_input, dict):
             notice["tool_key"] = tool_key({k: v for k, v in tool_input.items() if k != "description"})
             if event == "PermissionRequest":
+                if tool_name == "Bash" and (key := codex_command_key(data.get("turn_id"), tool_input.get("command"))):
+                    notice["preview_key"] = key
                 description = (PREVIEW_WITHHELD if holds_credential(tool_input)
                                else masked_text(tool_input.get("description"), DETAIL_CAPS["description"]))
                 if description:
@@ -438,6 +445,8 @@ def _codex_notice(event: str, raw: bytes) -> dict | None:
         else:
             notice["tool_key"] = tool_key(tool_input)
     elif event == "Stop":
+        if isinstance(data.get("turn_id"), str) and data["turn_id"]:
+            notice["tool_key"] = tool_key(data["turn_id"])
         message = masked_text(data.get("last_assistant_message"), DETAIL_CAPS["last_message"])
         if message:
             notice["last_message"] = message

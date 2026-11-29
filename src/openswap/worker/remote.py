@@ -356,6 +356,9 @@ def run_attention(runtime, stop_event: threading.Event, current) -> None:
             log_limited("attention_loop", "Session notices pass failed: %s", exc)
             continue
 
+    if getattr(store, "codex", None) is not None:
+        store.codex.close()
+
 
 class RemoteClient:
     """Heartbeats on one thread; admission and durable upload replay on another.

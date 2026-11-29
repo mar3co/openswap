@@ -1796,6 +1796,14 @@ turn only, never one from an earlier turn. Open items survive a worker restart
 (`worker/attention.json` under the backup root, owner-only) and are checked
 against the session files and Claude Code processes when it starts.
 
+#### Answering Codex from a phone or Watch
+
+On the paired Mac, enable **Tell me when a session needs me** and **Allow replies from my phone and watch** in **Settings → Remote → Sessions**. Enable **Send details** to review commands and question options. Trust the OpenSwap hooks when Codex asks.
+
+For a terminal session, use a Codex CLI with shared app-server support. Start the local server with `codex app-server daemon start`, then run `codex --remote unix://` in your project. Once a prompt has been submitted in that thread, OpenSwap can join it through the local socket. Threads owned by a separate embedded server stay view-only.
+
+From the Watch, allow or deny a one-time command request, pick an answer to a single question, or dictate text when the question accepts it. A finished turn can accept a follow-up in the same thread. Longer forms open on the iPhone. Codex decides which actions are available. When its only negative choice is cancel, Deny stops the current turn. Command approvals and question answers address Codex’s specific request. Before sending a follow-up, OpenSwap checks that the thread’s latest turn still matches the one you saw. If someone starts a turn on the Mac at the same instant, Codex can add the follow-up to that turn on the same thread.
+
 #### Answering from the phone and watch
 
 A third switch, **Allow replies from my phone and watch** (off by default,
