@@ -52,3 +52,16 @@ def test_resolving_a_request_and_advancing_a_turn_invalidates_taps(tmp_path):
     assert sent == [{"id": 0, "result": {"answers": {"format": {"answers": ["CSV"]}}}}]
     client._receive({"method": "serverRequest/resolved", "params": {"threadId": THREAD, "requestId": 0}})
     assert not client.send(item, {"action": "message", "text": "late"}, None)
+
+
+def test_an_in_flight_scan_releases_a_thread_that_stopped_before_the_join(tmp_path):
+    client = CodexReplies(tmp_path)
+    frames = []
+    client._write = frames.append
+    client.wanted = {THREAD}
+    client._scan()
+    client._receive({"id": frames[-1]["id"], "result": {"data": [THREAD]}})
+    assert frames[-1]["method"] == "thread/resume"
+    client.wanted.clear()
+    client._receive({"id": frames[-1]["id"], "result": {"thread": {"id": THREAD}}})
+    assert frames[-1]["method"] == "thread/unsubscribe" and not client.threads and not client.joining

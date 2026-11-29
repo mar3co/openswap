@@ -391,7 +391,7 @@ _CLAUDE_FIELDS = {"provider", "event", "session_id", "cwd", "at", "pid", "entryp
                   "tool_key", "description", "questions", "notification_type", "last_message", "prompt_kind",
                   "preview_key", "answers", "reply", "answerable"}
 _CODEX_FIELDS = {"provider", "event", "session_id", "cwd", "at", "pid", "agent_id", "tool_name", "tool_key",
-                 "description", "last_message"}
+                 "description", "last_message", "preview_key"}
 PROMPT_KINDS = frozenset({"channel", "task", "end", "local"})
 # The token a delivered message carries back in its channel turn's tag.
 REPLY_TOKEN = re.compile(r"[a-z0-9]{1,32}")
@@ -1554,6 +1554,14 @@ class AttentionStore:
         prompts = [i for i in own if i.kind == "permission"]
         tool_name = notice.get("tool_name", "")
         if event == "PermissionRequest":
+            # A native prompt can arrive before this async hook. Pair one hook with one request.
+            key = notice.get("preview_key")
+            if key and not notice.get("agent_id"):
+                native = next((i for i in self._items if i.entrypoint == "codex-rpc" and i.session == thread
+                               and i.preview_key == key and not i.tool_name), None)
+                if native is not None:
+                    native.tool_name = tool_name
+                    return True
             self._open("permission", "codex", thread, notice, published=False, tool_name=tool_name,
                        tool_key=notice.get("tool_key", ""),
                        detail={"tool_name": tool_name, "description": notice.get("description", "")})
@@ -1773,8 +1781,10 @@ class AttentionStore:
     def _poll_codex(self):
         switches = self.switches()
         with self._lock:
-            wanted = {s for s in self._prompted if isinstance(s, str)}
-            wanted.update(i.session for i in self._items if i.provider == "codex" and not i.agent)
+            cutoff = self.clock() - CODEX_ITEM_SECONDS
+            wanted = {s for s, at in self._prompted.items() if isinstance(s, str) and at > cutoff}
+            wanted.update(i.session for i in self._items if i.provider == "codex" and not i.agent
+                          and i.entrypoint != "codex-rpc" and i.created_at > cutoff)
         self.codex.poll(wanted if switches.readable and switches.notices and switches.replies else set())
         with self._lock:
             native = {i.tool_key: i for i in self._items if i.entrypoint == "codex-rpc"}
@@ -1785,8 +1795,18 @@ class AttentionStore:
             for key, prompt in self.codex.prompts.items():
                 if key not in native:
                     cwd = self.codex.threads[prompt.thread][0]
-                    self._open(prompt.kind, "codex", prompt.thread, {"cwd": cwd, "entrypoint": "codex-rpc"},
-                               published=False, tool_key=key, detail=prompt.detail)
+                    # If the hook has already announced this command, keep its public occurrence ID.
+                    hook = next((i for i in self._items if prompt.hook_key and i.provider == "codex"
+                                 and i.session == prompt.thread and not i.agent and i.kind == "permission"
+                                 and i.entrypoint != "codex-rpc" and i.preview_key == prompt.hook_key), None)
+                    if hook is None:
+                        self._open(prompt.kind, "codex", prompt.thread,
+                                   {"cwd": cwd, "entrypoint": "codex-rpc", "preview_key": prompt.hook_key},
+                                   published=False, tool_key=key, detail=prompt.detail)
+                    else:
+                        hook.entrypoint, hook.tool_key, hook.detail = "codex-rpc", key, prompt.detail
+                        # Mobile caches detail by item, kind and creation timestamp.
+                        hook.created_at = max(self.clock(), hook.created_at + 0.001)
                     changed = True
             if changed:
                 self._commit()
@@ -2762,24 +2782,36 @@ class AttentionStore:
                 return "refused"
 
         def completed(accepted):
+            if accepted is None:
+                self.handed_over(reply_id)
+                return
             with self._lock:
                 if accepted:
+                    self._inflight.pop(reply_id, None)
                     self._record(reply_id, "applied")
                     if item in self._items:
                         self._close([item], "answered_from_watch", won=[item])
+                    self._commit()
                 else:
-                    self._sent.pop(item.id, None)
-                    self._record(reply_id, "refused")
-                self._commit()
-        try:
-            sent = self.codex.send(item, reply, completed)
-        except (OSError, ValueError, KeyError, IndexError):
-            sent = False
-        if sent:
-            self.handed_over(reply_id)
-        else:
+                    self._not_handed_over(reply_id)
+        def can_send():
+            switches = self.switches()
             with self._lock:
-                self._not_handed_over(reply_id)
+                return (switches.readable and switches.notices and switches.replies and item in self._items
+                        and self.clock() < until - HANDLED_KEEP_SECONDS)
+        try:
+            sent = self.codex.send(item, reply, completed, can_send)
+        except OSError:
+            # A socket write can fail after delivery. Keep the durable reservation.
+            completed(None)
+            return None
+        except (ValueError, KeyError, IndexError):
+            sent = False
+        if not sent:
+            completed(False)
+        elif item.entrypoint == "codex-rpc":
+            completed(None)  # JSON-RPC replies themselves receive no acknowledgment
+        # A turn/start will acknowledge, or close() will settle its uncertain delivery.
         return None
 
     def handed_over(self, reply_id: str) -> None:

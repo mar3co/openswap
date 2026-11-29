@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from openswap.attention import tool_key
+from openswap.attention import codex_command_key, tool_key
 from openswap.redact import holds_credential
 from openswap.worker.attention import _whole, clean_questions, questions_whole
 from openswap.worker.protocol import DETAIL_CAPS
@@ -27,6 +27,7 @@ class Prompt:
     request: int | str
     questions: list
     denial: str = "decline"
+    hook_key: str = ""
 
     def result(self, reply):
         action = reply["action"]
@@ -49,6 +50,7 @@ def parse_prompt(method, request, params, cwd):
         return None
     questions = []
     denial = "decline"
+    hook_key = ""
     if method == "item/commandExecution/requestApproval":
         kind = "permission"
         decisions = params.get("availableDecisions")
@@ -57,6 +59,14 @@ def parse_prompt(method, request, params, cwd):
         actions = []
         command = params.get("command")
         detail = {"tool_name": "Command"}
+        if params.get("kind", "command") == "command" and not params.get("approvalId") and isinstance(command, str):
+            # The hook has the user's raw command. The app server includes its outer shell.
+            shell, _, rest = command.partition(" ")
+            flags, _, source = rest.partition(" ")
+            if Path(shell).name in ("sh", "bash", "zsh", "fish") and flags in ("-lc", "-c"):
+                hook_key = codex_command_key(turn, source)
+            else:
+                hook_key = codex_command_key(turn, command)
         # An approval must describe its entire command. More complex permission
         # grants and environments remain reviewable in Codex itself.
         if (params.get("kind", "command") == "command" and params.get("cwd") == cwd
@@ -90,7 +100,7 @@ def parse_prompt(method, request, params, cwd):
         return None
     # Stable across a replay; a changed request or answer set gets a new occurrence.
     key = hashlib.sha256(json.dumps([method, params], sort_keys=True).encode()).hexdigest()
-    return Prompt(thread, turn, key, kind, detail, tuple(actions), request, questions, denial)
+    return Prompt(thread, turn, key, kind, detail, tuple(actions), request, questions, denial, hook_key)
 
 
 class CodexReplies:
@@ -107,13 +117,20 @@ class CodexReplies:
         self.threads = {}  # thread -> (cwd, latest turn, idle)
         self.prompts = {}
         self.joining = set()
+        self.unsupported = set()
         self.ready = False
+        self.wanted = set()
+        self.backlogged = False
 
     def close(self):
         if self.connection is not None:
             self.connection.close()
             self.connection = None
+        calls = self.calls
         self._reset()
+        for _, _, disconnected in calls.values():
+            if disconnected:
+                disconnected()
 
     def _write(self, message):
         from websockets.exceptions import ConnectionClosed
@@ -123,10 +140,10 @@ class CodexReplies:
         except ConnectionClosed as exc:
             raise OSError("Codex disconnected") from exc
 
-    def _call(self, method, params, callback):
+    def _call(self, method, params, callback, disconnected=None):
         self.serial += 1
         self._write({"id": self.serial, "method": method, "params": params})
-        self.calls[self.serial] = (time.monotonic(), callback)
+        self.calls[self.serial] = (time.monotonic(), callback, disconnected)
 
     def poll(self, wanted):
         from websockets.exceptions import WebSocketException
@@ -138,6 +155,11 @@ class CodexReplies:
                 if self.connection:
                     self.close()
                 return
+            self.wanted = set(wanted)
+            self.unsupported.intersection_update(self.wanted)
+            # Subscribing keeps a loaded thread in use. Release it when its hooks end.
+            for thread in self.threads.keys() - self.wanted:
+                self._detach(thread)
             if self.connection is None:
                 if now < self.next_scan:
                     return
@@ -149,17 +171,20 @@ class CodexReplies:
                     open_timeout=1, close_timeout=0.3, max_size=4 * 1024 * 1024)
                 self._call("initialize", {"clientInfo": {"name": "openswap", "version": "1"},
                     "capabilities": {"experimentalApi": True}}, self._initialized)
+            self.backlogged = False
             for _ in range(128):
                 try:
                     message = self.connection.recv(timeout=0)
                 except TimeoutError:
                     break
                 self._receive(json.loads(message))
-            if any(now-at > 20 for at, _ in self.calls.values()):
+            else:
+                self.backlogged = True
+            if any(now-at > 20 for at, _, _ in self.calls.values()):
                 raise OSError("Codex timed out")
             if self.ready and now >= self.next_scan:
                 self.next_scan = now + 8
-                self._scan(wanted)
+                self._scan()
         except (OSError, ValueError, TypeError, KeyError, AttributeError, WebSocketException):
             self.close()
             self.next_scan = now + 8
@@ -171,21 +196,34 @@ class CodexReplies:
         self.ready = True
         self.next_scan = 0
 
-    def _scan(self, wanted, cursor=None):
+    def _detach(self, thread):
+        self.threads.pop(thread, None)
+        self.prompts = {k: v for k, v in self.prompts.items() if v.thread != thread}
+        self._call("thread/unsubscribe", {"threadId": thread}, lambda _: None)
+
+    def _scan(self, cursor=None):
         def loaded(res):
-            missing = (set(res.get("data", [])) & wanted) - self.threads.keys() - self.joining
+            missing = (set(res.get("data", [])) & self.wanted) - self.threads.keys() - self.joining - self.unsupported
             for thread in missing:
                 self.joining.add(thread)
                 self._call("thread/resume", {"threadId": thread, "initialTurnsPage": {"limit": 1, "sortDirection": "desc"}},
-                           lambda r, t=thread: self._joined(t, r))
+                           lambda r, t=thread: self._joined(t, r) if t in self.wanted else self._release_join(t))
             if res.get("nextCursor"):
-                self._scan(wanted, res["nextCursor"])
+                self._scan(res["nextCursor"])
         self._call("thread/loaded/list", {"limit": 100, "cursor": cursor}, loaded)
+
+    def _release_join(self, thread):
+        self.joining.discard(thread)
+        self._detach(thread)
 
     def _joined(self, thread, res):
         self.joining.discard(thread)
         info = res.get("thread", {})
-        if info.get("id") != thread or info.get("parentThreadId") or info.get("canAcceptDirectInput") is False:
+        if info.get("id") != thread:
+            return
+        if info.get("parentThreadId") or info.get("canAcceptDirectInput") is False:
+            self.unsupported.add(thread)
+            self._detach(thread)
             return
         page = (res.get("initialTurnsPage") or {}).get("data") or []
         last = page[0] if page else (info.get("turns") or [{}])[-1]
@@ -219,6 +257,8 @@ class CodexReplies:
             self.prompts = {k: v for k, v in self.prompts.items() if v.thread != thread}
 
     def actions(self, item):
+        if self.backlogged:
+            return []
         if item.entrypoint == "codex-rpc":
             prompt = self.prompts.get(item.tool_key)
             return list(prompt.actions) if prompt and prompt.thread == item.session else []
@@ -227,7 +267,7 @@ class CodexReplies:
             return ["message"]
         return []
 
-    def send(self, item, reply, completed):
+    def send(self, item, reply, completed, can_send=lambda: True):
         if reply["action"] not in self.actions(item):
             return False
         if item.entrypoint == "codex-rpc":
@@ -236,7 +276,22 @@ class CodexReplies:
             # A serverRequest/resolved may also come from the desktop. It only
             # proves the prompt is closed; the durable outcome here stays sent.
         else:
-            self._call("turn/start", {"threadId": item.session, "clientUserMessageId": reply["id"],
-                "input": [{"type": "text", "text": reply["text"]}]},
-                lambda r: completed(bool(r.get("turn", {}).get("id"))))
+            # Recheck the last turn on the server; its change notifications may still be in flight.
+            def checked(result):
+                turns = result.get("data") or []
+                if (not turns or turns[0].get("status") not in ("completed", "interrupted", "failed")
+                        or tool_key(turns[0].get("id")) != item.tool_key or not self.actions(item) or not can_send()):
+                    completed(False)
+                    return
+                try:
+                    self._call("turn/start", {"threadId": item.session, "clientUserMessageId": reply["id"],
+                        "input": [{"type": "text", "text": reply["text"]}]},
+                        lambda r: completed(bool(r.get("turn", {}).get("id"))), disconnected=lambda: completed(None))
+                except OSError:
+                    completed(None)  # a write may have reached Codex
+            try:
+                self._call("thread/turns/list", {"threadId": item.session, "limit": 1, "sortDirection": "desc",
+                    "itemsView": "notLoaded"}, checked, disconnected=lambda: completed(False))
+            except OSError:
+                return False  # this operation only read metadata
         return True
