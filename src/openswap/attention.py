@@ -135,10 +135,13 @@ def main(argv: list[str]) -> int:
     except (ValueError, OSError, AttributeError):
         pass
     try:
+        from openswap.paths import get_backup_root
+
+        root = get_backup_root() if argv and argv[-1] == "Stop" else None
         if len(argv) == 2 and argv[0] == CODEX and argv[1] in CODEX_HOOK_EVENTS:
-            notice = _codex_notice(argv[1], _read_stdin())
+            notice = _codex_notice(argv[1], _read_stdin(), capture_root=root)
         elif len(argv) == 1 and argv[0] in HOOK_EVENTS:
-            notice = _hook_notice(argv[0], _read_stdin())
+            notice = _hook_notice(argv[0], _read_stdin(), capture_root=root)
         else:
             notice = None
         if notice is not None:
@@ -274,7 +277,26 @@ def _agent(data: dict) -> str:
         c.isascii() and (c.isalnum() or c in "_-") for c in agent) else ""
 
 
-def _hook_notice(event: str, raw: bytes) -> dict | None:
+def _last_message_notice(notice: dict, original: object, capture_root: Path | None) -> None:
+    from openswap.worker.attention import masked_text
+    from openswap.worker.protocol import DETAIL_CAPS
+    from openswap.worker.session_message import capture
+
+    preview = masked_text(original, DETAIL_CAPS["last_message"])
+    if not preview:
+        return
+    notice["last_message"] = preview
+    if capture_root is None or not isinstance(original, str) or original == preview:
+        return
+    try:
+        ref = capture(capture_root, original, preview)
+    except OSError:
+        return  # Cache failure must still deliver the normal preview.
+    if ref:
+        notice["message_ref"] = ref
+
+
+def _hook_notice(event: str, raw: bytes, *, capture_root: Path | None = None) -> dict | None:
     """The notice for one Claude Code hook input, or None when it is not one."""
     from openswap.redact import holds_credential
     from openswap.worker.attention import clean_text, masked_text
@@ -356,9 +378,7 @@ def _hook_notice(event: str, raw: bytes) -> dict | None:
         elif words[0] in LOCAL_COMMANDS or (words[0] in LOCAL_WITHOUT_PROMPT and len(words) == 1):
             notice["prompt_kind"] = "local"
     elif event == "Stop":
-        message = masked_text(data.get("last_assistant_message"), DETAIL_CAPS["last_message"])
-        if message:
-            notice["last_message"] = message
+        _last_message_notice(notice, data.get("last_assistant_message"), capture_root)
     return notice
 
 
@@ -402,7 +422,7 @@ def claude_pid() -> int:
     return 0
 
 
-def _codex_notice(event: str, raw: bytes) -> dict | None:
+def _codex_notice(event: str, raw: bytes, *, capture_root: Path | None = None) -> dict | None:
     """The notice for one Codex hook input, or None when it is not one or is
     an approval no person is asked to give (``approval_policy = "never"``, or
     Codex's automatic reviewer deciding)."""
@@ -447,9 +467,7 @@ def _codex_notice(event: str, raw: bytes) -> dict | None:
     elif event == "Stop":
         if isinstance(data.get("turn_id"), str) and data["turn_id"]:
             notice["tool_key"] = tool_key(data["turn_id"])
-        message = masked_text(data.get("last_assistant_message"), DETAIL_CAPS["last_message"])
-        if message:
-            notice["last_message"] = message
+        _last_message_notice(notice, data.get("last_assistant_message"), capture_root)
     return notice
 
 

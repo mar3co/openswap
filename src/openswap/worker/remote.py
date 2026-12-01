@@ -317,7 +317,7 @@ def run_attention(runtime, stop_event: threading.Event, current) -> None:
     from openswap.settings import load_attention_settings
 
     store = runtime.attention
-    next_pass = next_install = 0.0
+    next_pass = next_install = next_message_cleanup = 0.0
     pending = False
     while not stop_event.is_set():
         # Cleared only once seen set: a notice landing after a timed-out
@@ -339,12 +339,18 @@ def run_attention(runtime, stop_event: threading.Event, current) -> None:
                 if switches.readable and not switches.notices:
                     store.clear()  # even with no service to tell
                 pending = True
+            if now >= next_message_cleanup:
+                from openswap.worker.session_message import clean_cache
+                clean_cache(runtime.backup_root)
+                next_message_cleanup = now + 300
             if now >= next_install:
                 next_install = now + ATTENTION_INSTALL_SECONDS
                 store.install()  # config homes and profiles added while the worker runs
             if store.changed.is_set():
                 store.changed.clear()
                 pending = True
+            if client is not None and getattr(client, "_message_read", None):
+                client.send_message_block(store)
             if pending:
                 # Asked again: an unpair or re-pair during this pass changes it.
                 client = current()
@@ -425,6 +431,8 @@ class RemoteClient:
         # Optional session attention extension: sent only for a registration whose
         # "attention" the service accepted, whenever the report changes.
         self._attention_epoch = recorded[0] if recorded is not None and "attention" in recorded[1] else None
+        self._message_epoch = None
+        self._message_read = None
         self._attention_sent = None
         self._attention_unsupported_epoch = None
         # How reports are shaped after the service refused one (``_attention_refused``).
@@ -811,6 +819,9 @@ class RemoteClient:
                 folder_label=lambda cwd: approved_folder_label(workspaces, cwd),
                 budget=shape.budget, plain=frozenset(shape.plain - {shape.trying}), bare=frozenset(shape.bare),
                 closes_only=shape.closes_only)
+            if self._message_epoch != epoch:
+                for entry in body["items"]:
+                    entry.get("detail", {}).pop("message_ref", None)
             if not switches.readable and not body["items"] and not closed_ids:
                 return True  # nothing to keep the service up to date with
             fingerprint = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
@@ -842,6 +853,18 @@ class RemoteClient:
             log_limited("attention_sync", "Session notices could not be reported: %s", exc)
             return True
         return True
+
+    def send_message_block(self, store) -> None:
+        with self._lock:
+            pending, self._message_read = self._message_read, None
+        if not pending or pending[0] != self.worker_epoch:
+            return
+        epoch, request = pending
+        rid, item, ref, block = (request.get(k) for k in ("id", "item", "ref", "block"))
+        if not all(isinstance(v, str) for v in (rid, item, ref)) or type(block) is not int:
+            return
+        part = store.requested_message_block(item, ref, block)
+        self.transport.request("message_block", {"worker_epoch": epoch, "id": rid, **part})
 
     def _attention_refused(self, store, exc: ProtocolError, body: dict) -> None:
         """The service refused a report. 403: ask again only every
@@ -951,6 +974,13 @@ class RemoteClient:
                 if self._attention_epoch is not None and self._attention_epoch == self.worker_epoch:
                     # Only queued here too: the attention thread applies them.
                     store.queue_replies(heartbeat.get("attention_replies"), self)
+                    if "message_reads" in heartbeat:
+                        self._message_epoch = self.worker_epoch
+                        reads = heartbeat["message_reads"]
+                        if isinstance(reads, list) and reads and isinstance(reads[0], dict):
+                            with self._lock:
+                                self._message_read = (self.worker_epoch, reads[0])
+                            store.changed.set()
             self._connectivity()
             return self.state == "online"
         except (ProtocolError, KeyError, TypeError, ValueError, OSError, sqlite3.Error) as exc:

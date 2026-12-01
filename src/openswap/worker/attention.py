@@ -388,10 +388,10 @@ def _optional_text(data: dict, name: str, limit: int, *, multiline: bool = False
 
 
 _CLAUDE_FIELDS = {"provider", "event", "session_id", "cwd", "at", "pid", "entrypoint", "agent_id", "tool_name",
-                  "tool_key", "description", "questions", "notification_type", "last_message", "prompt_kind",
+                  "tool_key", "description", "questions", "notification_type", "last_message", "message_ref", "prompt_kind",
                   "preview_key", "answers", "reply", "answerable"}
 _CODEX_FIELDS = {"provider", "event", "session_id", "cwd", "at", "pid", "agent_id", "tool_name", "tool_key",
-                 "description", "last_message", "preview_key"}
+                 "description", "last_message", "message_ref", "preview_key"}
 PROMPT_KINDS = frozenset({"channel", "task", "end", "local"})
 # The token a delivered message carries back in its channel turn's tag.
 REPLY_TOKEN = re.compile(r"[a-z0-9]{1,32}")
@@ -423,6 +423,9 @@ def validate_notice(value: object) -> dict:
     _optional_text(value, "tool_name", DETAIL_CAPS["tool_name"])
     _optional_text(value, "description", DETAIL_CAPS["description"], multiline=True)
     _optional_text(value, "last_message", DETAIL_CAPS["last_message"], multiline=True)
+    if "message_ref" in value and (value["event"] != "Stop" or not value.get("last_message")
+            or not isinstance(value["message_ref"], str) or not re.fullmatch(r"[0-9a-f]{32}", value["message_ref"])):
+        raise NoticeError("invalid_notice")
     _optional_text(value, "notification_type", 64)
     for name in ("tool_key", "preview_key"):
         key = value.get(name, "")
@@ -814,7 +817,7 @@ class AttentionStore:
         # processes. (hook time, start of the last reply), when the owner last
         # submitted a prompt, and when that process's session last left ``waiting``.
         # A Codex thread's prompt time is kept by thread ID.
-        self._last_message: dict[tuple, tuple[float, str]] = {}
+        self._last_message: dict[tuple, tuple[float, str, str]] = {}
         self._prompted: dict[object, float] = {}
         # When each process's latest built-in command that starts no turn (``/cost``) was submitted.
         self._local_prompted: dict[object, float] = {}
@@ -1084,6 +1087,8 @@ class AttentionStore:
     def _open(self, kind: str, provider: str, session: str, notice: dict, *, published: bool,
               tool_name: str = "", tool_key: str = "", detail: dict | None = None) -> None:
         pid = notice.get("pid", 0)
+        if detail and detail.get("last_message") and notice.get("message_ref"):
+            detail = {**detail, "message_ref": notice["message_ref"]}
         self._items.append(Item(_new_id(), kind, provider, session, notice["cwd"], self._at(notice), published,
                                 tool_name, tool_key, {k: v for k, v in (detail or {}).items() if v},
                                 pid, notice.get("entrypoint", ""), notice.get("agent_id", ""),
@@ -1328,10 +1333,11 @@ class AttentionStore:
             if kind == "idle_prompt":
                 if at < self._prompted.get(key, 0.0):
                     return False
-                said_at, said = self._last_message.get(key, (0.0, ""))
+                said_at, said, ref = self._last_message.get(key, (0.0, "", ""))
                 # A reply from before the latest prompt belongs to an older turn (an
                 # Esc-interrupted turn has no Stop of its own).
                 last = said if said_at > self._prompted.get(key, 0.0) else ""
+                notice = {**notice, "message_ref": ref if last else ""}
                 idle = next((i for i in mine if i.kind == "idle"), None)
                 if idle is not None:
                     # Still idle: a new item only for a turn that ended since it opened.
@@ -1358,7 +1364,7 @@ class AttentionStore:
             if at > self._prompted.get(key, 0.0):
                 if notice.get("last_message"):
                     self._last_message.pop(key, None)
-                    self._last_message[key] = (at, notice["last_message"])
+                    self._last_message[key] = (at, notice["last_message"], notice.get("message_ref", ""))
                     for oldest in list(self._last_message)[:-MAX_LAST_MESSAGES]:
                         del self._last_message[oldest]
                 changed = self._turn_ended({**notice, "at": at}, notice.get("last_message", ""))
@@ -1457,6 +1463,8 @@ class AttentionStore:
             own.stopless = False
             if last:
                 own.detail = {"last_message": last}
+                if notice.get("message_ref"):
+                    own.detail["message_ref"] = notice["message_ref"]
             return True
         idle = next((i for i in mine if i.created_at < at), None)
         if idle is not None:
@@ -1495,9 +1503,9 @@ class AttentionStore:
         at = self._stopped.get(key)
         if at is None or at <= self._prompted.get(key, 0.0):
             return False
-        said_at, said = self._last_message.get(key, (0.0, ""))
+        said_at, said, ref = self._last_message.get(key, (0.0, "", ""))
         return self._turn_ended({"session_id": item.session, "pid": item.pid, "cwd": item.cwd,
-                                 "entrypoint": item.entrypoint, "at": at}, said if said_at == at else "")
+                                 "entrypoint": item.entrypoint, "at": at, "message_ref": ref if said_at == at else ""}, said if said_at == at else "")
 
     def _woken(self, mine: list[Item], reply: str, at: float) -> bool:
         """A ``<task-notification>`` prompt of the items' process, at ``at``,
@@ -2876,6 +2884,21 @@ class AttentionStore:
         the session's own ID."""
         surface = "Codex" if item.provider == "codex" else SURFACES.get(item.entrypoint, "Claude Code")
         return clean_text(f"{surface} · {self.session_id(item)[:4]}", MAX_SESSION_LABEL)
+
+    def requested_message_block(self, item_ref: str, ref: str, block: int) -> dict:
+        from openswap.worker.session_message import read_block
+
+        def available():
+            switches = self.switches()
+            with self._lock:
+                return switches.readable and switches.notices and switches.details and any(
+                    item.id == item_ref and item.published and item.kind in ("idle", "finished")
+                    and item.detail.get("message_ref") == ref for item in self._items)
+
+        if not available():
+            return {}
+        part = read_block(self.backup_root, ref, block)
+        return part if available() else {}
 
     def report(self, *, notices: bool, details: bool, folder_label, replies: bool = False,
                budget: int = REPORT_BUDGET, plain: frozenset = frozenset(), bare: frozenset = frozenset(),
