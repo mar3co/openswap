@@ -7,6 +7,7 @@ import re
 import signal
 import stat
 import time
+from functools import lru_cache
 from pathlib import Path
 
 from openswap.redact import mask_shapes
@@ -91,6 +92,12 @@ def ready(root: Path, ref: str) -> bool:
         return False
 
 
+@lru_cache(maxsize=64)
+def _positions(device: int, inode: int, modified: int, size: int, ref: str) -> dict[int, int]:
+    """Text stream seek positions in one immutable file. Never retain the message itself."""
+    return {0: 0}
+
+
 def read_block(root: Path, ref: str, block: int) -> dict:
     if not REF.fullmatch(ref) or type(block) is not int or not 0 <= block < 1024:
         return {}
@@ -100,10 +107,16 @@ def read_block(root: Path, ref: str, block: int) -> dict:
             info = os.fstat(f.fileno())
             if not _readable(info):
                 return {}
-            for _ in range(block):
+            positions = _positions(info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size, ref)
+            start = next(i for i in range(block, -1, -1) if i in positions)
+            f.seek(positions[start])
+            for i in range(start, block):
                 if len(f.read(BLOCK)) < BLOCK:
                     return {}
+                positions[i + 1] = f.tell()
             part = f.read(BLOCK)
+            if len(part) == BLOCK:
+                positions[block + 1] = f.tell()
             return {"text": part, "more": bool(f.read(1))} if part else {}
     except (OSError, UnicodeError):
         return {}

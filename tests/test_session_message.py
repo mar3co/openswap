@@ -87,3 +87,29 @@ def test_hook_delivers_notice_before_deferred_writer(tmp_path, monkeypatch):
     assert attention.main(["Stop"]) == 0
     assert [name for name, _ in events] == ["notice", "capture"]
     assert events[0][1] == events[1][1]
+
+
+def test_sequential_and_backward_reads_seek_to_known_unicode_blocks(tmp_path, monkeypatch):
+    write_attention_settings(tmp_path, notices=True, details=True)
+    ref = "9" * 32
+    original = "é" * (BLOCK - 1) + "\r\n" + "🙂" * (BLOCK * 2)
+    capture(tmp_path, ref, original, "preview")
+    block_reads = []
+    fdopen = os.fdopen
+
+    def counting_open(*args, **kwargs):
+        stream = fdopen(*args, **kwargs)
+        read = stream.read
+
+        def counted(size):
+            if size == BLOCK:
+                block_reads.append(size)
+            return read(size)
+
+        stream.read = counted
+        return stream
+
+    monkeypatch.setattr(os, "fdopen", counting_open)
+    for index in (0, 1, 2, 1, 3):
+        assert read_block(tmp_path, ref, index)["text"] == original[index * BLOCK:(index + 1) * BLOCK]
+    assert len(block_reads) == 5

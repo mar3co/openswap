@@ -784,6 +784,42 @@ decides it), but nothing new is published: an item replacing one the phone
 shows (a new idle item, a Codex turn) is, and every prompt or item still open
 publishes once the file reads again with notices on.
 
+### Reading a longer session message
+
+A worker that supports on-demand reads sends `X-OpenSwap-Session-Reads: 1`
+on its authenticated `heartbeat`. A supporting backend includes
+`"message_reads":[]` even when there is no work. The worker can then include
+`detail.message_ref` alongside `last_message` on an open `idle` or `finished`
+item. The reference consists of 32 lowercase hexadecimal characters and
+identifies one captured turn on that Mac. The worker omits the reference
+until the backend opts in for the current worker epoch. A backend without
+the extension continues to serve the regular preview.
+
+When the signed-in owner opens the message, the backend may return one
+pending request in the next heartbeat. For example:
+
+```json
+{"message_reads":[{"id":"63aefdd7-4697-42c4-833f-7ca4f7f060ae","item":"item_a","ref":"23456789abcdef0123456789abcdef01","block":0}]}
+```
+
+`id` is a request UUID, `item` is the ID from that worker's attention report,
+and `block` is a zero-based integer from 0 through 1023. Before answering,
+the worker checks local detail sharing and the current, published item and
+reference. It posts `message_block` with its device key and a JSON body
+containing `worker_epoch`, `id`, `text` and `more`. Text uses the same
+credential masking as the preview. Each block contains 65,536 Unicode code
+points, except the last, which contains 1–65,536. The boolean `more` tells
+the reader whether another block follows. For an unavailable or withdrawn
+message the worker sends only `worker_epoch` and `id`.
+
+The backend acknowledges with `{}`. It rechecks worker identity and epoch,
+the owner's grant, and the still-shared item and reference before accepting
+or serving text. It may offer an unanswered request again on subsequent
+heartbeats until expiry. Repeated answers are safe. OpenTag expires requests
+and cached blocks after 90 seconds and serves the owner one 4,096-code-point
+page at a time. Ordinary attention reports and notifications carry only the
+usual preview and optional reference.
+
 ### Replies
 
 The owner answers an item from another device; the backend hands the answer
