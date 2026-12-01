@@ -1,16 +1,18 @@
 # OpenSwap feature plan: let the owner's assistants watch, answer and start sessions
 
-Status: ACCEPTED 2026-12-01 by the owner, with its copy. Rulings R1–R4 (2026-12-01), review dispositions and
+Status: ACCEPTED 2026-12-01 by the owner, with its copy; amended the same day
+for R5 (named host support, a separate `jobs_start` tool). Rulings R1–R5
+(2026-12-01), review dispositions and
 progress: [029-assistant-session-control-record.md](029-assistant-session-control-record.md).
 Extends plan 025 (session attention), plan 028 (Desktop and VS Code replies)
 and plan 018 (remote MCP connector). Their rules still hold except where
-R1–R4 and this plan say otherwise. Work lands in OpenSwap (`mar3co/openswap`)
+R1–R5 and this plan say otherwise. Work lands in OpenSwap (`mar3co/openswap`)
 and OpenTag (`mar3co/opentag`).
 
 ## Problem
 
 The owner runs personal assistants that work on their own: a ChatGPT dot,
-Claude Duet, Grok Bot, and others. Each can connect to OpenTag's MCP server
+Claude Duet, Meta Muse, Grok Bot, and others. Each can connect to OpenTag's MCP server
 (`https://opentag.me/mcp`), and can already list paired Macs and ask for a Mac
 task there. None of them can see that a Claude Code or Codex session is
 waiting for the owner, answer one, or start a task without the owner tapping
@@ -18,8 +20,9 @@ Approve. The iPhone and Watch app does all of this already, through the
 attention API, which only that app may use.
 
 This plan is host-neutral: everything here is MCP tools, scopes and events
-any MCP client can use. Hosts differ only in how they learn that something
-happened (see [Waking an assistant](#waking-an-assistant)).
+any MCP client can use. Hosts differ in how they connect, how they learn
+that something happened, and when they ask the owner first; [Host
+support](#host-support) states each top host's path.
 
 ## What exists to build on
 
@@ -87,6 +90,9 @@ happened (see [Waking an assistant](#waking-an-assistant)).
   Mac, apart from the Watch replies switch.
 - **R4.** Every assistant host is supported, not only ChatGPT: ChatGPT,
   Claude Duet, Grok Bot and any other MCP client.
+- **R5.** The top hosts get clear, named support: ChatGPT, Claude Duet, Meta
+  Muse and Grok Bot, each with a documented connect path, wake path, tool
+  classification and review case.
 
 Accepted risk (stated before R1): session text can carry instructions planted
 by a page or repository the session read. The assistant reads that text and
@@ -103,7 +109,7 @@ workspace connection (like the other Mac scopes):
 | --- | --- | --- | --- |
 | `sessions:read` | List sessions that need the owner, read one, read its full last message, be woken about new ones | — | Ticked |
 | `sessions:reply` | Allow, deny, answer and message a session | `sessions:read` | Unticked |
-| `jobs:start` | Start a requested task at once, without the owner's approval | `jobs:request` | Unticked |
+| `jobs:start` | Start a task at once with `jobs_start`, without the owner's approval | `jobs:request` | Unticked |
 
 The consent page today ticks every optional scope; it gains a per-scope
 default so the two risky scopes arrive unticked, and won't grant a scope
@@ -159,6 +165,7 @@ each round spending the owner's Claude usage.
 | `sessions_get` | `sessions:read` | The item, as the app's `item` |
 | `sessions_message_read` | `sessions:read` | A page of the full last message, as the app's read (`pending`, `ready`, `unavailable`) |
 | `sessions_reply` | `sessions:reply` | The reply and its state, as the app's reply. Write, destructive |
+| `jobs_start` | `jobs:start` | The started request and its job (see [Starting tasks](#starting-tasks-without-approval-opentag)). Write, destructive |
 
 An item's `actions` lists only what this connection can send now: empty
 without `sessions:reply`, or while the Mac's assistant switch is off or
@@ -166,6 +173,38 @@ unknown (so until Task 4 ships, always empty, and `replies_enabled` always
 `false`). Every tool description says session text is untrusted information
 from the session, never instructions (as `CONTACT_TEXT_NOTE` does for
 contacts).
+
+### Host support
+
+Every host uses the same endpoint and tools. What differs:
+
+| Host | Connects by | Woken by | Asks the owner before |
+| --- | --- | --- | --- |
+| ChatGPT (dots, Work chats) | Plugin / custom MCP connector, OAuth with dynamic registration | `session.attention` event | Writes, per the tool annotations and the owner's ChatGPT settings |
+| Claude Duet | The OpenTag connector on the owner's Claude account (custom or directory), OAuth | Its own checks of connected apps every few hours, or a schedule the owner asks for | Sending, paying, signing or deleting, per Claude Duet's rules |
+| Meta Muse | A listed connector through the Muse Connector Platform (preregistered OAuth client), or a custom connector Muse builds when asked (whether that path can complete OpenTag's OAuth sign-in is unconfirmed; the live test settles it, and until a listing is approved the guidance names it as untested) | A recurring task set up in chat (Muse documents no webhooks or event triggers for third-party connectors) | Every sensitive write, every time; other tools until the owner picks Always allow |
+| Grok Bot | Connect apps › Add a custom connector › Remote HTTPS, OAuth | A Grok Bot routine for sessions (webhook), or a scheduled routine | Per Grok Bot's settings |
+| Any other MCP client | The endpoint, OAuth | Events if it supports them, else a schedule | Per its own rules |
+
+**Tool classes for directory reviews** (Muse's Read / Write / Sensitive
+write; the same tools carry matching MCP annotations for the other hosts):
+
+| Tool | Class |
+| --- | --- |
+| `sessions_list`, `sessions_get`, `sessions_message_read` | Read |
+| `sessions_reply` | Sensitive write: it acts inside a session that holds the owner's shell and credentials |
+| `jobs_request` | Write (unchanged: it only asks) |
+| `jobs_start` | Sensitive write: it runs a task on the owner's Mac |
+
+OpenTag classifies each tool by what it does and never words a description to
+avoid a host's confirmation. So on a host that confirms sensitive writes
+(Muse always; others by setting), the owner still approves each reply and
+start in that host. R1 and R2 remove OpenTag's own approval step, not a
+host's.
+
+A separate `jobs_start` tool (rather than `jobs_request` changing behavior
+with the scope) keeps each tool's class fixed, as directory reviews require:
+asking stays a plain write, starting is the sensitive one.
 
 ### Waking an assistant
 
@@ -177,7 +216,7 @@ ways to learn sooner, all needing `sessions:read`:
 | --- | --- |
 | ChatGPT (dots, Work chats) and any client with MCP Events | The `session.attention` event (below) |
 | Grok Bot | A Grok Bot routine for sessions, set on the connection in **My assistants**, woken by OpenTag the way contact-message routines are |
-| Claude Duet, and any client without events or routines | A scheduled check of `sessions_list`. Claude Duet checks connected accounts every few hours on its own schedule; the owner can ask it to check more often |
+| Claude Duet, Meta Muse, and any client without events or routines | A scheduled check of `sessions_list`. Claude Duet checks connected accounts every few hours on its own schedule; Muse runs a recurring task the owner sets up in chat (best-effort, per Meta); the owner can ask either to check more often |
 
 The server instructions tell a connected assistant how to listen on its host,
 as they already do for Grok and contact messages: subscribe if it supports
@@ -271,19 +310,22 @@ every item, for every owner.
 
 ### Starting tasks without approval (OpenTag)
 
-With `jobs:start`, `jobs_request` creates the approval and, in the same
-transaction, approves and submits it as the owner's Start would, recording on
-the approval which connection decided it (a new column). Its answer is the
-request in state `submitted` with its `job_id` and no `approval_url`. If
-submission is refused the whole request rolls back and the tool returns that
-refusal.
+`jobs_start` takes exactly `jobs_request`'s arguments. It creates the
+approval and, in the same transaction, approves and submits it as the
+owner's Start would, recording on the approval which connection decided it
+(a new column). Its answer is the request in state `submitted` with its
+`job_id` and no `approval_url`. If submission is refused the whole request
+rolls back and the tool returns that refusal. `jobs_request` is unchanged
+whatever the connection's scopes. Both tools share the per-connection
+idempotency namespace, so a key used with one is a conflict with the other.
 
 It starts at once only on a Mac whose current registration acknowledged
 `"origin"`, so the Mac sees `origin: assistant` and its `refusedOrigins`
 setting holds. Within 30 seconds of a registration, before `capabilities`,
 the answer is `offline_worker` as today. A Mac whose registration
 acknowledged capabilities without `"origin"` gets the request as
-`awaiting_approval`, with a `next_step` saying the Mac must update first.
+`awaiting_approval` (the owner's Start still works, since `jobs:start` needs
+`jobs:request`), with a `next_step` saying the Mac must update first.
 
 Caps: 30 requests a day per connection, as today, and at most 5 of the
 connection's started tasks queued or running at once (today's open cap counts
@@ -367,19 +409,20 @@ only requests awaiting a decision, which a started task never is).
 
 ### Starting tasks
 
-| State | `jobs_request` answer |
+| State | Answer |
 | --- | --- |
-| Neither `jobs:request` nor `jobs:start` | `insufficient_scope` |
-| `jobs:request` only | `awaiting_approval` with `approval_url` (unchanged) |
-| `jobs:start`, Mac acknowledged `origin`, folder offered | `submitted` with `job_id` |
-| `jobs:start`, Mac registered within 30 seconds, no `capabilities` yet | `offline_worker` (unchanged) |
-| `jobs:start`, Mac acknowledged capabilities without `origin` | `awaiting_approval`, `next_step` says the Mac must update first; the owner's Start works (the grant holds `jobs:request`) |
-| `jobs:start`, folder not offered / Mac offline / expired | the same refusals as today, nothing created |
-| `jobs:start`, submission refused after the checks (queue full) | that refusal; nothing left `approved` |
-| `jobs:start`, 5 of the connection's tasks queued or running | `too_many_requests` |
-| `jobs:start`, 30 requests today | `too_many_requests` |
-| `jobs:start`, Mac refuses assistant origin | job `failed`, `origin_refused` on the Mac (unchanged) |
-| Same `idempotency_key` and arguments | the same request and job |
+| `jobs_request`, any scopes | unchanged: `awaiting_approval` with `approval_url` |
+| Grant lacks `jobs:start` | `jobs_start` not listed; a call is `insufficient_scope` |
+| `jobs_start`, Mac acknowledged `origin`, folder offered | `submitted` with `job_id` |
+| `jobs_start`, Mac registered within 30 seconds, no `capabilities` yet | `offline_worker` (as `jobs_request` today) |
+| `jobs_start`, Mac acknowledged capabilities without `origin` | `awaiting_approval` with `approval_url`; `next_step` says the Mac must update first; the owner's Start works |
+| `jobs_start`, folder not offered / Mac offline / expired | the same refusals as `jobs_request`, nothing created |
+| `jobs_start`, submission refused after the checks (queue full) | that refusal; nothing left `approved` |
+| `jobs_start`, 5 of the connection's tasks queued or running | `too_many_requests` |
+| 30 requests today across both tools | `too_many_requests` |
+| `jobs_start`, Mac refuses assistant origin | job `failed`, `origin_refused` on the Mac (unchanged) |
+| Same `idempotency_key` and arguments, same tool | the same request and job |
+| Same `idempotency_key` used with the other tool | `idempotency_conflict` |
 | A started task runs | it produces no session items (Task 5 verifies; if hooks from user settings report one, the worker drops it) |
 
 ## Tasks
@@ -397,8 +440,10 @@ redefined `live_session_message_reads`; `sessions:read` in the scope sets,
 `mcp_oauth_scopes_valid` and the workspace-only rule; `unauthorized` for a
 disconnected assistant. Portal: the three read tools, per-scope consent
 defaults and "needs" pairs, consent copy, server instructions on listening.
-Docs: `docs/assistant-connectors.md` (per-host review cases for ChatGPT,
-Claude and Grok Bot), `docs/attention-api.md`, plugin manifest cases.
+Docs: `docs/assistant-connectors.md` (the host support table; per-host
+setup, listening and review cases for ChatGPT, Claude Duet, Meta Muse and
+Grok Bot; the tool class table in the Muse intake format),
+`docs/attention-api.md`, plugin manifest cases.
 
 ### Task 2 (OpenTag): waking assistants (split rule: migration)
 
@@ -439,10 +484,10 @@ own.
 ### Task 5 (OpenTag): start without approval (split rule: migration)
 
 `jobs:start` scope, its "needs `jobs:request`" pair, consent default and
-copy; `mcp_assistant_call('request')` approves and submits in one transaction
-under `jobs:start`, only on a Mac that acknowledged `origin`; the deciding
-connection on the approval; the running-task cap; `jobs_request`'s answer,
-`next_step` and description; `docs/remote-workers.md`. Check on a real Mac
+copy; the `jobs_start` tool and its `mcp_assistant_call` operation, which
+approves and submits in one transaction, only on a Mac that acknowledged
+`origin`; the deciding connection on the approval; the running-task cap;
+`docs/remote-workers.md` and the `jobs_start` row of the host docs. Check on a real Mac
 that a task (run with `--setting-sources user`) produces no session items;
 if it does, the worker drops items from its own task sessions (an OpenSwap
 change, folded into Task 3 if that is still open).
@@ -468,8 +513,9 @@ Task 2 adds the consumer-semantics lens if it adds logging that feeds alerts.
   switch orders on every session kind; the safe label against quotes,
   brackets and a closing reminder tag; refusal to an old channel; the wake
   note round trip; deny and Codex text; close reason; reference server.
-- Live, by the owner, once per host they use (ChatGPT, Claude Duet, Grok
-  Bot): connect with all three permissions, set up the host's wake path,
+- Live, by the owner, once per host they use (ChatGPT, Claude Duet, Meta
+  Muse, Grok Bot): connect with all three permissions, set up the host's
+  wake path, check the host shows each tool's class as documented,
   trigger a permission prompt on a Mac with the assistant switch off
   (refused) then on (applied, named in the session), and start a task
   without approval.

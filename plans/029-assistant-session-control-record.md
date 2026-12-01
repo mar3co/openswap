@@ -46,6 +46,25 @@ this adds per-host wake paths (MCP Events, a Grok Bot session routine, a
 scheduled `sessions_list` check for hosts without events such as Claude
 Duet) and per-host setup guidance and review cases.
 
+### R5 (2026-12-01): named support for the top hosts
+
+Owner ruling, after approving the spec: clear support for the top
+assistants, including Meta Muse and Grok Bot. The spec gains a host support
+table (connect path, wake path, when each host asks the owner) for ChatGPT,
+Claude Duet, Meta Muse and Grok Bot, a tool class table in Muse's Read /
+Write / Sensitive write terms, and per-host docs and live tests.
+
+Consequence stated to the owner: Muse confirms every sensitive write, every
+time, and OpenTag classifies honestly, so in Muse each reply and each task
+start still needs the owner's tap in Muse. R1 and R2 remove OpenTag's own
+approval, not a host's.
+
+Amendment to the approved spec (same day): starting without approval is a
+separate tool, `jobs_start`, instead of `jobs_request` changing behavior
+under `jobs:start`. A tool's class must not depend on the connection's
+scopes for directory reviews (Muse classifies per tool), and asking stays a
+plain write. Outcomes for an approved start are unchanged.
+
 ## Spec review (2026-12-01)
 
 One cold Opus seat on the spec, given the spec and both repos. Every finding
@@ -115,3 +134,4 @@ tasks stay sequential.
 - 2026-12-01: owner approved the spec and its copy as written, including the
   30-replies-an-hour budget, workspace-only session scopes, and older app
   builds showing an assistant's reply as the owner's until updated.
+- 2026-12-01: R5 recorded and the spec amended (host support, `jobs_start`).
