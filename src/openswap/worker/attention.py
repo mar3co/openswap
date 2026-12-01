@@ -244,7 +244,13 @@ def masked_text(value: object, limit: int) -> str:
     """``clean_text`` of Claude's own words (a Bash description, its last
     message), which leave the Mac while details are on, with ``mask_shapes``
     applied: past the cap too, so a credential the cap cuts through is caught whole."""
-    return _masked_cut(mask_shapes(clean_text(value, limit + MASK_MARGIN, multiline=True)), limit)
+    if not isinstance(value, str):
+        return ""
+    start = re.search(r"[^\s\x00-\x1f\x7f-\x9f]", value)
+    if start is None:
+        return ""
+    window = value[start.start():start.start() + limit + MASK_MARGIN]
+    return _masked_cut(mask_shapes(clean_text(window, len(window), multiline=True)), limit)
 
 
 def _masked_cut(text: str, limit: int) -> str:
@@ -2915,6 +2921,7 @@ class AttentionStore:
         or not at all, never holding back the rest or the closes.
         """
         from openswap.settings import AttentionSettings
+        from openswap.worker.session_message import ready
 
         switches = AttentionSettings(notices=notices, details=details, replies=replies)
         with self._lock:
@@ -2935,6 +2942,9 @@ class AttentionStore:
                      "folder_label": label, "created_at": _stamp(item.created_at), "actions": actions[item.id]}
             if details and item.detail and item.id not in plain:
                 entry["detail"] = scrub(item.detail)  # saved by a build that kept lone surrogates
+                ref = entry["detail"].get("message_ref")
+                if ref and not ready(self.backup_root, ref):
+                    entry["detail"].pop("message_ref")
             if item.id in bare:
                 self._generic_labels(entry)
             entry = self._valid_entry(entry)

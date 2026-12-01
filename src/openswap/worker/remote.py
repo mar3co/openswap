@@ -343,8 +343,11 @@ def run_attention(runtime, stop_event: threading.Event, current) -> None:
                 pending = True
             if now >= next_message_cleanup:
                 from openswap.worker.session_message import clean_cache
-                clean_cache(runtime.backup_root)
                 next_message_cleanup = now + 300
+                try:
+                    clean_cache(runtime.backup_root)
+                except OSError as exc:
+                    log_limited("message_cache_cleanup", "Session message cleanup failed (errno %s)", exc.errno)
             if now >= next_install:
                 next_install = now + ATTENTION_INSTALL_SECONDS
                 store.install()  # config homes and profiles added while the worker runs

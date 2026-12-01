@@ -2239,6 +2239,12 @@ def test_the_attention_loop_drops_items_once_notices_are_off_even_offline(report
 
 
 def test_the_attention_loop_reports_a_notice_within_a_second(reporting, monkeypatch):
+    from openswap.worker import session_message
+
+    def unreadable_cache(root):
+        raise PermissionError("unreadable")
+
+    monkeypatch.setattr(session_message, "clean_cache", unreadable_cache)
     client, items, service, worker, _, _ = reporting
     client.stop_event = threading.Event()
     thread = threading.Thread(target=client._attention_loop, daemon=True)
