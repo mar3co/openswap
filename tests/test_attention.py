@@ -1316,6 +1316,26 @@ def served(tmp_path):
         path.parent.rmdir()
 
 
+def test_a_new_hook_preserves_the_preview_for_an_older_running_worker(served, monkeypatch):
+    from openswap.worker import attention as worker_attention
+
+    root, _, _, _ = served
+    validate = worker_attention.validate_notice
+    received = []
+
+    def older_validator(value):
+        received.append(value)
+        if "message_ref" in value:
+            raise worker_attention.NoticeError("unknown field")
+        return validate(value)
+
+    monkeypatch.setattr(worker_attention, "validate_notice", older_validator)
+    preview = {"provider": "codex", "event": "Stop", "session_id": "a", "cwd": "/tmp", "last_message": "Preview"}
+    notice = {**preview, "message_ref": "2" * 32}
+    assert not attention.send_notice(notice, backup_root=root)
+    assert received == [notice, preview]
+
+
 def test_a_hook_notice_reaches_the_store_and_gets_only_an_acknowledgement(served):
     root, path, items, _ = served
     attention.send_notice(dict(notification("idle_prompt")), backup_root=root)

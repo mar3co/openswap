@@ -702,9 +702,17 @@ def send_notice(notice: dict, *, backup_root: Path | None = None) -> bool:
             client.sendall(request)
             with client.makefile("rb") as stream:
                 response = json.loads(stream.readline(256))
-            return isinstance(response, dict) and response.get("ok") is True
         except (ValueError, OSError):
             return False
+    if not isinstance(response, dict):
+        return False
+    if "message_ref" in notice and response.get("error") == "invalid_notice":
+        # A newer hook may run before an older worker restarts. Preserve its preview.
+        preview = dict(notice)
+        del preview["message_ref"]
+        send_notice(preview, backup_root=backup_root)
+        return False
+    return response.get("ok") is True
 
 
 # --- which program the hooks run -------------------------------------------
