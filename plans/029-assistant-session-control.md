@@ -1,6 +1,6 @@
 # OpenSwap feature plan: let the owner's assistants watch, answer and start sessions
 
-Status: PROPOSED. Rulings R1–R4 (2026-12-01), review dispositions and
+Status: ACCEPTED 2026-12-01 by the owner, with its copy. Rulings R1–R4 (2026-12-01), review dispositions and
 progress: [029-assistant-session-control-record.md](029-assistant-session-control-record.md).
 Extends plan 025 (session attention), plan 028 (Desktop and VS Code replies)
 and plan 018 (remote MCP connector). Their rules still hold except where

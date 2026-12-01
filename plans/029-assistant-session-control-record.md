@@ -111,5 +111,7 @@ tasks stay sequential.
 
 - 2026-12-01: rulings R1–R3 recorded.
 - 2026-12-01: spec written and revised after its first review.
-- 2026-12-01: R4 recorded; spec revised after the Fable review; awaiting the
-  owner's approval of the spec and its copy.
+- 2026-12-01: R4 recorded; spec revised after the Fable review.
+- 2026-12-01: owner approved the spec and its copy as written, including the
+  30-replies-an-hour budget, workspace-only session scopes, and older app
+  builds showing an assistant's reply as the owner's until updated.
