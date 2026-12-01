@@ -330,7 +330,7 @@ def execution_mode(value: object) -> str:
 MAX_FEATURES = 20
 _FEATURE = re.compile(r"[a-z0-9_-]{1,64}")
 # The features this release defines. A backend answers with the subset it accepts.
-FEATURES = frozenset({"origin", "key_rotation", "attention"})
+FEATURES = frozenset({"origin", "key_rotation", "attention", "attention_origin"})
 # Optional key rotation extension: a worker rotates once this little of its key's
 # life is left, and after a promotion the old key is still accepted this long.
 ROTATE_BEFORE_SECONDS = 7 * 86400
@@ -370,6 +370,8 @@ MAX_ATTENTION_ACTIONS = 8
 ATTENTION_KINDS = frozenset({"permission", "question", "idle", "finished"})
 ATTENTION_PROVIDERS = frozenset({"claude", "codex"})
 CLOSE_REASONS = frozenset({"answered_on_mac", "answered_from_watch", "session_ended", "superseded", "expired"})
+# With "attention_origin" acknowledged, a close may also say an assistant's reply decided it.
+ORIGIN_CLOSE_REASONS = CLOSE_REASONS | {"answered_by_assistant"}
 # Character caps of each ``detail`` text field; a question's own caps are below.
 DETAIL_CAPS = {"tool_name": 100, "description": 1000, "input_preview": 4000, "last_message": 1000}
 MAX_QUESTIONS = 4
@@ -447,10 +449,12 @@ def attention_item(value: object) -> dict:
     return data
 
 
-def attention_report(value: object) -> dict:
-    """Validate an ``attention`` request body (without its ``worker_epoch`` check)."""
-    data = fields(value, {"worker_epoch", "notices_enabled", "replies_enabled", "items", "closed"})
-    if type(data["notices_enabled"]) is not bool or type(data["replies_enabled"]) is not bool:
+def attention_report(value: object, *, origin: bool = False) -> dict:
+    """Validate an ``attention`` request body (without its ``worker_epoch`` check);
+    ``origin`` only for a registration whose "attention_origin" was acknowledged."""
+    switches = {"notices_enabled", "replies_enabled", *({"assistant_replies_enabled"} if origin else ())}
+    data = fields(value, {"worker_epoch", "items", "closed", *switches})
+    if any(type(data[name]) is not bool for name in switches):
         raise ProtocolError("invalid_request")
     items, closed = data["items"], data["closed"]
     if not isinstance(items, list) or len(items) > MAX_ATTENTION_ITEMS:
@@ -462,7 +466,8 @@ def attention_report(value: object) -> dict:
     for entry in closed:
         close = fields(entry, {"id", "reason"})
         closed_ids.append(attention_id(close["id"]))
-        if not isinstance(close["reason"], str) or close["reason"] not in CLOSE_REASONS:
+        if not isinstance(close["reason"], str) or close["reason"] not in (ORIGIN_CLOSE_REASONS if origin
+                                                                          else CLOSE_REASONS):
             raise ProtocolError("invalid_request")
     if len(set(ids)) != len(ids) or len(set(closed_ids)) != len(closed_ids) or set(ids) & set(closed_ids):
         raise ProtocolError("invalid_request")
@@ -489,10 +494,27 @@ def attention_acks(value: object) -> list[dict]:
     return value
 
 
-def attention_reply(value: object) -> dict:
+def reply_origin(value: object) -> dict:
+    """A reply's closed ``origin``: ``{"kind": "app"}``, or ``{"kind": "assistant",
+    "label": ...}`` with the label in the submission origin's grammar."""
+    kind = value.get("kind") if isinstance(value, dict) else None
+    if kind == "app":
+        return fields(value, {"kind"})
+    if kind == "assistant":
+        data = fields(value, {"kind", "label"})
+        owner_label(data["label"], MAX_ORIGIN_LABEL)
+        return data
+    raise ProtocolError("invalid_request")
+
+
+def attention_reply(value: object, *, origin: bool = False) -> dict:
     """One closed entry of a heartbeat response's ``attention_replies``:
-    ``answers`` exactly for ``answer``, ``text`` exactly for ``message``."""
-    data = fields(value, {"id", "item_id", "action", "expires_at"}, {"answers", "text"})
+    ``answers`` exactly for ``answer``, ``text`` exactly for ``message``, and
+    ``origin`` exactly for a registration whose "attention_origin" was acknowledged."""
+    data = fields(value, {"id", "item_id", "action", "expires_at", *({"origin"} if origin else ())},
+                  {"answers", "text"})
+    if origin:
+        reply_origin(data["origin"])
     attention_id(data["id"])
     attention_id(data["item_id"])
     timestamp(data["expires_at"])

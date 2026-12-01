@@ -2046,7 +2046,12 @@ def test_settings_rows_show_the_switches_on_a_paired_mac():
     assert [(r["id"], r.get("value"), r.get("disabled")) for r in rows[1:]] == [
         ("remote_attention_notices", False, None), ("remote_attention_away", True, True),
         ("remote_attention_details", True, True),
-        ("remote_attention_replies", False, True)]
+        ("remote_attention_replies", False, True), ("remote_attention_assistant_replies", False, True),
+        ("remote_attention_assistant_replies_help", None, None)]
+    assert rows[-1]["label"] == (
+        "Lets an assistant you connected to OpenTag, such as ChatGPT, Claude or Grok, allow or deny tool use, answer "
+        "questions and send messages in sessions on this Mac. What an assistant can read is set when you connect it "
+        "in OpenTag.")
     rows = remote_attention_rows({"attention": {"notices": True, "details": True}}, enabled=False)
     assert rows[-1]["id"] == "remote_attention_note"
     rows = remote_attention_rows({"attention": {"notices": True, "details": True, "replies": True,
@@ -2137,7 +2142,7 @@ def test_the_worker_reports_the_whole_set_and_each_close_once(reporting):
     assert "attention" in service.capabilities(worker)
     client.sync_attention()
     assert service.attention(worker) == {"notices_enabled": True, "replies_enabled": False, "items": [],
-                                         "closed": {}, "replies": []}
+                                         "closed": {}, "replies": [], "assistant_replies_enabled": False}
     items.notice(permission())
     items.notice(notification("permission_prompt"))
     client.sync_attention()
@@ -2159,7 +2164,7 @@ def test_turning_notices_off_reports_an_empty_set_and_drops_the_items(reporting)
     write_attention_settings(root, notices=False)
     client.sync_attention()
     assert service.attention(worker) == {"notices_enabled": False, "replies_enabled": False, "items": [],
-                                         "closed": {}, "replies": []}
+                                         "closed": {}, "replies": [], "assistant_replies_enabled": False}
     write_attention_settings(root, notices=True)
     client.sync_attention()
     assert service.attention(worker)["items"] == []
@@ -2181,7 +2186,8 @@ def test_a_new_registration_keeps_the_report_and_the_worker_sends_it_again(repor
     assert service.attention(worker)["items"] == [item]
     with pytest.raises(ProtocolError) as stale:
         service.request("attention", {"worker_epoch": old_epoch, "notices_enabled": True, "replies_enabled": False,
-                                      "items": [], "closed": []}, client.transport.key)
+                                      "assistant_replies_enabled": False, "items": [], "closed": []},
+                        client.transport.key)
     assert stale.value.code == "stale_epoch"
 
 
@@ -3125,7 +3131,7 @@ def test_review_the_question_hook_stops_waiting_once_claude_code_gave_up(tmp_pat
     started = time.monotonic()
     try:
         assert attention._wait_for_worker({"command": "question", "session_id": SESSION, "tool_key": "f" * 32},
-                                         "answers", root) is None
+                                         root) == {}
     finally:
         server.close()
     assert time.monotonic() - started < 3

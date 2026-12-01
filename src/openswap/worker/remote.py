@@ -41,7 +41,7 @@ APPROVAL = "waiting_for_approval"
 WIRE_DIAGNOSTICS = {"workspace_refused": "provider_unavailable", "origin_refused": "provider_unavailable"}
 # What this worker advertises with `capabilities` after each registration. The
 # set never changes at runtime in this release.
-WORKER_FEATURES = ("origin", "key_rotation", "attention")
+WORKER_FEATURES = ("origin", "key_rotation", "attention", "attention_origin")
 # After a failed rotation (lost response, refused, Keychain failure) the next
 # attempt waits this long; the old key keeps working meanwhile.
 ROTATION_BACKOFF_SECONDS = 3600.0
@@ -436,6 +436,10 @@ class RemoteClient:
         # Optional session attention extension: sent only for a registration whose
         # "attention" the service accepted, whenever the report changes.
         self._attention_epoch = recorded[0] if recorded is not None and "attention" in recorded[1] else None
+        # ...and the one whose "attention_origin" it accepted: only then do reports carry the
+        # assistants' switch and replies their source.
+        self._attention_origin_epoch = (recorded[0] if recorded is not None and "attention_origin" in recorded[1]
+                                        else None)
         self._message_epoch = None
         self._message_read = None
         self._attention_sent = None
@@ -591,9 +595,15 @@ class RemoteClient:
             self._origin_epoch = epoch if "origin" in accepted else None
             self._rotation_epoch = epoch if "key_rotation" in accepted else None
             self._attention_epoch = epoch if "attention" in accepted else None
+            self._attention_origin_epoch = epoch if "attention_origin" in accepted else None
             self._capabilities_sent = epoch
         except Exception:
             return
+
+    def attention_origin_accepted(self) -> bool:
+        """Whether this registration advertised "attention_origin" and the service accepted it."""
+        epoch = self.worker_epoch
+        return epoch is not None and self._attention_origin_epoch == epoch
 
     def rotation_accepted(self) -> bool:
         """Whether this registration advertised "key_rotation" and the service accepted it."""
@@ -821,6 +831,8 @@ class RemoteClient:
             body, closed_ids = store.report(
                 notices=notices, details=switches.details and switches.readable,
                 replies=switches.replies and switches.readable,
+                assistant_replies=(switches.assistant_replies and switches.readable
+                                   if self.attention_origin_accepted() else None),
                 folder_label=lambda cwd: approved_folder_label(workspaces, cwd),
                 budget=shape.budget, plain=frozenset(shape.plain - {shape.trying}), bare=frozenset(shape.bare),
                 closes_only=shape.closes_only)
@@ -978,7 +990,8 @@ class RemoteClient:
                 store.acks_sent(acks)
                 if self._attention_epoch is not None and self._attention_epoch == self.worker_epoch:
                     # Only queued here too: the attention thread applies them.
-                    store.queue_replies(heartbeat.get("attention_replies"), self)
+                    store.queue_replies(heartbeat.get("attention_replies"), self,
+                                        origin=self.attention_origin_accepted())
                     if "message_reads" in heartbeat:
                         self._message_epoch = self.worker_epoch
                         reads = heartbeat["message_reads"]

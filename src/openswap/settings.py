@@ -817,9 +817,16 @@ class AttentionSettings:
     # False when the settings could not be read: every switch then reads off,
     # which must not be taken for the owner turning notices off.
     readable: bool = True
+    # "Replies from assistants": set on this Mac only, apart from ``replies``.
+    assistant_replies: bool = False
+
+    @property
+    def any_replies(self) -> bool:
+        """Either switch sets up the reply paths; each reply still needs its own source's."""
+        return self.replies or self.assistant_replies
 
 
-_ATTENTION_SWITCHES = ("notices", "details", "replies", "away")
+_ATTENTION_SWITCHES = ("notices", "details", "replies", "away", "assistantReplies")
 
 
 def _attention_from_raw(raw: dict, *, strict: bool = False) -> AttentionSettings:
@@ -836,7 +843,8 @@ def _attention_from_raw(raw: dict, *, strict: bool = False) -> AttentionSettings
         return AttentionSettings(notices=False, details=False, replies=False, away=False, readable=False)
     defaults = AttentionSettings()
     return AttentionSettings(value.get("notices", defaults.notices), value.get("details", defaults.details),
-                             value.get("replies", defaults.replies), value.get("away", defaults.away))
+                             value.get("replies", defaults.replies), value.get("away", defaults.away),
+                             assistant_replies=value.get("assistantReplies", defaults.assistant_replies))
 
 
 def load_attention_settings(backup_root: Path, *, strict: bool = False) -> AttentionSettings:
@@ -862,9 +870,11 @@ def load_attention_settings(backup_root: Path, *, strict: bool = False) -> Atten
 
 
 def write_attention_settings(backup_root: Path, *, notices: bool | None = None, details: bool | None = None,
-                             replies: bool | None = None, away: bool | None = None) -> AttentionSettings:
+                             replies: bool | None = None, away: bool | None = None,
+                             assistant_replies: bool | None = None) -> AttentionSettings:
     """Change attention switches, keeping every other setting."""
-    if any(value is not None and type(value) is not bool for value in (notices, details, replies, away)):
+    if any(value is not None and type(value) is not bool
+           for value in (notices, details, replies, away, assistant_replies)):
         raise ValueError("attention switches are booleans")
     path = settings_path(Path(backup_root))
     with _settings_write_lock(Path(backup_root)):
@@ -884,6 +894,9 @@ def write_attention_settings(backup_root: Path, *, notices: bool | None = None, 
         if replies or (isinstance(previous, dict) and "replies" in previous):
             # Written only once used: an older OpenSwap reads the section with it as invalid.
             updated["replies"] = replies
+        assistant_replies = current.assistant_replies if assistant_replies is None else assistant_replies
+        if assistant_replies or (isinstance(previous, dict) and "assistantReplies" in previous):
+            updated["assistantReplies"] = assistant_replies
         if away is None:
             # An unreadable section reads every switch off; this one then starts over at its default.
             away = current.away if current.readable else AttentionSettings.away

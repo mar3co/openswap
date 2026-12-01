@@ -11,6 +11,12 @@ release workflow copies that section into the GitHub release, and
 opensoft.me/swap/changelog shows this file.
 -->
 
+## Unreleased
+
+### New
+
+- Let an assistant you connected to OpenTag, such as ChatGPT, Claude or Grok, answer your Claude Code and Codex sessions: turn on Settings › Remote › Sessions › Replies from assistants on the Mac. It has its own switch, apart from replies from your phone and watch, and the session is told which assistant replied, so it never takes the reply for yours. Sessions started with `openswap claude` before you update need a restart to take an assistant's messages.
+
 ## 0.4.4 (2026-12-01)
 
 ### New

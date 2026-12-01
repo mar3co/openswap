@@ -774,6 +774,9 @@ CODEX_HOOKS_STATUS = {
     "missing": "Codex: OpenSwap's hooks are missing; the worker adds them back.",
     "unknown": "Codex: OpenSwap can't tell whether Codex trusts its hooks.",
 }
+REMOTE_ASSISTANT_REPLIES = ("Lets an assistant you connected to OpenTag, such as ChatGPT, Claude or Grok, allow or "
+                            "deny tool use, answer questions and send messages in sessions on this Mac. What an "
+                            "assistant can read is set when you connect it in OpenTag.")
 REMOTE_REPLIES_HOW = ("Replies work in Claude Desktop and terminal sessions started after you turn this on; VS Code "
                       "sessions show notices only for now. Start Claude with {launcher} to have typed replies arrive "
                       "as your own message.")
@@ -783,8 +786,8 @@ def remote_attention_rows(worker_status: dict, *, enabled: bool) -> list[dict]:
     """Settings › Remote › Sessions: the session attention switches (shown on a
     paired Mac, and on an unpaired one while notices are on so they can be turned off).
 
-    ``worker_status["attention"]`` holds ``notices``, ``away``, ``details`` and
-    ``replies`` as read from settings, and ``readable``, False when they could
+    ``worker_status["attention"]`` holds ``notices``, ``away``, ``details``,
+    ``replies`` and ``assistant_replies`` as read from settings, and ``readable``, False when they could
     not be read; plus ``codex``, Codex's state for OpenSwap's hooks (None
     without Codex), ``launcher``, the ``openswap claude`` command line,
     ``missing``, programs the session hooks run that are gone, ``others``,
@@ -808,6 +811,10 @@ def remote_attention_rows(worker_status: dict, *, enabled: bool) -> list[dict]:
         {"kind": "toggle", "section": SETTINGS_SECTION_REMOTE, "id": "remote_attention_replies",
          "label": "Allow replies from my phone and watch", "value": switches.get("replies") is True,
          "disabled": not notices},
+        {"kind": "toggle", "section": SETTINGS_SECTION_REMOTE, "id": "remote_attention_assistant_replies",
+         "label": "Replies from assistants", "value": switches.get("assistant_replies") is True,
+         "disabled": not notices},
+        _remote_hint("remote_attention_assistant_replies_help", REMOTE_ASSISTANT_REPLIES),
     ]
     if notices and away:
         rows.append(_remote_hint("remote_attention_away_note", REMOTE_ATTENTION_AWAY))
@@ -828,7 +835,7 @@ def remote_attention_rows(worker_status: dict, *, enabled: bool) -> list[dict]:
     codex = CODEX_HOOKS_STATUS.get(switches.get("codex"))
     if notices and codex:
         rows.append(_remote_hint("remote_attention_codex", codex))
-    if notices and switches.get("replies") is True:
+    if notices and (switches.get("replies") is True or switches.get("assistant_replies") is True):
         rows.append(_remote_hint("remote_attention_codex_replies",
             "For Codex replies, run codex app-server daemon start on this Mac, then start your session "
             "with codex --remote unix:// in the project folder."))

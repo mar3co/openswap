@@ -59,12 +59,21 @@ QUESTION_EVENT = "question"
 PERMISSION_EVENT = "permission"
 REPLY_HOOK_TIMEOUT_SECONDS = 600
 DENY_MESSAGE = "The owner denied this from their phone or watch."
+ASSISTANT_DENY = "{label}, the owner's assistant, denied this."
 # The Stop hook that starts a turn with a typed reply (asyncRewake), installed
 # with them. It waits R3's hour by the wall clock; Claude Code's timeout leaves a margin.
 WAKE_EVENT = "wake"
 WAKE_WAIT_SECONDS = 3600
 WAKE_HOOK_TIMEOUT_SECONDS = 3660
 WAKE_NOTE = "Reply from the owner's phone or watch:"
+ASSISTANT_NOTE = "Reply from {label}, the owner's assistant:"
+# An assistant's label as a session may see it: its self-chosen name, which no
+# one verifies, must never close a tag, add an attribute or forge a reminder.
+MAX_ASSISTANT_LABEL = 40
+ASSISTANT_FALLBACK = "an assistant"
+# Either note on a line of its own in a woken turn's prompt, the assistant's with any label ``assistant_label`` gives.
+_WAKE_NOTES = re.compile("(" + re.escape(WAKE_NOTE) + "|" + re.escape(ASSISTANT_NOTE).replace(
+    re.escape("{label}"), r"[\w .()-]{1,%d}" % MAX_ASSISTANT_LABEL) + ")\n")
 # The wake hook's wrapper sends the program's own stderr to /dev/null and keeps
 # Claude Code's on this descriptor, so only the note and the text reach Claude.
 # It turns WAKE_STATUS, and nothing else, into the exit 2 that starts the turn:
@@ -368,11 +377,11 @@ def _hook_notice(event: str, raw: bytes, *, captures: list | None = None) -> dic
                 notice["reply"] = token.group(1)
         elif prompt.startswith(TASK_TAG):
             notice["prompt_kind"] = "task"
-            from openswap.worker.attention import WOKEN_TAG, reply_key
+            from openswap.worker.attention import WOKEN_TAG, woken_key
 
-            text = _woken_text(prompt, "\n" + WOKEN_TAG)
-            if text is not None:
-                notice["reply"] = reply_key(text)  # names the text, never carries it
+            found = _woken_text(prompt, "\n" + WOKEN_TAG)
+            if found is not None:
+                notice["reply"] = woken_key(*found)  # names the text, never carries it
         elif (words := prompt.split(maxsplit=1) or [""])[0] in SESSION_COMMANDS:
             notice["prompt_kind"] = "end"
         elif words[0] in LOCAL_COMMANDS or (words[0] in LOCAL_WITHOUT_PROMPT and len(words) == 1):
@@ -382,15 +391,29 @@ def _hook_notice(event: str, raw: bytes, *, captures: list | None = None) -> dic
     return notice
 
 
-def _woken_text(prompt: str, end: str) -> str | None:
-    """The text a wake hook gave Claude Code, in the prompt of the turn it
-    started: after the note, up to the first ``end`` (how Claude Code closes
-    the hook's output there); None for a prompt without the note."""
-    start = prompt.find(WAKE_NOTE + "\n")
-    if start < 0:
-        return None
-    text = prompt[start + len(WAKE_NOTE) + 1:]
-    return text.split(end, 1)[0]
+def _woken_text(prompt: str, end: str) -> tuple[str, str] | None:
+    """The note and the text a wake hook gave Claude Code, in the prompt of the
+    turn it started: the first note, and after it up to the first ``end`` (how
+    Claude Code closes the hook's output there); None for a prompt without one."""
+    found = _WAKE_NOTES.search(prompt)
+    return None if found is None else (found[1], prompt[found.end():].split(end, 1)[0])
+
+
+def assistant_label(label: object) -> str:
+    """An assistant's label in its safe form: letters, digits, spaces and
+    ``. - _ ( )`` only (anything else dropped), at most MAX_ASSISTANT_LABEL
+    characters; "an assistant" when nothing is left."""
+    kept = "".join(c for c in label if c.isalnum() or c in " .-_()") if isinstance(label, str) else ""
+    return kept[:MAX_ASSISTANT_LABEL].strip() or ASSISTANT_FALLBACK
+
+
+def wake_note(label: str | None) -> str:
+    """The line before a typed reply: the owner's own, or the one naming the assistant (its safe ``label``)."""
+    return WAKE_NOTE if label is None else ASSISTANT_NOTE.format(label=label)
+
+
+def deny_message(label: str | None) -> str:
+    return DENY_MESSAGE if label is None else ASSISTANT_DENY.format(label=label)
 
 
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "fish", "ksh", "mksh", "tcsh", "csh"})
@@ -531,7 +554,7 @@ def question_main(*, backup_root: Path | None = None) -> int:
             request["questions"] = questions
             if questions_whole(tool_input.get("questions")):
                 request["whole"] = True
-        positions = _wait_for_worker(request, "answers", backup_root)
+        positions = _wait_for_worker(request, backup_root).get("answers")
         answers = _answers(tool_input.get("questions"), positions)
         if answers:
             sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {
@@ -548,7 +571,8 @@ def permission_main(*, backup_root: Path | None = None) -> int:
     are on (plan 028).
 
     In a session without OpenSwap's channel it waits for the owner's Allow or
-    Deny from the phone or watch and gives it to Claude Code. It sends the
+    Deny from the phone or watch, or an assistant's, and gives it to Claude
+    Code (an assistant's Deny naming it). It sends the
     worker its own call's preview, which is what the phone and watch show
     before Allow, and whether that shows the call exactly (only then can Allow
     come); none for a call that may hold a credential. It prints nothing
@@ -575,9 +599,11 @@ def permission_main(*, backup_root: Path | None = None) -> int:
             request["preview"] = preview
             if exact:
                 request["exact"] = True
-        behavior = _wait_for_worker(request, "behavior", backup_root)
+        answer = _wait_for_worker(request, backup_root)
+        behavior = answer.get("behavior")
         if behavior in ("allow", "deny"):
-            decision = {"behavior": behavior, **({"message": DENY_MESSAGE} if behavior == "deny" else {})}
+            decision = {"behavior": behavior,
+                        **({"message": deny_message(_sender(answer))} if behavior == "deny" else {})}
             sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PermissionRequest",
                                                                 "decision": decision}}))
             sys.stdout.flush()
@@ -592,22 +618,24 @@ def wake_main(*, backup_root: Path | None = None) -> int:
     (plan 028).
 
     At every ``Stop`` (the woken turn's own too) it waits for a typed reply to
-    the session from the phone or watch. Given one, it writes the note line, a
-    newline and the text to ``WAKE_FD`` and exits ``WAKE_STATUS``: the wrapper
+    the session from the phone or watch, or from an assistant. Given one, it
+    writes the note line (``wake_note``: the owner's, or one naming the
+    assistant), a newline and the text to ``WAKE_FD`` and exits ``WAKE_STATUS``: the wrapper
     turns that into the exit 2 that starts a turn with it. It exits 0 printing
     nothing when the worker serves no reply there or releases it (the owner
-    typed, the session ended, replies turned off, a newer turn's hook took
+    typed, the session ended, both reply switches turned off, a newer turn's hook took
     over), the worker is gone, or the hour passes. Never raises."""
     try:
         data = json.loads(_read_stdin())
         session = data.get("session_id") if isinstance(data, dict) else None
         if not isinstance(session, str) or not session:
             return 0
-        text = _wait_for_worker({"command": WAKE_EVENT, "session_id": session[:200]}, "message", backup_root,
-                                seconds=WAKE_WAIT_SECONDS, wall=True)
+        answer = _wait_for_worker({"command": WAKE_EVENT, "session_id": session[:200]}, backup_root,
+                                  seconds=WAKE_WAIT_SECONDS, wall=True)
+        text = answer.get("message")
         if not isinstance(text, str) or not text:
             return 0
-        out = f"{WAKE_NOTE}\n{text}".encode()
+        out = f"{wake_note(_sender(answer))}\n{text}".encode()
         while out:
             out = out[os.write(WAKE_FD, out):]
         return WAKE_STATUS
@@ -615,13 +643,19 @@ def wake_main(*, backup_root: Path | None = None) -> int:
         return 0
 
 
-def _wait_for_worker(request: dict, field: str, backup_root: Path | None, *,
-                     seconds: float = REPLY_HOOK_TIMEOUT_SECONDS - 5, wall: bool = False) -> object:
+def _sender(answer: dict) -> str | None:
+    """The assistant a worker's answer names (``from``, already in its safe form), or None: the owner."""
+    sender = answer.get("from")
+    return sender if isinstance(sender, str) else None
+
+
+def _wait_for_worker(request: dict, backup_root: Path | None, *,
+                     seconds: float = REPLY_HOOK_TIMEOUT_SECONDS - 5, wall: bool = False) -> dict:
     """Send a waiting hook's ``request`` to the worker and wait for its one
-    reply; the reply's ``field``, or None when there is no worker, it went
-    away, Claude Code gave up on the hook, ``seconds`` passed (by the wall
-    clock with ``wall``, which a Mac's sleep does not stop), or the request is
-    past what the worker reads (then it is never sent)."""
+    reply; the reply, or {} when there is no worker, it went away, Claude Code
+    gave up on the hook, ``seconds`` passed (by the wall clock with ``wall``,
+    which a Mac's sleep does not stop), or the request is past what the worker
+    reads (then it is never sent)."""
     from openswap import paths
     from openswap.worker.ipc import IPC_VERSION, MAX_REQUEST_BYTES, socket_path
 
@@ -629,7 +663,7 @@ def _wait_for_worker(request: dict, field: str, backup_root: Path | None, *,
 
     encoded = json.dumps({"version": IPC_VERSION, **request}, ensure_ascii=False).encode()
     if len(encoded) > MAX_REQUEST_BYTES:
-        return None
+        return {}
     path = socket_path(backup_root or paths.get_backup_root())
     clock = time.time if wall else time.monotonic
     parent, deadline = os.getppid(), clock() + seconds
@@ -643,7 +677,7 @@ def _wait_for_worker(request: dict, field: str, backup_root: Path | None, *,
                 # Claude Code gave up on the hook (its wrapper was killed): stop waiting
                 # rather than take a reply nobody will read.
                 if os.getppid() != parent or clock() > deadline:
-                    return None
+                    return {}
                 try:
                     chunk = client.recv(65536)
                 except TimeoutError:
@@ -652,12 +686,12 @@ def _wait_for_worker(request: dict, field: str, backup_root: Path | None, *,
                     break
                 line += chunk
         except OSError:
-            return None
+            return {}
     try:
         answer = json.loads(line)
     except (ValueError, RecursionError):
-        return None
-    return answer.get(field) if isinstance(answer, dict) else None
+        return {}
+    return answer if isinstance(answer, dict) else {}
 
 
 def _answers(questions: object, positions: object) -> dict:
@@ -1157,7 +1191,7 @@ def profile_hooks(session_dir: Path, backup_root: Path) -> None:
         with _switch_lock(root, timeout=1):
             switches = load_attention_settings(root, strict=True)
             if switches.notices:
-                set_hooks(session_dir, program(), replies=switches.replies, backup_root=root)
+                set_hooks(session_dir, program(), replies=switches.any_replies, backup_root=root)
     except Exception as exc:  # noqa: BLE001 - never in the way of starting a session
         logger.debug("Session hooks for %s left to the worker: %s", session_dir, exc)
 
@@ -1843,19 +1877,21 @@ def set_notices(backup_root: Path, enabled: bool) -> list[str]:
         switches = write_attention_settings(backup_root, notices=enabled)
         problems: list = []
         notes: list = []
-        apply(backup_root, enabled, switches.replies, owner=True, problems=problems, notes=notes)
+        apply(backup_root, enabled, switches.any_replies, owner=True, problems=problems, notes=notes)
         return problems + notes
 
 
-def set_replies(backup_root: Path, enabled: bool) -> list[str]:
-    """Settings › Remote › "Allow replies from my phone and watch" (this Mac
-    only): the switch, then the question, permission and wake hooks in every
-    managed config home.
+def set_replies(backup_root: Path, enabled: bool, *, assistants: bool = False) -> list[str]:
+    """Settings › Remote › "Allow replies from my phone and watch", or with
+    ``assistants`` "Replies from assistants" (this Mac only): the switch, then
+    the question, permission and wake hooks in every managed config home while
+    either is on.
     Not an owner's action for Codex: it never turns Codex's hooks feature on
     or moves the owner's Codex hooks."""
     from openswap import bundle
     from openswap.settings import load_attention_settings, write_attention_settings
 
+    switch = "assistant_replies" if assistants else "replies"
     with _switch_lock(backup_root):
         if load_attention_settings(backup_root).notices and bundle.runs_from_temporary_location():
             # Rewriting the hooks would name a path that disappears. Turning
@@ -1866,11 +1902,11 @@ def set_replies(backup_root: Path, enabled: bool) -> list[str]:
                 from openswap.launch_agent import MOVE_TO_APPLICATIONS
 
                 raise ClaudeSwitchError(MOVE_TO_APPLICATIONS)
-            write_attention_settings(backup_root, replies=False)
+            write_attention_settings(backup_root, **{switch: False})
             return []
-        switches = write_attention_settings(backup_root, replies=enabled)
+        switches = write_attention_settings(backup_root, **{switch: enabled})
         problems: list = []
-        apply(backup_root, switches.notices, switches.replies, problems=problems)
+        apply(backup_root, switches.notices, switches.any_replies, problems=problems)
         return problems
 
 
@@ -1908,7 +1944,7 @@ def reconcile(backup_root: Path, *, installs_only: bool = False) -> list[str]:
         if installs_only and not switches.notices:
             return []
         problems: list = []
-        apply(backup_root, switches.notices, switches.replies, problems=problems)
+        apply(backup_root, switches.notices, switches.any_replies, problems=problems)
         return problems
 
 

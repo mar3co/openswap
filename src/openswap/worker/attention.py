@@ -53,6 +53,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+from openswap.attention import WAKE_NOTE, assistant_label, wake_note
 from openswap.redact import MASK_MARGIN, PREVIEW_WITHHELD, REDACTED, mask_shapes
 from openswap.worker.protocol import (
     ACK_OUTCOMES, DETAIL_CAPS, MAX_ATTENTION_ACKS, MAX_ATTENTION_CLOSED, MAX_ATTENTION_ITEMS, MAX_BODY,
@@ -660,6 +661,7 @@ class Waiter:
     item_id: str = ""  # the item it waits for, once seen
     reply_id: str = ""  # the reply whose result it holds
     launched: float = 0.0  # a wake hook's: when the process Claude Code started for it began
+    sender: str | None = None  # the assistant whose reply it holds (its safe label); None: the owner's
 
 
 @dataclass
@@ -676,6 +678,7 @@ class Sent:
     shared: bool = False
     hook: bool = False  # a verdict handed to the prompt's own waiting hook, not a channel
     mismatch: bool = False  # a wake hook's message: a woken turn's prompt named another text
+    sender: str | None = None  # the assistant that sent it (its safe label); None: the owner
 
 
 def _all_off():
@@ -696,6 +699,27 @@ def reply_key(text: str) -> str:
     whitespace and byte order marks at either end aside, which Claude Code may
     trim from a hook's output."""
     return hashlib.sha256(_EDGES.sub("", text).encode("utf-8", "surrogatepass")).hexdigest()[:32]
+
+
+def woken_key(note: str, text: str) -> str:
+    """How a woken turn's prompt names what its wake hook wrote after ``note``:
+    the text alone after the owner's own note (as before assistants could
+    reply), the note and the text after an assistant's, so a turn shown with
+    the other note never counts as this one."""
+    return reply_key(text if note == WAKE_NOTE else f"{note}\n{text}")
+
+
+def takes_reply(switches, sender: str | None) -> bool:
+    """Whether the owner's switches take a reply from ``sender`` now: the Watch
+    replies switch for the owner's own (None), the assistants' for an assistant's."""
+    return switches.notices and (switches.replies if sender is None else switches.assistant_replies)
+
+
+def reply_sender(reply: dict) -> str | None:
+    """The safe label of the assistant a reply came from, or None for the owner's
+    own (``origin`` kind ``app``, or no ``origin`` before "attention_origin")."""
+    origin = reply.get("origin")
+    return assistant_label(origin["label"]) if origin is not None and origin["kind"] == "assistant" else None
 
 
 def wakes_with(text: str) -> bool:
@@ -1084,9 +1108,11 @@ class AttentionStore:
             sent = self._sent.pop(item.id, None)
             if sent is not None and item.id in won_ids:
                 self._record(sent.reply_id, "applied")
-        # The service only ever saw published items; an unpublished one just ends.
-        self._closed.extend({"id": item.id, "reason": "answered_from_watch" if item.id in won_ids else reason}
-                            for item in items if item.published)
+            # The service only ever saw published items; an unpublished one just ends.
+            if item.published:
+                self._closed.append({"id": item.id, "reason": reason if item.id not in won_ids else
+                                     "answered_by_assistant" if sent is not None and sent.sender is not None
+                                     else "answered_from_watch"})
         del self._closed[:-MAX_PENDING_CLOSES]
         return True
 
@@ -1799,7 +1825,7 @@ class AttentionStore:
             wanted = {s for s, at in self._prompted.items() if isinstance(s, str) and at > cutoff}
             wanted.update(i.session for i in self._items if i.provider == "codex" and not i.agent
                           and i.entrypoint != "codex-rpc" and i.created_at > cutoff)
-        self.codex.poll(wanted if switches.readable and switches.notices and switches.replies else set())
+        self.codex.poll(wanted if switches.readable and switches.notices and switches.any_replies else set())
         with self._lock:
             native = {i.tool_key: i for i in self._items if i.entrypoint == "codex-rpc"}
             gone = [i for key, i in native.items() if key not in self.codex.prompts]
@@ -1828,8 +1854,8 @@ class AttentionStore:
     def tick(self) -> None:
         """Close the answers whose grace has passed; end the Codex items whose
         process ended, expire old ones, and decide (``_settle``) those still
-        open after their wait along with those already held. Replies or notices
-        turned off release every waiting hook, without a reply."""
+        open after their wait along with those already held. Notices, or both
+        reply switches, turned off release every waiting hook, without a reply."""
         if self.codex is not None:
             self._poll_codex()
         with self._lock:
@@ -1837,7 +1863,7 @@ class AttentionStore:
         if waiting:
             switches = self.switches()
             # Unreadable is not off: the hooks wait, and the gate refuses replies meanwhile.
-            if switches.readable and not (switches.notices and switches.replies):
+            if switches.readable and not (switches.notices and switches.any_replies):
                 for waiter in waiting:
                     waiter.done.set()
         with self._lock:
@@ -2238,7 +2264,7 @@ class AttentionStore:
         from openswap.worker.protocol import DETAIL_CAPS as caps
 
         switches = self.switches()
-        if (not self._ensure_ready() or (switches.readable and not (switches.notices and switches.replies))
+        if (not self._ensure_ready() or (switches.readable and not (switches.notices and switches.any_replies))
                 or kind not in SHOWN_DETAIL
                 or not all(isinstance(v, str) for v in (session, tool_key, agent, tool_name))
                 or not tool_key or (tool_name == QUESTION_TOOL) != (kind == "question")
@@ -2309,7 +2335,7 @@ class AttentionStore:
         (``_waker``), and the others never hold its place: a newcomer past
         ``MAX_UNPAIRED_WAKERS`` lets the oldest one go."""
         switches = self.switches()
-        if (not self._ensure_ready() or (switches.readable and not (switches.notices and switches.replies))
+        if (not self._ensure_ready() or (switches.readable and not (switches.notices and switches.any_replies))
                 or not isinstance(session, str) or self._registered(claude) is not None):
             return None
         home = self.session_home(claude.pid)
@@ -2516,12 +2542,12 @@ class AttentionStore:
         (``_waker``). Allow only while details are on and show the very call it
         would allow, never for a withheld call (``_withheld``)."""
         if item.provider == "codex":
-            if (self.codex is None or not switches.notices or not switches.replies or not item.published
+            if (self.codex is None or not switches.notices or not switches.any_replies or not item.published
                     or item.id in self._sent or item.id in self._unknown):
                 return []
             return [a for a in self.codex.actions(item) if switches.details or
                     a == "deny" or (a == "message" and item.kind == "finished")]
-        if (not (switches.notices and switches.replies) or item.provider != "claude" or not item.published
+        if (not (switches.notices and switches.any_replies) or item.provider != "claude" or not item.published
                 or item.id in self._unknown or not self._alone(item) or self._unsure(item)):
             return []
         channel = self._live_channel(item)
@@ -2550,13 +2576,14 @@ class AttentionStore:
         return ["message"] if (record.status == "idle" and item.id not in self._sent
                                and self._waker(item) is not None) else []
 
-    def queue_replies(self, replies: object, source: object = None) -> None:
+    def queue_replies(self, replies: object, source: object = None, *, origin: bool = False) -> None:
         """From the heartbeat thread: keep the replies for the attention thread,
-        with the registration (``source``) that received them."""
+        with the registration (``source``) that received them and whether it
+        had "attention_origin" acknowledged (``origin``: each reply names its source)."""
         if not isinstance(replies, list) or not replies:
             return
         with self._ack_lock:
-            self._incoming.extend((source, raw) for raw in replies[:MAX_INCOMING])
+            self._incoming.extend((source, raw, origin) for raw in replies[:MAX_INCOMING])
             del self._incoming[:-MAX_INCOMING]
         self.changed.set()
 
@@ -2580,12 +2607,12 @@ class AttentionStore:
         if not self._ensure_ready() or not self._reported:
             return  # kept: what this start offered is known only once a report was accepted
         with self._ack_lock:
-            incoming = [raw for origin, raw in self._incoming if origin is source]
+            incoming = [(raw, origin) for received, raw, origin in self._incoming if received is source]
             others = [entry for entry in self._incoming if entry[0] is not source]
             self._incoming = others
-        for raw in incoming:
+        for raw, origin in incoming:
             try:
-                self._apply_reply(raw, self.clock() if now is None else now)
+                self._apply_reply(raw, self.clock() if now is None else now, origin)
             except Exception:  # noqa: BLE001 - one bad reply must not stop the others
                 logger.warning("Session reply could not be applied", exc_info=True)
         with self._lock:
@@ -2611,9 +2638,9 @@ class AttentionStore:
                 self._acks[reply_id] = handled[0]
         return True
 
-    def _apply_reply(self, raw: object, now: float) -> None:
+    def _apply_reply(self, raw: object, now: float, origin: bool = False) -> None:
         try:
-            reply = attention_reply(raw)
+            reply = attention_reply(raw, origin=origin)
             expires = timestamp(reply["expires_at"]).timestamp()
         except ProtocolError:
             reply_id = raw.get("id") if isinstance(raw, dict) else None
@@ -2627,25 +2654,27 @@ class AttentionStore:
                     self._commit()
             return
         reply_id, until = reply["id"], self.clock() + max(0.0, expires - now) + HANDLED_KEEP_SECONDS
+        sender = reply_sender(reply)
         switches = self.switches()
         with self._lock:
             if self._again(reply_id):
                 return
-            outcome, target = self._gate(reply, now, expires, switches)
+            outcome, target = self._gate(reply, now, expires, switches, sender)
         if outcome is None:
-            outcome = self._deliver(reply, target, until)
+            outcome = self._deliver(reply, target, until, sender)
         if outcome is not None:
             with self._lock:
                 self._record(reply_id, outcome, until)
                 self._commit()
 
-    def _gate(self, reply: dict, now: float, expires: float, switches):
+    def _gate(self, reply: dict, now: float, expires: float, switches, sender: str | None = None):
         """The outcome of a reply that cannot be delivered, or (None, item) for one
         that can, judged now (under the lock). A reply is taken only for an
-        action the last report the service accepted offered for that item."""
+        action the last report the service accepted offered for that item, and
+        only while the switch for its source (``sender``) is on."""
         if expires <= now:
             return "expired", None
-        if not (switches.notices and switches.replies):
+        if not takes_reply(switches, sender):
             return "refused", None
         item = next((i for i in self._items if i.id == reply["item_id"]), None)
         if item is None:
@@ -2673,14 +2702,16 @@ class AttentionStore:
                 return "refused", None
         return None, item
 
-    def _deliver(self, reply: dict, item: Item, until: float) -> str | None:
+    def _deliver(self, reply: dict, item: Item, until: float, sender: str | None = None) -> str | None:
         """Hand a reply to its session. The prompt must still be waiting in that
         very session (read now from its session file), nothing but the item's
         own process may have been seen for it, and the record that the reply
         was handled must be saved first; returns the outcome, or None once
-        ``sent`` was recorded here."""
+        ``sent`` was recorded here. An assistant's (``sender``) message reaches
+        a session only where its sender is named: never through a channel that
+        started before channels could name one."""
         if item.provider == "codex":
-            return self._deliver_codex(reply, item, until)
+            return self._deliver_codex(reply, item, until, sender)
         action = reply["action"]
         with self._lock:
             hook = self._hook_replies(item)
@@ -2732,9 +2763,11 @@ class AttentionStore:
                 return "item_closed"  # the prompt was answered at the Mac
             elif self._unsure(item):
                 return "refused"  # queued dialogs: which was answered is not known yet
+            if not hook and action == "message" and sender is not None and not link.names_sender:
+                return "refused"
             sent = Sent(reply["id"], action, self.clock(), shared=action != "message" and any(
                 i is not item and i.session == item.session and i.kind in ("permission", "question")
-                for i in self._items), hook=hook and action != "answer")
+                for i in self._items), hook=hook and action != "answer", sender=sender)
             message = None
             if action == "answer":
                 sent.answers = sorted([a["question"], a["option"]] for a in reply["answers"])
@@ -2742,12 +2775,13 @@ class AttentionStore:
                     return "refused"
                 result = sent.answers
             elif hook and action == "message":
-                sent.token, result = reply_key(reply["text"]), reply["text"]
+                sent.token, result = woken_key(wake_note(sender), reply["text"]), reply["text"]
             elif hook:
                 result = action
             elif action == "message":
                 sent.token = secrets.token_hex(8)
-                message = {"message": {"content": reply["text"], "reply": sent.token}}
+                message = {"message": {"content": reply["text"], "reply": sent.token,
+                                       **({"from": sender} if sender is not None else {})}}
             else:
                 message = {"verdict": {"request_id": request.request_id, "behavior": action}}
             # Recorded and saved before the session can act on it, so the answer's
@@ -2771,7 +2805,7 @@ class AttentionStore:
                 self._due_exit[item.id] = math.inf
             self.changed.set()
             for waiter in waiters:
-                waiter.result, waiter.reply_id = result, reply["id"]
+                waiter.result, waiter.reply_id, waiter.sender = result, reply["id"], sender
                 waiter.done.set()
         if message is not None:
             if link.send(message):
@@ -2781,12 +2815,14 @@ class AttentionStore:
                     self._not_handed_over(reply["id"])
         return None
 
-    def _deliver_codex(self, reply, item, until):
+    def _deliver_codex(self, reply, item, until, sender=None):
         reply_id = reply["id"]
+        if sender is not None and reply["action"] == "message":
+            reply = {**reply, "text": f"{wake_note(sender)}\n{reply['text']}"}
         with self._lock:
             if item not in self._items or reply["action"] not in self._actions(item, self.switches()):
                 return "item_closed"
-            self._sent[item.id] = Sent(reply_id, reply["action"], self.clock())
+            self._sent[item.id] = Sent(reply_id, reply["action"], self.clock(), sender=sender)
             self._inflight[reply_id] = item.id
             self._record(reply_id, "sent", until, queue=False)
             try:
@@ -2811,7 +2847,7 @@ class AttentionStore:
         def can_send():
             switches = self.switches()
             with self._lock:
-                return (switches.readable and switches.notices and switches.replies and item in self._items
+                return (switches.readable and takes_reply(switches, sender) and item in self._items
                         and self.clock() < until - HANDLED_KEEP_SECONDS)
         try:
             sent = self.codex.send(item, reply, completed, can_send)
@@ -2907,9 +2943,14 @@ class AttentionStore:
         return part if available() else {}
 
     def report(self, *, notices: bool, details: bool, folder_label, replies: bool = False,
-               budget: int = REPORT_BUDGET, plain: frozenset = frozenset(), bare: frozenset = frozenset(),
-               closes_only: bool = False) -> tuple[dict, list[str]]:
+               assistant_replies: bool | None = None, budget: int = REPORT_BUDGET, plain: frozenset = frozenset(),
+               bare: frozenset = frozenset(), closes_only: bool = False) -> tuple[dict, list[str]]:
         """The ``attention`` body (without ``worker_epoch``) and the close IDs it carries.
+
+        ``assistant_replies`` is None for a registration without
+        "attention_origin" acknowledged: the body is then as before it (no
+        assistant switch, actions only with ``replies``, and an assistant's
+        answer closes as ``answered_from_watch``, the only such reason it knows).
 
         ``folder_label(cwd)`` returns an approved Remote tasks folder's label,
         or None. Pass the close IDs to ``acknowledge`` once the service accepts.
@@ -2923,12 +2964,17 @@ class AttentionStore:
         from openswap.settings import AttentionSettings
         from openswap.worker.session_message import ready
 
-        switches = AttentionSettings(notices=notices, details=details, replies=replies)
+        switches = AttentionSettings(notices=notices, details=details, replies=replies,
+                                     assistant_replies=bool(assistant_replies))
         with self._lock:
             published = sorted((i for i in self._items if i.published), key=lambda i: i.created_at)
             chosen = [replace(item, detail=dict(item.detail)) for item in published[-MAX_ATTENTION_ITEMS:]]
             actions = {item.id: self._actions(item, switches) for item in chosen}
             closed = [dict(c) for c in self._closed[:MAX_ATTENTION_CLOSED]]
+        if assistant_replies is None:
+            for close in closed:
+                if close["reason"] == "answered_by_assistant":
+                    close["reason"] = "answered_from_watch"
         # Labels may touch the file system (a stalled network folder): never under the lock.
         items = []
         for item in chosen if notices and not closes_only else []:
@@ -2952,6 +2998,8 @@ class AttentionStore:
                 items.append(entry)
         body = {"notices_enabled": notices, "replies_enabled": notices and switches.replies, "items": items,
                 "closed": closed}
+        if assistant_replies is not None:
+            body["assistant_replies_enabled"] = notices and switches.assistant_replies
         # Escaped non-ASCII text can exceed the protocol's size limit: drop the
         # oldest items' detail, then the oldest items, until the request fits.
         for entry in items:

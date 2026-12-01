@@ -1,0 +1,467 @@
+"""Replies from assistants (plan 029, Task 3): the "attention_origin" extension,
+the assistants' own switch, and how a session is told an assistant replied."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import socket
+import threading
+from types import SimpleNamespace
+
+import pytest
+
+from openswap import attention, channel
+from openswap.settings import AttentionSettings, load_attention_settings, settings_path, write_attention_settings
+from openswap.worker import channel_link, peers
+from openswap.worker.attention import Waiter, reply_key, reply_sender, takes_reply, woken_key
+from openswap.worker.peers import Process
+from openswap.worker.protocol import ProtocolError, attention_reply, attention_report
+from tests.test_attention_hook_replies import Desktop, _run_hook, _worker, desktop  # noqa: F401 (fixtures)
+from tests.test_attention_replies import (  # noqa: F401 (fixtures)
+    CLAUDE, PID, SESSION, _Conn, _hooks_run_under_the_test, bash, env, hook, online, stamp,
+)
+from tests.test_attention_wake import NOTE, _program, _run_wrapped, finished, surface, woken  # noqa: F401
+
+pytestmark = pytest.mark.skipif(os.name != "posix", reason="the worker and its hooks are POSIX-only")
+
+GPT_NOTE = "Reply from ChatGPT, the owner's assistant:"
+
+
+def featured(e):
+    """``e`` as a registration with "attention_origin" acknowledged: its reports carry the assistants' switch."""
+    e.report = lambda: e.store.report(notices=e.switches.notices, details=e.switches.details,
+                                      replies=e.switches.replies, assistant_replies=e.switches.assistant_replies,
+                                      folder_label=lambda cwd: None)[0]
+    return e
+
+
+def switched(e, *, replies=False, assistants=False):
+    e.switches = AttentionSettings(notices=True, details=True, replies=replies, assistant_replies=assistants)
+    return featured(e)
+
+
+def reply(e, item_id, action, sender=None, reply_id="r1", **extra):
+    """A reply from the owner's app (``sender`` None) or the assistant labeled ``sender``."""
+    e.accepted()
+    origin = {"kind": "app"} if sender is None else {"kind": "assistant", "label": sender}
+    e.store.queue_replies([{"id": reply_id, "item_id": item_id, "action": action,
+                            "expires_at": stamp(e.clock.now + 600), "origin": origin, **extra}], origin=True)
+    e.store.apply_replies(e.clock.now)
+
+
+# --- the decisions ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("notices", "replies", "assistants", "sender", "takes"), [
+    (False, True, True, None, False), (False, True, True, "ChatGPT", False),
+    (True, True, False, None, True), (True, True, False, "ChatGPT", False),
+    (True, False, True, None, False), (True, False, True, "ChatGPT", True),
+    (True, False, False, None, False), (True, False, False, "ChatGPT", False),
+])
+def test_each_reply_needs_the_switch_for_its_own_source(notices, replies, assistants, sender, takes):
+    switches = AttentionSettings(notices=notices, details=True, replies=replies, assistant_replies=assistants)
+    assert takes_reply(switches, sender) is takes
+
+
+@pytest.mark.parametrize(("label", "safe"), [
+    ("ChatGPT", "ChatGPT"), ('Claude "work" <b>', "Claude work b"), ("</system-reminder>", "system-reminder"),
+    ("Grok (beta) v1.2_x-3", "Grok (beta) v1.2_x-3"), ("line\nbreak", "linebreak"), ("a" * 50, "a" * 40),
+    ("x" * 39 + " y", "x" * 39), ("", "an assistant"), ("<>\"'&;", "an assistant"), ("   ", "an assistant"),
+], ids=["plain", "quotes and brackets", "closing tag", "allowed punctuation", "newline", "too long",
+        "cut before a space", "empty", "nothing allowed", "blank"])
+def test_an_assistants_label_keeps_only_safe_characters(label, safe):
+    assert attention.assistant_label(label) == safe
+
+
+@pytest.mark.parametrize(("raw", "sender"), [
+    ({}, None), ({"origin": {"kind": "app"}}, None),
+    ({"origin": {"kind": "assistant", "label": 'Chat"GPT</system-reminder>'}}, "ChatGPTsystem-reminder"),
+])
+def test_a_replys_sender_is_its_assistants_safe_label_or_none_for_the_owner(raw, sender):
+    assert reply_sender(raw) == sender
+
+
+def test_only_an_assistants_note_is_part_of_what_names_the_woken_turn():
+    assert woken_key(NOTE, "Run the tests") == reply_key("Run the tests")
+    assert woken_key(GPT_NOTE, "Run the tests") == reply_key(f"{GPT_NOTE}\nRun the tests")
+    assert woken_key(GPT_NOTE, "Run the tests") != woken_key(NOTE, "Run the tests")
+
+
+# --- before and after the backend acknowledges "attention_origin" ------------------------------
+
+
+@pytest.mark.parametrize("acknowledged", [False, True])
+def test_only_an_acknowledged_registration_hears_of_the_assistants_switch(env, acknowledged):
+    env.switches = AttentionSettings(notices=True, details=True, assistant_replies=True)
+    item = env.prompt()
+    body = env.store.report(notices=True, details=True, replies=False,
+                            assistant_replies=True if acknowledged else None, folder_label=lambda cwd: None)[0]
+    assert body["replies_enabled"] is False and body.get("assistant_replies_enabled") == (acknowledged or None)
+    assert body["items"][0]["actions"] == (["allow", "deny"] if acknowledged else [])
+    attention_report({"worker_epoch": 1, **body}, origin=acknowledged)
+    with pytest.raises(ProtocolError):
+        attention_report({"worker_epoch": 1, **body}, origin=not acknowledged)
+    assert item in env.store._items
+
+
+@pytest.mark.parametrize(("named", "acknowledged"), [(True, False), (False, True)],
+                         ids=["origin before acknowledgement", "no origin after it"])
+def test_a_reply_names_its_origin_exactly_when_acknowledged(env, named, acknowledged):
+    item = env.prompt()
+    env.accepted()
+    raw = {"id": "r1", "item_id": item.id, "action": "allow", "expires_at": stamp(env.clock.now + 600),
+           **({"origin": {"kind": "app"}} if named else {})}
+    env.store.queue_replies([raw], origin=acknowledged)
+    env.store.apply_replies(env.clock.now)
+    assert env.link.sent == [] and env.outcomes() == {"r1": "refused"}
+
+
+@pytest.mark.parametrize("origin", [{"kind": "assistant", "label": ""}, {"kind": "assistant", "label": "a" * 101},
+                                    {"kind": "assistant", "label": "a\nb"}, {"kind": "assistant"},
+                                    {"kind": "app", "label": "x"}, {"kind": "owner"}, "app"])
+def test_a_malformed_origin_is_refused(origin):
+    with pytest.raises(ProtocolError):
+        attention_reply({"id": "r1", "item_id": "i1", "action": "allow", "expires_at": stamp(1_800_000_000),
+                         "origin": origin}, origin=True)
+
+
+def test_with_both_switches_off_nothing_is_offered(env):
+    switched(env)
+    item = env.prompt()
+    assert env.actions(item) == [] and env.report()["assistant_replies_enabled"] is False
+
+
+# --- either switch sets up the reply paths --------------------------------------------------
+
+
+def test_the_assistants_switch_alone_keeps_the_hooks_waiting_and_served(desktop):
+    switched(desktop, assistants=True)
+    item = desktop.prompt(relay=False)
+    waiter = desktop.permission(item)
+    assert waiter is not None and desktop.store.wake_waiter(CLAUDE, SESSION, desktop.clock.now) is not None
+    desktop.store.tick()
+    assert not waiter.done.is_set() and desktop.actions(item) == ["allow", "deny"]
+    switched(desktop)
+    desktop.store.tick()
+    assert waiter.done.is_set() and waiter.result is None
+    assert desktop.permission(item) is None
+
+
+def attention_section(root):
+    return json.loads(settings_path(root).read_text())["worker"]["attention"]
+
+
+def test_either_switch_installs_the_reply_hooks(tmp_path, monkeypatch):
+    applied = []
+    monkeypatch.setattr(attention, "apply", lambda root, notices, replies, problems: applied.append(replies))
+    write_attention_settings(tmp_path, notices=True)
+    attention.set_replies(tmp_path, True, assistants=True)
+    attention.set_replies(tmp_path, True)
+    attention.set_replies(tmp_path, False, assistants=True)
+    attention.set_replies(tmp_path, False)
+    assert applied == [True, True, True, False]
+    assert attention_section(tmp_path)["assistantReplies"] is False
+
+
+def test_the_assistants_switch_is_written_only_once_used(tmp_path):
+    write_attention_settings(tmp_path, notices=True, replies=True)
+    assert "assistantReplies" not in attention_section(tmp_path)
+    write_attention_settings(tmp_path, assistant_replies=True)
+    switches = load_attention_settings(tmp_path)
+    assert switches.assistant_replies and switches.replies and switches.any_replies
+
+
+# --- the per-origin gate on every kind of session ------------------------------------------
+
+
+GATE = pytest.mark.parametrize(("replies", "assistants", "sender"), [
+    (True, False, None), (True, False, "ChatGPT"), (False, True, None), (False, True, "ChatGPT")],
+    ids=["watch on, from the watch", "watch on, from an assistant", "assistants on, from the watch",
+         "assistants on, from an assistant"])
+
+
+@GATE
+def test_a_channel_session_takes_a_verdict_only_with_its_sources_switch(env, replies, assistants, sender):
+    switched(env, replies=replies, assistants=assistants)
+    item = env.prompt()
+    assert env.actions(item) == ["allow", "deny"]
+    reply(env, item.id, "allow", sender)
+    takes = assistants if sender else replies
+    assert env.link.sent == ([{"verdict": {"request_id": "abcde", "behavior": "allow"}}] if takes else [])
+    assert env.outcomes() == {"r1": "sent" if takes else "refused"}
+
+
+@GATE
+@pytest.mark.parametrize("entrypoint", ["claude-desktop", "cli"])
+def test_a_hook_session_takes_a_verdict_only_with_its_sources_switch(tmp_path, entrypoint, replies, assistants,
+                                                                     sender):
+    desktop = switched(Desktop(tmp_path, entrypoint), replies=replies, assistants=assistants)
+    item = desktop.prompt(relay=False)
+    waiter = desktop.permission(item)
+    reply(desktop, item.id, "allow", sender)
+    takes = assistants if sender else replies
+    assert waiter.done.is_set() is takes and waiter.sender == (sender if takes else None)
+    if takes:
+        desktop.store.handed_over(waiter.reply_id)
+        desktop.status("busy", desktop.clock.now + 0.5)
+        reason = "answered_by_assistant" if sender else "answered_from_watch"
+        assert desktop.closes() == {item.id: reason} and desktop.outcomes() == {"r1": "applied"}
+    else:
+        assert desktop.outcomes() == {"r1": "refused"}
+
+
+def _codex(env, monkeypatch, written, idle):
+    from openswap.worker.codex_replies import CodexReplies
+
+    bridge = env.store.codex = CodexReplies(env.home)
+    bridge.threads[SESSION] = ("/work", "turn", idle)
+    monkeypatch.setattr(bridge, "poll", lambda wanted: None)
+    monkeypatch.setattr(bridge, "_write", written.append)
+    return bridge
+
+
+@GATE
+def test_a_codex_session_takes_a_verdict_only_with_its_sources_switch(env, monkeypatch, replies, assistants, sender):
+    switched(env, replies=replies, assistants=assistants)
+    written = []
+    bridge = _codex(env, monkeypatch, written, False)
+    bridge._receive({"method": "item/commandExecution/requestApproval", "id": 19, "params": {
+        "threadId": SESSION, "turnId": "turn", "itemId": "call", "command": "npm test", "cwd": "/work"}})
+    env.store.tick()
+    env.clock.now += 8
+    env.store.tick()
+    item, = env.report()["items"]
+    assert item["actions"] == ["allow", "deny"]
+    reply(env, item["id"], "allow", sender)
+    takes = assistants if sender else replies
+    assert bool(written) is takes and env.outcomes() == ({"r1": "sent"} if takes else {"r1": "refused"})
+
+
+@pytest.mark.parametrize(("sender", "text"), [(None, "Continue"), ("Chat<GPT>", f"{GPT_NOTE}\nContinue")])
+def test_a_codex_follow_up_from_an_assistant_starts_with_its_note(env, monkeypatch, sender, text):
+    switched(env, replies=True, assistants=True)
+    written = []
+    bridge = _codex(env, monkeypatch, written, True)
+    env.store.notice({"provider": "codex", "event": "Stop", "session_id": SESSION, "cwd": "/work",
+                      "tool_key": attention.tool_key("turn")})
+    env.clock.now += 600
+    env.store.tick()
+    item, = env.report()["items"]
+    reply(env, item["id"], "message", sender, text="Continue")
+    bridge._receive({"id": written[0]["id"], "result": {"data": [{"id": "turn", "status": "completed"}]}})
+    assert written[1]["method"] == "turn/start" and written[1]["params"]["input"] == [{"type": "text", "text": text}]
+
+
+@pytest.mark.parametrize(("off", "sent"), [("assistants", False), ("replies", True)])
+def test_a_codex_follow_up_rechecks_its_own_sources_switch_before_the_turn_starts(env, monkeypatch, off, sent):
+    switched(env, replies=True, assistants=True)
+    written = []
+    bridge = _codex(env, monkeypatch, written, True)
+    env.store.notice({"provider": "codex", "event": "Stop", "session_id": SESSION, "cwd": "/work",
+                      "tool_key": attention.tool_key("turn")})
+    env.clock.now += 600
+    env.store.tick()
+    item, = env.report()["items"]
+    reply(env, item["id"], "message", "ChatGPT", text="Continue")
+    switched(env, replies=off != "replies", assistants=off != "assistants")
+    bridge._receive({"id": written[0]["id"], "result": {"data": [{"id": "turn", "status": "completed"}]}})
+    assert (len(written) == 2) is sent and env.outcomes() == ({} if sent else {"r1": "refused"})
+
+
+# --- channels -----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("sender", [None, "Chat<GPT>"])
+def test_a_channel_message_names_an_assistant_after_its_reply_and_closes_as_its(env, sender):
+    switched(env, replies=True, assistants=True)
+    env.link.names_sender = True
+    item = env.idle()
+    reply(env, item.id, "message", sender, text="Run the tests")
+    [sent] = env.link.sent
+    token = sent["message"]["reply"]
+    named = {"from": "ChatGPT"} if sender else {}
+    assert sent == {"message": {"content": "Run the tests", "reply": token, **named}}
+    server = channel.Channel(stdout=io.StringIO())
+    server.from_worker(sent)
+    meta = json.loads(server.stdout.getvalue())["params"]["meta"]
+    assert list(meta) == ["reply", *named] and meta == {"reply": token, **named}
+    attributes = "".join(f' {k}="{v}"' for k, v in meta.items())
+    env.store.notice(hook("UserPromptSubmit", prompt=f'<channel source="openswap"{attributes}>\nRun the tests\n'
+                                                     '</channel>') | env.at(0.1))
+    reason = "answered_by_assistant" if sender else "answered_from_watch"
+    assert env.closes() == {item.id: reason} and env.outcomes() == {"r1": "applied"}
+    unfeatured = env.store.report(notices=True, details=True, replies=True, folder_label=lambda cwd: None)[0]
+    assert unfeatured["closed"] == [{"id": item.id, "reason": "answered_from_watch"}]
+
+
+def test_a_channel_too_old_to_name_an_assistant_takes_its_verdicts_and_answers_but_no_message(env):
+    switched(env, assistants=True)
+    env.link.names_sender = False
+    idle = env.idle()
+    reply(env, idle.id, "message", "ChatGPT", text="Run the tests")
+    assert env.link.sent == [] and env.outcomes() == {"r1": "refused"}
+    prompt = env.prompt()
+    reply(env, prompt.id, "deny", "ChatGPT", reply_id="r2")
+    assert env.link.sent == [{"verdict": {"request_id": "abcde", "behavior": "deny"}}]
+    question = env.question()
+    waiter = env.waiter()
+    reply(env, question.id, "answer", "ChatGPT", reply_id="r3", answers=[{"question": 0, "option": 1}])
+    assert waiter.result == [[0, 1]] and waiter.sender == "ChatGPT"
+
+
+@pytest.mark.parametrize(("line", "names"), [(b'{"names_sender":true}\n', True), (b'{"names_sender":false}\n', False),
+                                             (b"", False)])
+def test_a_channel_says_once_registered_that_it_names_assistants(env, monkeypatch, line, names):
+    from openswap.worker.attention import AttentionStore
+    from tests.test_attention_replies import CHANNEL
+
+    monkeypatch.setattr(peers, "peer_pid", lambda c: CHANNEL.pid)
+    monkeypatch.setattr(peers, "process", {CHANNEL.pid: CHANNEL, PID: CLAUDE}.get)
+    store = AttentionStore(env.home.parent / "fresh", clock=env.clock, homes=lambda: [env.home])
+    links = []
+    register = store.register_channel
+    monkeypatch.setattr(store, "register_channel", lambda c, claude, link: (links.append(link), register(
+        c, claude, link))[1])
+    channel_link.serve(store, _Conn([line] if line else []), {"version": 1, "command": "channel"},
+                       threading.Event(), lambda: None)
+    assert links[0].names_sender is names
+
+
+def test_the_channel_says_so_right_after_its_handshake(monkeypatch):
+    client = channel.Channel(stdout=io.StringIO())
+    ours, worker = socket.socketpair()
+    worker.shutdown(socket.SHUT_WR)
+    monkeypatch.setattr(client, "_connect", lambda: (ours, ours.makefile("rb")))
+    monkeypatch.setattr(client.stopped, "wait", lambda seconds: client.stopped.set())
+    client.worker_loop()
+    with worker:
+        assert json.loads(worker.makefile("rb").readline()) == {"names_sender": True}
+
+
+# --- hooks: the wake note and the deny text ------------------------------------------------------
+
+
+@pytest.mark.parametrize("label", ["ChatGPT", "a" * 40, "an assistant", "Grok (beta) v1.2_x-3"])
+def test_a_woken_turn_under_an_assistants_note_names_the_note_and_the_text(label):
+    note = attention.wake_note(label)
+    notice = hook("UserPromptSubmit", prompt=woken("Run the tests").replace(NOTE, note))
+    assert notice["prompt_kind"] == "task" and notice["reply"] == woken_key(note, "Run the tests")
+
+
+def test_an_assistants_text_wakes_the_session_under_its_own_note(surface):
+    switched(surface, assistants=True)
+    item, waker = finished(surface)
+    reply(surface, item.id, "message", "Chat<GPT>", text="Run the tests")
+    assert waker.result == "Run the tests" and waker.sender == "ChatGPT"
+    surface.store.handed_over(waker.reply_id)
+    surface.store.end_waiter(waker, handed=True)
+    surface.store.notice(hook("UserPromptSubmit", prompt=woken("Run the tests").replace(NOTE, GPT_NOTE))
+                         | surface.at(0.2))
+    assert surface.closes() == {item.id: "answered_by_assistant"} and surface.outcomes() == {"r1": "applied"}
+
+
+@pytest.mark.parametrize(("sender", "shown"), [
+    ("ChatGPT", NOTE), ("ChatGPT", "Reply from Grok, the owner's assistant:"), (None, GPT_NOTE)],
+    ids=["assistant's text under the owner's note", "under another assistant's", "owner's text under an assistant's"])
+def test_a_woken_turn_under_another_note_decides_nothing(desktop, sender, shown):
+    switched(desktop, replies=True, assistants=True)
+    item, waker = finished(desktop)
+    reply(desktop, item.id, "message", sender, text="Run the tests")
+    desktop.store.handed_over(waker.reply_id)
+    desktop.store.end_waiter(waker, handed=True)
+    assert desktop.outcomes() == {"r1": "sent"}
+    desktop.store.notice(hook("UserPromptSubmit", prompt=woken("Run the tests").replace(NOTE, shown))
+                         | desktop.at(0.2))
+    assert item in desktop.store._items and desktop.outcomes() == {}
+
+
+@pytest.mark.parametrize(("answer", "printed"), [({"message": "Run the tests"}, NOTE),
+                                                 ({"message": "Run the tests", "from": "ChatGPT"}, GPT_NOTE)])
+def test_the_wake_hook_writes_the_note_naming_who_replied(tmp_path, answer, printed):
+    root, _ = _worker(tmp_path, answer)
+    ran = _run_wrapped(_program(tmp_path, root))
+    assert ran.returncode == 2 and ran.stderr == f"{printed}\nRun the tests".encode()
+
+
+@pytest.mark.parametrize(("answer", "message"), [
+    ({"behavior": "deny"}, "The owner denied this from their phone or watch."),
+    ({"behavior": "deny", "from": "ChatGPT"}, "ChatGPT, the owner's assistant, denied this.")])
+def test_the_permission_hook_names_the_assistant_that_denied(tmp_path, monkeypatch, answer, message):
+    root, _ = _worker(tmp_path, answer)
+    stdin = json.dumps({"session_id": SESSION, "tool_name": "Bash", "tool_input": bash("npm test")}).encode()
+    decision = json.loads(_run_hook(monkeypatch, stdin, root))["hookSpecificOutput"]["decision"]
+    assert decision == {"behavior": "deny", "message": message}
+
+
+@pytest.mark.parametrize("sender", [None, "ChatGPT"])
+def test_a_waiting_hook_is_told_which_assistant_replied(monkeypatch, sender):
+    process = Process(PID + 9, PID, "Fri Nov  6 14:00:02 2026", ("openswap", "attention", "permission"))
+    monkeypatch.setattr(peers, "peer_pid", lambda _c: process.pid)
+    monkeypatch.setattr(peers, "process", {process.pid: process}.get)
+    monkeypatch.setattr(peers, "hook_claude", lambda pid: CLAUDE)
+    waiter = Waiter("permission", SESSION, "k", "", PID, 0.0, "home", result="deny", reply_id="r1", sender=sender)
+    waiter.done.set()
+    store = SimpleNamespace(waiter=lambda *a, **k: waiter, waiter_over=lambda w: False,
+                            handed_over=lambda reply_id: None, end_waiter=lambda w, handed: None)
+    a, b = socket.socketpair()
+    with a, b:
+        channel_link.serve(store, a, {"version": 1, "command": "permission", "session_id": SESSION,
+                                      "tool_key": "k", "tool_name": "Bash"}, threading.Event(), lambda: None)
+        assert json.loads(b.recv(4096)) == {"behavior": "deny", **({"from": sender} if sender else {})}
+
+
+# --- the reference service ---------------------------------------------------------------------
+
+
+def test_an_assistants_reply_travels_with_its_origin_and_closes_as_the_assistants(env, online, tmp_path):
+    client, service, worker, transport = online
+    write_attention_settings(tmp_path / "local", assistant_replies=True)
+    switched(env, replies=True, assistants=True)
+    item = env.prompt()
+    client.sync_attention()
+    assert service.attention(worker)["assistant_replies_enabled"] is True
+    reply_id = service.attention_reply(worker, item.id, "allow", assistant="ChatGPT")
+    client.heartbeat_tick()
+    env.store.apply_replies(env.clock.now, client)
+    assert env.link.sent == [{"verdict": {"request_id": "abcde", "behavior": "allow"}}]
+    env.status("busy", env.clock.now + 0.05)
+    client.heartbeat_tick()
+    client.sync_attention()
+    report = service.attention(worker)
+    assert report["closed"] == {item.id: "answered_by_assistant"}
+    assert report["replies"] == [{**report["replies"][0], "id": reply_id, "outcome": "applied",
+                                  "origin": {"kind": "assistant", "label": "ChatGPT"}}]
+
+
+def test_the_service_queues_a_reply_only_with_its_sources_switch_on(env, online, tmp_path):
+    client, service, worker, _ = online
+    item = env.prompt()
+    client.sync_attention()  # the owner's switch on, the assistants' off
+    with pytest.raises(ProtocolError, match="replies_off"):
+        service.attention_reply(worker, item.id, "allow", assistant="ChatGPT")
+    write_attention_settings(tmp_path / "local", replies=False, assistant_replies=True)
+    switched(env, assistants=True)
+    client.sync_attention()
+    with pytest.raises(ProtocolError, match="replies_off"):
+        service.attention_reply(worker, item.id, "allow")
+    with pytest.raises(ProtocolError):
+        service.attention_reply(worker, item.id, "allow", assistant="")
+    service.attention_reply(worker, item.id, "allow", assistant="ChatGPT")
+
+
+def test_the_service_keeps_an_assistants_reply_from_a_registration_without_the_extension(env, online, tmp_path):
+    client, service, worker, transport = online
+    write_attention_settings(tmp_path / "local", assistant_replies=True)
+    switched(env, replies=True, assistants=True)
+    item = env.prompt()
+    client.sync_attention()
+    service.attention_reply(worker, item.id, "allow", assistant="ChatGPT")
+    key = transport.key
+    epoch = service.request("register", {}, key)["worker_epoch"]
+    service.request("capabilities", {"worker_epoch": epoch, "features": ["attention"]}, key)
+    answer = service.request("heartbeat", {"worker_epoch": epoch}, key)
+    assert answer["attention_replies"] == []
+    with pytest.raises(ProtocolError, match="replies_off"):
+        service.attention_reply(worker, item.id, "deny", assistant="Grok")

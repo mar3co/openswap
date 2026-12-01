@@ -970,7 +970,8 @@ def run(switcher, codex=None) -> int:
             switches = load_attention_settings(root)
             status["attention"] = {"notices": switches.notices, "details": switches.details, "away": switches.away,
                                    "codex": self._codex_hooks_status() if switches.notices else None,
-                                   "replies": switches.replies, "launcher": claude_launcher(),
+                                   "replies": switches.replies, "assistant_replies": switches.assistant_replies,
+                                   "launcher": claude_launcher(),
                                    "readable": switches.readable,
                                    "missing": recorded_programs(root) if switches.notices else [],
                                    "others": other_launchers(root) if switches.notices else [],
@@ -2523,7 +2524,7 @@ def run(switcher, codex=None) -> int:
             elif row_id == "claude_status_line":
                 self._toggle_status_line()
             elif row_id in ("remote_attention_notices", "remote_attention_away", "remote_attention_details",
-                            "remote_attention_replies"):
+                            "remote_attention_replies", "remote_attention_assistant_replies"):
                 self._toggle_attention(row_id)
             elif row_id == "kickoff_time":
                 self.on_kickoff_time(value)
@@ -2690,11 +2691,13 @@ def run(switcher, codex=None) -> int:
 
                 if row_id == "remote_attention_replies":
                     problems = set_replies(root, not current.replies)
+                elif row_id == "remote_attention_assistant_replies":
+                    problems = set_replies(root, not current.assistant_replies, assistants=True)
                 else:
                     problems = set_notices(root, not current.notices)
             except (ClaudeSwitchError, OSError, ValueError) as e:
-                what = ("replies from your phone and watch" if row_id == "remote_attention_replies"
-                        else "session notices")
+                what = {"remote_attention_replies": "replies from your phone and watch",
+                        "remote_attention_assistant_replies": "replies from assistants"}.get(row_id, "session notices")
                 self._show_error(f"Couldn't change {what}: {e}")
                 return
             if problems:
