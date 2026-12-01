@@ -38,6 +38,14 @@ Owner ruling. Assistant replies need their own per-Mac switch, set on the Mac
 only, apart from the Watch replies switch. A Mac can take Watch replies while
 refusing assistant replies.
 
+### R4 (2026-12-01): every assistant host, not only ChatGPT
+
+Owner ruling. The design must serve any assistant: ChatGPT dots, Claude Duet,
+Grok Bot and other MCP clients. Tools and scopes were already host-neutral;
+this adds per-host wake paths (MCP Events, a Grok Bot session routine, a
+scheduled `sessions_list` check for hosts without events such as Claude
+Duet) and per-host setup guidance and review cases.
+
 ## Spec review (2026-12-01)
 
 One cold Opus seat on the spec, given the spec and both repos. Every finding
@@ -68,8 +76,40 @@ were adopted into [029-assistant-session-control.md](029-assistant-session-contr
 | Minor: notices-off and re-registration rows; offline read row; `account_email`; meta attribute order | Adopted |
 | Minor: a rolled-back submission counts against no cap, so retries are unbounded | No change: each retry is a refusal that queues nothing, and the 30-a-day cap counts every created request |
 
+## Second spec review (2026-12-01, Fable, at the owner's request)
+
+One cold Fable seat, given the spec and both repos. No Critical. Key claims
+(I1, I2, I3, I9, I12) checked against the code before ruling. All
+Important findings adopted into the spec; it was rewritten together with R4.
+
+| Finding | Disposition |
+| --- | --- |
+| I1 Six more Mac gates tied to the Watch switch (hooks, waiters, Codex polling) | Adopted: either switch sets up, the reply's own switch applies |
+| I2 Channels started before the update call an assistant message the owner's | Adopted: worker refuses assistant messages to older channels |
+| I3 Wake hook note and token are fixed to "phone or watch" | Adopted: per-origin note, token over what is written |
+| I4 Unsanitized label in trusted framing | Adopted: safe-character label on the Mac, "an assistant" fallback |
+| I5 Migration acknowledges before the portal validator accepts new fields | Adopted: validator deploy first, acknowledgement second |
+| I6 `jobs:start` alone breaks the approval fallback | Adopted: `jobs:start` needs `jobs:request` |
+| I7 30 seconds after registration; refusal on every reconnect | Adopted: `offline_worker` as today; refuse at a `capabilities` call without the feature |
+| I8 Older app builds adopt an assistant's reply as their own | Accepted for older builds (owner is the only user); new builds fixed in Task 4 |
+| I9 Per-grant key prefix violates the key check | Adopted as an outcome: keys unique per connection |
+| I10 Kill switch only at reply creation | Adopted: also at hand-out (folds mar3co/opentag#497) |
+| I11 `sessions:reply` without `sessions:read` | Adopted: needs pair |
+| I12 Personal connections can't hold Mac scopes | Adopted: session scopes workspace-only, guidance says so |
+| I13 Event delivery pipeline is message-shaped throughout; 60-second first attempt | Adopted: listed in Task 2, first attempt after the report |
+| I14 No bound on replies (message loop) | Adopted: 30 replies an hour per connection |
+| Unsettled: tasks might report items via user-settings hooks | Task 5 checks on a real Mac; worker drops them if so |
+| M1–M6, M8 | Adopted |
+| M7 rolled-back requests escape the daily count | No change (as in the first review) |
+| Reuse: existing row-taking functions instead of a parallel core; `contacts_grant_live` as the general liveness check | Adopted |
+
+Task split changed: Task 1 (reads) and Task 2 (wakes) separated by the
+migration rule, since together they exceed one review's reach; the OpenTag
+tasks stay sequential.
+
 ## Status
 
 - 2026-12-01: rulings R1–R3 recorded.
-- 2026-12-01: spec written and revised after its review; awaiting the owner's
-  approval of the spec and its copy.
+- 2026-12-01: spec written and revised after its first review.
+- 2026-12-01: R4 recorded; spec revised after the Fable review; awaiting the
+  owner's approval of the spec and its copy.
