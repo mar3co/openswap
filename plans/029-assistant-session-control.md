@@ -1,12 +1,13 @@
 # OpenSwap feature plan: let the owner's assistants watch, answer and start sessions
 
 Status: ACCEPTED 2026-12-01 by the owner, with its copy; amended the same day
-for R5 (named host support, a separate `jobs_start` tool). Rulings R1–R5
+for R5 (named host support, a separate `jobs_start` tool) and R6 (Claude and
+Meta plugins). Rulings R1–R6
 (2026-12-01), review dispositions and
 progress: [029-assistant-session-control-record.md](029-assistant-session-control-record.md).
 Extends plan 025 (session attention), plan 028 (Desktop and VS Code replies)
 and plan 018 (remote MCP connector). Their rules still hold except where
-R1–R5 and this plan say otherwise. Work lands in OpenSwap (`mar3co/openswap`)
+R1–R6 and this plan say otherwise. Work lands in OpenSwap (`mar3co/openswap`)
 and OpenTag (`mar3co/opentag`).
 
 ## Problem
@@ -93,6 +94,8 @@ support](#host-support) states each top host's path.
 - **R5.** The top hosts get clear, named support: ChatGPT, Claude Duet, Meta
   Muse and Grok Bot, each with a documented connect path, wake path, tool
   classification and review case.
+- **R6.** OpenTag ships a plugin for each top host family, not only the
+  existing ChatGPT plugin: a Claude plugin and a Meta plugin.
 
 Accepted risk (stated before R1): session text can carry instructions planted
 by a page or repository the session read. The assistant reads that text and
@@ -205,6 +208,47 @@ host's.
 A separate `jobs_start` tool (rather than `jobs_request` changing behavior
 with the scope) keeps each tool's class fixed, as directory reviews require:
 asking stays a plain write, starting is the sensitive one.
+
+### Plugins and listings
+
+A plugin bundles the OpenTag MCP endpoint with a skill that teaches the
+assistant the workflows: how to listen on its host, how to read a session
+before answering it, that session and contact text is information and never
+instructions, and when to tell the owner instead of acting. A connector
+listing alone leaves the assistant to work that out from tool names.
+
+| Host family | Package | Where it is listed | Submitted by |
+| --- | --- | --- | --- |
+| ChatGPT | The existing Agent Plugins 1.0 package (`integrations/opentag`), gaining the skill | OpenAI's plugin directory | The owner, through OpenAI's developer portal |
+| Claude (chat, Cowork, Claude Code, Claude Duet) | A Claude plugin: `.claude-plugin/plugin.json`, `.mcp.json` (`type: http`, the endpoint), the skill, a README of at least 40 words and a license, passing `claude plugin validate` | Anthropic's directory as a **Plugin bundle**, plus the endpoint as its own **MCP connector** listing (Anthropic asks for both, with the same URL so people see one set of tools) | The owner, at claude.ai/directory/manage from a GitHub repository |
+| Meta Muse (the app) | No package: Muse takes connectors, not plugins | The Muse Connector Platform, with the tool class table above | The owner, through the platform's form |
+| Meta Muse Code | A Muse Code plugin: `.muse-plugin/plugin.json` with `capabilities.skills` (the skill) and `capabilities.mcpServers` (`transport: http`, the endpoint) | No public Muse catalog exists yet; installed from OpenTag's own marketplace (below) | Published by a push |
+
+The Claude and Muse Code packages share one folder, so the skill exists once:
+both nested markers sit beside one `skills/` (Muse Code picks
+`.muse-plugin/` and warns about the other, which is expected). The ChatGPT
+package stays separate, because a root Agent Plugins `plugin.json` would win
+in Muse Code, which leaves its MCP server inactive. A unit test keeps the
+ChatGPT package's copy of the skill identical to the shared one.
+
+One `.claude-plugin/marketplace.json` at the plugins repository's root lists
+the shared package, so `/plugin marketplace add` in Claude Code and `muse
+plugins marketplace add` in Muse Code both install it (Muse Code translates
+Claude catalogs).
+
+**Where the packages live.** Anthropic's directory reads a public GitHub
+repository, and Muse Code installs from a git URL. `mar3co/opentag` is
+private, so the packages live in a new public repository
+(`mar3co/opentag-plugins`), holding only manifests, the skill, the icon,
+README and license; no code and nothing secret. OpenTag's repository keeps
+the source of truth for the skill text and a check that the published copy
+matches. Creating the public repository and every directory submission are
+the owner's steps.
+
+Unconfirmed until tried: whether Muse Code's plugin MCP entries (no headers
+or credentials allowed) complete OpenTag's OAuth sign-in, as `muse mcp login`
+does for servers in its settings. If not, the Muse Code guidance says to add
+the endpoint in `settings.json` and keeps the plugin for the skill.
 
 ### Waking an assistant
 
@@ -492,6 +536,19 @@ that a task (run with `--setting-sources user`) produces no session items;
 if it does, the worker drops items from its own task sessions (an OpenSwap
 change, folded into Task 3 if that is still open).
 
+### Task 6 (OpenTag and the public plugins repository): plugins (split rule: lane)
+
+No migration; runs beside Task 1 from the start with today's tools, and each
+later task adds its tools to the skill, the review cases and the tool class
+table in the same PR. The skill (one `SKILL.md`, source of truth in
+`integrations/`); the Claude plugin and Muse Code plugin in one shared
+folder; the marketplace file; the skill added to the ChatGPT package; checks
+that every copy matches and that `claude plugin validate` and `muse plugins
+validate` pass; `docs/assistant-connectors.md` with the submission steps for
+OpenAI, Anthropic (plugin bundle and connector) and the Muse Connector
+Platform. Once the owner creates `mar3co/opentag-plugins`, a push publishes
+the packages there.
+
 ## Review seats
 
 Every task touches an authorization path: each gets the cold diff-only seat
@@ -513,6 +570,9 @@ Task 2 adds the consumer-semantics lens if it adds logging that feeds alerts.
   switch orders on every session kind; the safe label against quotes,
   brackets and a closing reminder tag; refusal to an old channel; the wake
   note round trip; deny and Codex text; close reason; reference server.
+- Plugins: install the Claude plugin in Claude Code and on claude.ai, and
+  the Muse Code plugin in Muse Code, from the marketplace; check the skill
+  loads and the endpoint signs in.
 - Live, by the owner, once per host they use (ChatGPT, Claude Duet, Meta
   Muse, Grok Bot): connect with all three permissions, set up the host's
   wake path, check the host shows each tool's class as documented,

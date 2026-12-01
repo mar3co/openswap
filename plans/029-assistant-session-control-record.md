@@ -65,6 +65,23 @@ under `jobs:start`. A tool's class must not depend on the connection's
 scopes for directory reviews (Muse classifies per tool), and asking stays a
 plain write. Outcomes for an approved start are unchanged.
 
+### R6 (2026-12-01): Claude and Meta plugins
+
+Owner ruling: publish a Claude plugin and a Meta plugin beside the existing
+ChatGPT plugin. Spec gains "Plugins and listings" and Task 6. Findings that
+shaped it: Anthropic's directory needs a public GitHub repository and also a
+separate connector listing for the endpoint; Muse (the app) takes connectors,
+not plugins, so "Meta plugin" is a Muse Connector Platform listing plus a
+Muse Code plugin package; Muse Code has no public catalog yet; and a root
+Agent Plugins manifest leaves the MCP server inactive in Muse Code, so the
+ChatGPT package stays separate. `mar3co/opentag` is private, so the spec
+proposes a public `mar3co/opentag-plugins` repository (owner's decision and
+step).
+
+### Implementer model (2026-12-01)
+
+Owner: Opus for every implementer dispatch in this effort.
+
 ## Spec review (2026-12-01)
 
 One cold Opus seat on the spec, given the spec and both repos. Every finding
@@ -135,3 +152,5 @@ tasks stay sequential.
   30-replies-an-hour budget, workspace-only session scopes, and older app
   builds showing an assistant's reply as the owner's until updated.
 - 2026-12-01: R5 recorded and the spec amended (host support, `jobs_start`).
+- 2026-12-01: R6 recorded and the spec amended (Claude and Meta plugins,
+  Task 6); implementers on Opus.
