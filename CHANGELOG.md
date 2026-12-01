@@ -11,7 +11,12 @@ release workflow copies that section into the GitHub release, and
 opensoft.me/swap/changelog shows this file.
 -->
 
-## Unreleased
+## 0.4.4 (2026-12-01)
+
+### New
+
+- In OpenTag on iPhone or Apple Watch, tap **Read more** on a new long Claude or Codex message to read it through to the last line. Keep your Mac online and **Send details** enabled in OpenSwap. Recognizable credentials stay masked.
+- Answer a Codex question, approve or deny a command, or send a follow-up to the same Codex thread from your iPhone or Apple Watch. Enable replies in OpenSwap and connect the session to the Mac’s shared Codex app server.
 
 ### Improved
 
