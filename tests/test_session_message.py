@@ -52,6 +52,18 @@ def test_read_exact_stop_only_after_request(tmp_path, provider):
     assert not path.exists()
 
 
+def test_masking_a_short_message_can_push_its_last_line_past_the_preview(tmp_path):
+    write_attention_settings(tmp_path, notices=True, details=True)
+    original = "Cookie: x\n" * 80 + "Last line."
+    assert len(original) < 1000
+    captures = []
+    notice = attention._hook_notice("Stop", json.dumps({
+        "session_id": "a", "cwd": "/tmp", "last_assistant_message": original}).encode(), captures=captures)
+    assert "Last line." not in notice["last_message"]
+    capture(tmp_path, *captures[0])
+    assert read_block(tmp_path, notice["message_ref"], 0)["text"].endswith("Last line.")
+
+
 def test_hook_delivers_notice_before_deferred_writer(tmp_path, monkeypatch):
     from openswap import paths
     from openswap.worker import session_message

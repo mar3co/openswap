@@ -288,7 +288,9 @@ def _last_message_notice(notice: dict, original: object, captures: list | None) 
     if not preview:
         return
     notice["last_message"] = preview
-    if captures is not None and isinstance(original, str) and len(original) > DETAIL_CAPS["last_message"]:
+    # Masking can expand even a short original. The writer compares the full sanitized text
+    # with the preview before a file is created or the worker advertises this reference.
+    if captures is not None and isinstance(original, str) and original != preview:
         ref = uuid4().hex
         notice["message_ref"] = ref
         captures.append((ref, original, preview))
