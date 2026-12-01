@@ -154,6 +154,8 @@ class Transport:
         if len(encoded) > MAX_BODY:
             raise ProtocolError("body_too_large", 413)
         headers = {"Content-Type": "application/json"}
+        if operation == "heartbeat":
+            headers["X-OpenSwap-Session-Reads"] = "1"
         key = self.key
         if key:
             headers["Authorization"] = f"Bearer {key}"
