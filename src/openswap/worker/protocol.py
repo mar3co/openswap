@@ -397,8 +397,11 @@ def _detail_text(value: object, limit: int) -> str:
 
 def attention_detail(value: object) -> dict:
     """A closed ``detail`` object: every field optional, at least one present."""
-    data = fields(value, set(), {*DETAIL_CAPS, "questions"})
+    data = fields(value, set(), {*DETAIL_CAPS, "questions", "message_ref"})
     if not data:
+        raise ProtocolError("invalid_request")
+    if "message_ref" in data and ("last_message" not in data or not isinstance(data["message_ref"], str)
+            or not re.fullmatch(r"[0-9a-f]{32}", data["message_ref"])):
         raise ProtocolError("invalid_request")
     for name, limit in DETAIL_CAPS.items():
         if name in data:

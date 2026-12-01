@@ -135,15 +135,20 @@ def main(argv: list[str]) -> int:
     except (ValueError, OSError, AttributeError):
         pass
     try:
+        captures: list[tuple[str, str, str]] = []
         if len(argv) == 2 and argv[0] == CODEX and argv[1] in CODEX_HOOK_EVENTS:
-            notice = _codex_notice(argv[1], _read_stdin())
+            notice = _codex_notice(argv[1], _read_stdin(), captures=captures)
         elif len(argv) == 1 and argv[0] in HOOK_EVENTS:
-            notice = _hook_notice(argv[0], _read_stdin())
+            notice = _hook_notice(argv[0], _read_stdin(), captures=captures)
         else:
             notice = None
         if notice is not None:
             notice["at"] = started
-            send_notice(notice)
+            if send_notice(notice) and captures:
+                from openswap.paths import get_backup_root
+                from openswap.worker.session_message import defer_capture
+
+                defer_capture(get_backup_root(), *captures[0])
     except BaseException:  # noqa: BLE001 - a hook must never fail loudly
         pass
     finally:
@@ -274,7 +279,24 @@ def _agent(data: dict) -> str:
         c.isascii() and (c.isalnum() or c in "_-") for c in agent) else ""
 
 
-def _hook_notice(event: str, raw: bytes) -> dict | None:
+def _last_message_notice(notice: dict, original: object, captures: list | None) -> None:
+    from openswap.worker.attention import masked_text
+    from openswap.worker.protocol import DETAIL_CAPS
+    from uuid import uuid4
+
+    preview = masked_text(original, DETAIL_CAPS["last_message"])
+    if not preview:
+        return
+    notice["last_message"] = preview
+    # Masking can expand even a short original. The writer compares the full sanitized text
+    # with the preview before a file is created or the worker advertises this reference.
+    if captures is not None and isinstance(original, str) and original != preview:
+        ref = uuid4().hex
+        notice["message_ref"] = ref
+        captures.append((ref, original, preview))
+
+
+def _hook_notice(event: str, raw: bytes, *, captures: list | None = None) -> dict | None:
     """The notice for one Claude Code hook input, or None when it is not one."""
     from openswap.redact import holds_credential
     from openswap.worker.attention import clean_text, masked_text
@@ -356,9 +378,7 @@ def _hook_notice(event: str, raw: bytes) -> dict | None:
         elif words[0] in LOCAL_COMMANDS or (words[0] in LOCAL_WITHOUT_PROMPT and len(words) == 1):
             notice["prompt_kind"] = "local"
     elif event == "Stop":
-        message = masked_text(data.get("last_assistant_message"), DETAIL_CAPS["last_message"])
-        if message:
-            notice["last_message"] = message
+        _last_message_notice(notice, data.get("last_assistant_message"), captures)
     return notice
 
 
@@ -402,7 +422,7 @@ def claude_pid() -> int:
     return 0
 
 
-def _codex_notice(event: str, raw: bytes) -> dict | None:
+def _codex_notice(event: str, raw: bytes, *, captures: list | None = None) -> dict | None:
     """The notice for one Codex hook input, or None when it is not one or is
     an approval no person is asked to give (``approval_policy = "never"``, or
     Codex's automatic reviewer deciding)."""
@@ -447,9 +467,7 @@ def _codex_notice(event: str, raw: bytes) -> dict | None:
     elif event == "Stop":
         if isinstance(data.get("turn_id"), str) and data["turn_id"]:
             notice["tool_key"] = tool_key(data["turn_id"])
-        message = masked_text(data.get("last_assistant_message"), DETAIL_CAPS["last_message"])
-        if message:
-            notice["last_message"] = message
+        _last_message_notice(notice, data.get("last_assistant_message"), captures)
     return notice
 
 
@@ -667,7 +685,7 @@ def _answers(questions: object, positions: object) -> dict:
     return answers
 
 
-def send_notice(notice: dict, *, backup_root: Path | None = None) -> None:
+def send_notice(notice: dict, *, backup_root: Path | None = None) -> bool:
     """Hand one notice to the worker's socket; any failure drops it."""
     from openswap import paths
     from openswap.worker.ipc import IPC_VERSION, MAX_REQUEST_BYTES, socket_path
@@ -677,16 +695,26 @@ def send_notice(notice: dict, *, backup_root: Path | None = None) -> None:
     request = json.dumps({"version": IPC_VERSION, "command": "notice", "notice": notice},
                          separators=(",", ":"), ensure_ascii=True).encode() + b"\n"
     if len(request) > MAX_REQUEST_BYTES:
-        return
+        return False
     path = socket_path(backup_root or paths.get_backup_root())
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         client.settimeout(SEND_TIMEOUT_SECONDS)
         try:
             client.connect(str(path))
             client.sendall(request)
-            client.recv(256)
-        except OSError:
-            return
+            with client.makefile("rb") as stream:
+                response = json.loads(stream.readline(256))
+        except (ValueError, OSError):
+            return False
+    if not isinstance(response, dict):
+        return False
+    if "message_ref" in notice and response.get("error") == "invalid_notice":
+        # A newer hook may run before an older worker restarts. Preserve its preview.
+        preview = dict(notice)
+        del preview["message_ref"]
+        send_notice(preview, backup_root=backup_root)
+        return False
+    return response.get("ok") is True
 
 
 # --- which program the hooks run -------------------------------------------

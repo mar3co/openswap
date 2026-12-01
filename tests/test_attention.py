@@ -1316,6 +1316,26 @@ def served(tmp_path):
         path.parent.rmdir()
 
 
+def test_a_new_hook_preserves_the_preview_for_an_older_running_worker(served, monkeypatch):
+    from openswap.worker import attention as worker_attention
+
+    root, _, _, _ = served
+    validate = worker_attention.validate_notice
+    received = []
+
+    def older_validator(value):
+        received.append(value)
+        if "message_ref" in value:
+            raise worker_attention.NoticeError("unknown field")
+        return validate(value)
+
+    monkeypatch.setattr(worker_attention, "validate_notice", older_validator)
+    preview = {"provider": "codex", "event": "Stop", "session_id": "a", "cwd": "/tmp", "last_message": "Preview"}
+    notice = {**preview, "message_ref": "2" * 32}
+    assert not attention.send_notice(notice, backup_root=root)
+    assert received == [notice, preview]
+
+
 def test_a_hook_notice_reaches_the_store_and_gets_only_an_acknowledgement(served):
     root, path, items, _ = served
     attention.send_notice(dict(notification("idle_prompt")), backup_root=root)
@@ -2239,6 +2259,12 @@ def test_the_attention_loop_drops_items_once_notices_are_off_even_offline(report
 
 
 def test_the_attention_loop_reports_a_notice_within_a_second(reporting, monkeypatch):
+    from openswap.worker import session_message
+
+    def unreadable_cache(root):
+        raise PermissionError("unreadable")
+
+    monkeypatch.setattr(session_message, "clean_cache", unreadable_cache)
     client, items, service, worker, _, _ = reporting
     client.stop_event = threading.Event()
     thread = threading.Thread(target=client._attention_loop, daemon=True)
