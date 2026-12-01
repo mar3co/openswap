@@ -181,6 +181,20 @@ worktree. Different repositories, so no shared database, ports or files.
 
 - 2026-12-01: Task 1 (OpenTag) and Task 3 (OpenSwap) dispatched to fresh
   Opus implementers.
+- Task 1: implementer committed `8ad3554d` (OpenTag). Seats: cold, silent-failure,
+  API-surface (all Opus). No Critical. Dispositions:
+  - Audit skipped for session reads (cold, silent, API) — Important, adopted: F1, audit all three.
+  - Killed/suspended workspace doesn't stop assistant reads (silent) — Important, adopted: F2, `workspace_disabled`.
+  - Assistant reads can queue ahead of the phone's (cold) — Important, adopted: F3, app reads first.
+  - Pending-read cap not serialized across Macs (silent) — Important by scale, no meaningful reach (bounded by Mac count, 90 s expiry, F3): tracked as mar3co/opentag#498.
+  - Consent copy understates `sessions:read` (it also exposes permission previews) (API) — copy the owner approved; asked the owner.
+  - "Needs" pairs not enforced in SQL (API) — Minor today (no pairs yet); Tasks 4/5 enforce in SQL with the first pair.
+  - Minors folded into fix round 1: tool description wording (7-day, 90-second, "never misses"), annotation doc wording, `AGENT_POWERS`, vacuous consent test, `p_offer_actions` without default, plugin description.
+  - `sessions_message_read` `readOnlyHint` with a side effect (API) — no change: it changes nothing in the session; the queue effect is F3.
+  - `t` taken before the grant lock (silent) — Minor, no change: a waiting disconnect is refused afterwards.
+  - Pre-dispatch ruling check skipped for fix round 1: no money or entitlement ruling; F2 extends the spec's own kill-switch rule to reads.
+  - Fix round 1 resumed the same implementer (measured 338k of 400k).
+- Task 3: implementer committed `1e067c3f` (OpenSwap). Seats: cold and silent-failure (Opus) running.
 
 ## Status
 
