@@ -78,6 +78,14 @@ ChatGPT package stays separate. `mar3co/opentag` is private, so the spec
 proposes a public `mar3co/opentag-plugins` repository (owner's decision and
 step).
 
+### R7 (2026-12-01): one public plugins repository, ChatGPT included
+
+Owner ruling: create the public repository and move the ChatGPT package into
+it too. Created `mar3co/opentag-plugins` (public, empty) the same day. It
+holds every package and is the skill's source of truth;
+`integrations/opentag` leaves OpenTag in Task 6. Supersedes R6's "ChatGPT
+package stays in OpenTag" detail.
+
 ### Implementer model (2026-12-01)
 
 Owner: Opus for every implementer dispatch in this effort.
@@ -157,6 +165,7 @@ Edges (A → B: B uses what A creates or changes):
 - Task 3 → Task 4: the `attention_origin` protocol text and Mac behavior.
 - Task 4 → Task 5: `mcp_assistant_call`, scope sets, consent code (sequential migrations).
 - Task 6 ← Tasks 2, 4, 5: each adds its tools to the skill and docs.
+- Task 1 → Task 6 also: `integrations/opentag/plugin.json` review cases, which Task 6 moves.
 
 Lanes: OpenTag tasks run one at a time (each has a migration, and they share
 `mcp_assistant_call`, the scope sets and consent code): 1 → 6 → 2 → 4 → 5.
@@ -184,3 +193,4 @@ worktree. Different repositories, so no shared database, ports or files.
 - 2026-12-01: R5 recorded and the spec amended (host support, `jobs_start`).
 - 2026-12-01: R6 recorded and the spec amended (Claude and Meta plugins,
   Task 6); implementers on Opus.
+- 2026-12-01: R7 recorded; `mar3co/opentag-plugins` created.

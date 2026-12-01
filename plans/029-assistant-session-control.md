@@ -1,13 +1,13 @@
 # OpenSwap feature plan: let the owner's assistants watch, answer and start sessions
 
 Status: ACCEPTED 2026-12-01 by the owner, with its copy; amended the same day
-for R5 (named host support, a separate `jobs_start` tool) and R6 (Claude and
-Meta plugins). Rulings R1–R6
+for R5 (named host support, a separate `jobs_start` tool) R6 (Claude and
+Meta plugins) and R7 (one public plugins repository). Rulings R1–R7
 (2026-12-01), review dispositions and
 progress: [029-assistant-session-control-record.md](029-assistant-session-control-record.md).
 Extends plan 025 (session attention), plan 028 (Desktop and VS Code replies)
 and plan 018 (remote MCP connector). Their rules still hold except where
-R1–R6 and this plan say otherwise. Work lands in OpenSwap (`mar3co/openswap`)
+R1–R7 and this plan say otherwise. Work lands in OpenSwap (`mar3co/openswap`)
 and OpenTag (`mar3co/opentag`).
 
 ## Problem
@@ -96,6 +96,9 @@ support](#host-support) states each top host's path.
   classification and review case.
 - **R6.** OpenTag ships a plugin for each top host family, not only the
   existing ChatGPT plugin: a Claude plugin and a Meta plugin.
+- **R7.** Every plugin package, the ChatGPT one included, lives in the
+  public repository `mar3co/opentag-plugins` (created 2026-12-01).
+  `integrations/opentag` leaves the OpenTag repository.
 
 Accepted risk (stated before R1): session text can carry instructions planted
 by a page or repository the session read. The assistant reads that text and
@@ -219,7 +222,7 @@ listing alone leaves the assistant to work that out from tool names.
 
 | Host family | Package | Where it is listed | Submitted by |
 | --- | --- | --- | --- |
-| ChatGPT | The existing Agent Plugins 1.0 package (`integrations/opentag`), gaining the skill | OpenAI's plugin directory | The owner, through OpenAI's developer portal |
+| ChatGPT | The existing Agent Plugins 1.0 package, moved from `integrations/opentag` to `chatgpt/` in the plugins repository, gaining the skill | OpenAI's plugin directory | The owner, through OpenAI's developer portal |
 | Claude (chat, Cowork, Claude Code, Claude Duet) | A Claude plugin: `.claude-plugin/plugin.json`, `.mcp.json` (`type: http`, the endpoint), the skill, a README of at least 40 words and a license, passing `claude plugin validate` | Anthropic's directory as a **Plugin bundle**, plus the endpoint as its own **MCP connector** listing (Anthropic asks for both, with the same URL so people see one set of tools) | The owner, at claude.ai/directory/manage from a GitHub repository |
 | Meta Muse (the app) | No package: Muse takes connectors, not plugins | The Muse Connector Platform, with the tool class table above | The owner, through the platform's form |
 | Meta Muse Code | A Muse Code plugin: `.muse-plugin/plugin.json` with `capabilities.skills` (the skill) and `capabilities.mcpServers` (`transport: http`, the endpoint) | No public Muse catalog exists yet; installed from OpenTag's own marketplace (below) | Published by a push |
@@ -227,9 +230,10 @@ listing alone leaves the assistant to work that out from tool names.
 The Claude and Muse Code packages share one folder, so the skill exists once:
 both nested markers sit beside one `skills/` (Muse Code picks
 `.muse-plugin/` and warns about the other, which is expected). The ChatGPT
-package stays separate, because a root Agent Plugins `plugin.json` would win
-in Muse Code, which leaves its MCP server inactive. A unit test keeps the
-ChatGPT package's copy of the skill identical to the shared one.
+package stays in its own folder, because a root Agent Plugins `plugin.json`
+would win in Muse Code, which leaves its MCP server inactive. The plugins
+repository's CI keeps the ChatGPT folder's copy of the skill identical to the
+shared one, validates both packages, and builds the ChatGPT ZIP.
 
 One `.claude-plugin/marketplace.json` at the plugins repository's root lists
 the shared package, so `/plugin marketplace add` in Claude Code and `muse
@@ -238,12 +242,12 @@ Claude catalogs).
 
 **Where the packages live.** Anthropic's directory reads a public GitHub
 repository, and Muse Code installs from a git URL. `mar3co/opentag` is
-private, so the packages live in a new public repository
-(`mar3co/opentag-plugins`), holding only manifests, the skill, the icon,
-README and license; no code and nothing secret. OpenTag's repository keeps
-the source of truth for the skill text and a check that the published copy
-matches. Creating the public repository and every directory submission are
-the owner's steps.
+private, so every package lives in the public `mar3co/opentag-plugins`:
+`chatgpt/` (Agent Plugins 1.0), `opentag/` (the shared Claude and Muse Code
+package), `.claude-plugin/marketplace.json`, a README and the AGPL-3.0
+license OpenTag uses. Only manifests, the skill and the icon; no code and
+nothing secret. That repository is the source of truth for the skill text.
+Every directory submission is the owner's step.
 
 Unconfirmed until tried: whether Muse Code's plugin MCP entries (no headers
 or credentials allowed) complete OpenTag's OAuth sign-in, as `muse mcp login`
@@ -538,17 +542,19 @@ change, folded into Task 3 if that is still open).
 
 ### Task 6 (OpenTag and the public plugins repository): plugins (split rule: lane)
 
-No migration. Runs after Task 1 (both edit `docs/assistant-connectors.md`,
-and Task 1's migration closes every other OpenTag lane), so the skill covers
-the read tools from its first version; each later task adds its tools to the
-skill, the review cases and the tool class table in the same PR. The skill (one `SKILL.md`, source of truth in
-`integrations/`); the Claude plugin and Muse Code plugin in one shared
-folder; the marketplace file; the skill added to the ChatGPT package; checks
-that every copy matches and that `claude plugin validate` and `muse plugins
-validate` pass; `docs/assistant-connectors.md` with the submission steps for
-OpenAI, Anthropic (plugin bundle and connector) and the Muse Connector
-Platform. Once the owner creates `mar3co/opentag-plugins`, a push publishes
-the packages there.
+No migration. Runs after Task 1 (both edit `docs/assistant-connectors.md`
+and the ChatGPT manifest's review cases, and Task 1's migration closes every
+other OpenTag lane), so the skill covers the read tools from its first
+version; each later task adds its tools to the skill, the review cases and
+the tool class table (a PR in the plugins repository beside its OpenTag PR).
+Two PRs. In `mar3co/opentag-plugins`: the skill; `chatgpt/` (moved from
+OpenTag with its history of review cases, plus the skill); `opentag/` (Claude
+and Muse Code markers, `.mcp.json`, README, license); the marketplace file;
+CI that checks the skill copies match, runs `claude plugin validate`, checks
+the Muse Code manifest's shape, and builds the ChatGPT ZIP. In OpenTag:
+remove `integrations/opentag`, and point `docs/assistant-connectors.md` at
+the plugins repository with the submission steps for OpenAI, Anthropic
+(plugin bundle and connector) and the Muse Connector Platform.
 
 ## Review seats
 
