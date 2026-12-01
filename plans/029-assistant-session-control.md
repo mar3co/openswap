@@ -538,9 +538,10 @@ change, folded into Task 3 if that is still open).
 
 ### Task 6 (OpenTag and the public plugins repository): plugins (split rule: lane)
 
-No migration; runs beside Task 1 from the start with today's tools, and each
-later task adds its tools to the skill, the review cases and the tool class
-table in the same PR. The skill (one `SKILL.md`, source of truth in
+No migration. Runs after Task 1 (both edit `docs/assistant-connectors.md`,
+and Task 1's migration closes every other OpenTag lane), so the skill covers
+the read tools from its first version; each later task adds its tools to the
+skill, the review cases and the tool class table in the same PR. The skill (one `SKILL.md`, source of truth in
 `integrations/`); the Claude plugin and Muse Code plugin in one shared
 folder; the marketplace file; the skill added to the ChatGPT package; checks
 that every copy matches and that `claude plugin validate` and `muse plugins

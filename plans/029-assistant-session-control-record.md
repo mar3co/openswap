@@ -143,6 +143,36 @@ Task split changed: Task 1 (reads) and Task 2 (wakes) separated by the
 migration rule, since together they exceed one review's reach; the OpenTag
 tasks stay sequential.
 
+## Execution ledger
+
+### Dependency graph (2026-12-01, before the first dispatch)
+
+Edges (A → B: B uses what A creates or changes):
+
+- Task 1 → Task 2: liveness and scoping functions, `mcp_assistant_call`, scope sets, consent code, `mcp-server.ts`.
+- Task 1 → Task 4: `attention_item_json` scoping, `mcp_assistant_call`, scope sets, consent code.
+- Task 1 → Task 5: `mcp_assistant_call`, `mcp_oauth_scopes_valid`, consent code.
+- Task 1 → Task 6: `docs/assistant-connectors.md`; the skill documents Task 1's tools.
+- Task 2 → Task 4: per-connection `actions` in event payloads; delivery code.
+- Task 3 → Task 4: the `attention_origin` protocol text and Mac behavior.
+- Task 4 → Task 5: `mcp_assistant_call`, scope sets, consent code (sequential migrations).
+- Task 6 ← Tasks 2, 4, 5: each adds its tools to the skill and docs.
+
+Lanes: OpenTag tasks run one at a time (each has a migration, and they share
+`mcp_assistant_call`, the scope sets and consent code): 1 → 6 → 2 → 4 → 5.
+OpenSwap Task 3 touches no OpenTag file and runs as a parallel lane from the
+start, in the OpenSwap worktree. Task 4 waits for Task 3's protocol text to
+be review-settled.
+
+Environment: OpenTag lane uses its worktree and the local Supabase stack
+(`pnpm db:start`, Docker); OpenSwap lane uses `uv run pytest` in its
+worktree. Different repositories, so no shared database, ports or files.
+
+### Dispatches
+
+- 2026-12-01: Task 1 (OpenTag) and Task 3 (OpenSwap) dispatched to fresh
+  Opus implementers.
+
 ## Status
 
 - 2026-12-01: rulings R1–R3 recorded.
