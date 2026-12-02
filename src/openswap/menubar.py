@@ -178,7 +178,7 @@ def run(switcher, codex=None) -> int:
     from openswap.autoswitch import AutoSwitchEngine
     from openswap.settings import load_settings, set_setting
     from openswap.snapshot_source import SnapshotSource
-    from openswap.claude_desktop_menu import ClaudeDesktopMenu, has_saved_profiles
+    from openswap.claude_desktop_menu import SWITCH_OPEN, ClaudeDesktopMenu, has_saved_profiles
     from openswap.reset_events import (
         CONFIG_FILENAME,
         CORRUPT_STATE_FILENAME,
@@ -2399,7 +2399,7 @@ def run(switcher, codex=None) -> int:
 
         def _toggle_desktop_features(self):
             if self._desktop_switching or self._claude_desktop_profiles.busy:
-                self._show_error("Wait for the current app opening or switch to finish, then try again.")
+                self._show_error(SWITCH_OPEN)
                 return
             previous = self.settings.desktop_features_enabled
             self.settings.desktop_features_enabled = not previous

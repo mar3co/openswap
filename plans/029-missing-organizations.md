@@ -132,6 +132,25 @@ loading or unreadable, when every organization would read as not added. No
 cold seat on this 28-line display change; it was checked by its unit test
 and by rendering the empty page.
 
+Final review before merge, on the whole diff after `main` was merged in: two
+Opus seats (cold diff-only; silent-failure on the sign-in path, which traced
+every way the sign-in can end). No Critical. Both raised the same Important:
+Add clicked while a Desktop app is opening or switching returned without a
+word. Fixed: it shows the message the desktop-features toggle already uses
+(`SWITCH_OPEN`, now shared). No cold seat on that 22-line fix; its two states
+are in the guard's test. Not changed:
+- A function-local import in `add_organization` (Minor): the file imports
+  that way throughout.
+- A dismissed suggestion's key stays stored after that organization is added
+  another way, so Settings still offers to show it again. Clicking it clears
+  the list, as it says.
+- A cancel in the instant between the server check and the save still saves
+  and notifies. Same ruling as the first round: the saved login is verified
+  and the message is true.
+- A scratch login whose Keychain delete cannot be confirmed stays until the
+  next launch's sweep. Existing design, moved and not changed here; the login
+  is never in the roster and nothing reads it.
+
 ## Out of scope
 
 API-key and Console organizations; organizations of emails with no signed-in

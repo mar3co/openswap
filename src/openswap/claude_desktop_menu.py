@@ -15,6 +15,7 @@ from openswap.exceptions import ClaudeSwitchError
 from openswap.claude_desktop_monitor import PAUSED_STATUS, ProfileIdentityMonitor
 
 RELAUNCH_TRIES = 3
+SWITCH_OPEN = "Wait for the current app opening or switch to finish, then try again."
 
 _logger = logging.getLogger("openswap")
 
@@ -356,7 +357,10 @@ class ClaudeDesktopMenu:
 
     def add_organization(self, identifier, email, organization_uuid, name):
         """Open the background Claude Code sign-in for a suggested organization; True once it has."""
-        if not self.code or self.busy or self.blocked() or not self.enabled():
+        if not self.code or not self.enabled():
+            return False
+        if self.busy or self.blocked():
+            self.show_error(SWITCH_OPEN)
             return False
         if self._update_pending():
             self.show_error("Choose Resume update or Cancel update before managing Claude profiles.")

@@ -9,7 +9,7 @@ import pytest
 from openswap import menubar
 from openswap.claude_desktop import ClaudeDesktopError, DesktopProfiles
 from openswap.claude_desktop_code import SIGN_IN_OPEN
-from openswap.claude_desktop_menu import ClaudeDesktopMenu
+from openswap.claude_desktop_menu import SWITCH_OPEN, ClaudeDesktopMenu
 from openswap.exceptions import ClaudeSwitchError
 from openswap.menubar_display import (
     SETTINGS_SECTION_GENERAL,
@@ -167,7 +167,8 @@ def test_the_open_sign_in_is_marked_and_can_be_canceled(app):
 @pytest.mark.parametrize("state, error", [
     ({}, None),
     ({"enabled": False}, ""),
-    ({"busy": True}, ""),
+    ({"busy": True}, SWITCH_OPEN),
+    ({"blocked": True}, SWITCH_OPEN),
     ({"updating": True}, "Choose Resume update or Cancel update before managing Claude profiles."),
     ({"login_open": True}, SIGN_IN_OPEN),
     ({"refused": ClaudeDesktopError("The Desktop account changed. Try again.")},
@@ -179,6 +180,7 @@ def test_the_sign_in_opens_only_when_the_profile_actions_would(tmp_path, state, 
     menu = ClaudeDesktopMenu(
         store=DesktopProfiles(tmp_path / "desktop"), prompt=Mock(), show_error=Mock(), changed=Mock(), notify=Mock(),
         enabled=lambda: state.get("enabled", True), code_connector=connector,
+        blocked=lambda: state.get("blocked", False),
         code_login_allowed=lambda: not state.get("login_open"),
         updater=SimpleNamespace(pending=lambda: state.get("updating", False)))
     menu.busy = state.get("busy", False)
