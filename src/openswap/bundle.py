@@ -801,9 +801,11 @@ def _report_uv_install(exe: Path, home: Path, say: Callable[[str], object]) -> N
             continue
         seen.add(shim)
         try:
-            if shim.resolve() == exe.resolve():
+            # samefile, not resolve(): on a case-insensitive volume the app's own
+            # Contents/MacOS on PATH yields ``openswap`` for ``OpenSwap``.
+            if shim.samefile(exe):
                 continue  # linked to this app, like the cask's own symlink
-        except (OSError, RuntimeError):
+        except OSError:
             pass
         pinned = _still_on_uv(exe, home)
         if pinned:

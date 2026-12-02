@@ -527,6 +527,16 @@ def test_a_link_to_the_bundle_is_not_a_uv_install(mac):
     assert notes == []
 
 
+def test_the_bundle_on_its_own_path_is_not_a_uv_install(mac, monkeypatch):
+    """A case-insensitive volume finds ``OpenSwap`` when asked for ``openswap``."""
+    if not (mac["exe"].parent / "openswap").exists():
+        pytest.skip("needs a case-insensitive volume")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(mac["exe"].parent), "/usr/bin"]))
+    notes: list[str] = []
+    _migrate(mac, notes)
+    assert notes == []
+
+
 # --- the whole migration -----------------------------------------------------
 
 

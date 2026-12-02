@@ -11,6 +11,12 @@ release workflow copies that section into the GitHub release, and
 opensoft.me/swap/changelog shows this file.
 -->
 
+## Unreleased
+
+### Fixed
+
+- OpenSwap's log no longer says an older uv install is still on your PATH when there is none.
+
 ## 0.4.4 (2026-12-01)
 
 ### New
