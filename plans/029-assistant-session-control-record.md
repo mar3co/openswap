@@ -228,7 +228,33 @@ worktree. Different repositories, so no shared database, ports or files.
     review settled. Implementer commits are not pushed until their round settles.
 - Task 3 fix round 1: `8001817e` (resumed the same implementer). Full suite 8122 passed,
   13 skipped. `meta.from` checked in the installed Claude Code's code (kept and rendered
-  after `reply`), not yet live. Seats: cold and silent-failure (Opus) running.
+  after `reply`), not yet live. Seats: cold and silent-failure (Opus). Dispositions:
+  - The wrapper check is still a blocklist; dashes, combining or filler characters,
+    look-alike letters and brackets get past it, and the channel path was unquoted, so a
+    fake channel tag with no `from` could read as the owner (silent: Critical; cold:
+    Important) — rated Critical as C1's residual; reopened the loop for one last round.
+  - The check refused ordinary code (`Arc<Channel>`, `List<Channel>`) because it
+    casefolded (cold) — Important, adopted.
+  - A typed answer to a Codex question carries no sender (both) — ruling kept (R1: every
+    Watch action; an answer carries no sender, like a multiple-choice pick); CHANGELOG fixed.
+  - Minors adopted: tip wording, test split, startup `_tell_origin`, 404 clears the flag,
+    blank lines quoted as `>`.
+- Task 3 fix round 2 (the branch's last fix dispatch). Pre-dispatch ruling check (Opus) read
+  Claude Code 2.1.330 and found it rewrites hook output and channel content itself (escapes `<`
+  before `system-reminder`, `<\` before about twenty tags, `</channel` neutralized), so a
+  woken turn's key stopped matching and the item never closed `answered_from_watch` — already
+  true for the owner's own messages. Amended: every woken turn is recognized however Claude
+  Code rewrites it; refusal only for the exact lowercase `system-reminder`/`task-notification`
+  tags or `<channel` with `source`, only on Claude Code paths; a bare `<channel>` (RSS, CLI
+  placeholders) delivered; CHANGELOG also lists Codex allow and deny. Resumed the same
+  implementer (measured 258k of 400k): `e0eb8c2f`. Every assistant message is quoted on
+  every path but a Codex question answer; `reply_key` hashes letters, digits and non-ASCII
+  only, after decoding character references. Full suite 8233 passed, 13 skipped.
+- Final cold seat (Opus) on `e0eb8c2f`: one Important (NFKC merges `>`/`=` with U+0338, and
+  a combining mark after the name, hide an exact tag from the refusal) and one Minor
+  (invisible characters in test literals). Not Critical: the text arrives quoted under the
+  assistant's name and Claude Code 2.1.330 escapes these tags itself. Under the hard budget
+  both are tracked as mar3co/openswap#256. Task 3 review settled.
 
 ## Status
 
@@ -243,3 +269,4 @@ worktree. Different repositories, so no shared database, ports or files.
   Task 6); implementers on Opus.
 - 2026-12-01: R7 recorded; `mar3co/opentag-plugins` created.
 - 2026-12-01: Task 1 review settled and pushed; Task 3 fix round 1 committed.
+- 2026-12-01: Task 1 PR mar3co/opentag#500 opened; Task 3 review settled, branch pushed and PR opened.
