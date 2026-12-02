@@ -315,3 +315,42 @@ worktree. Different repositories, so no shared database, ports or files.
   `claude/session-attention-wake`). Brief corrects the spec's "never misses one" to Task 1's wording
   and folds in mar3co/opentag-plugins#1. mar3co/opentag#499 waits for Task 4, which edits the same
   `mcp_assistant_call` branch.
+- Task 2 implementer: OpenTag 1ad4d07b (one migration, `20261202090000_session_attention_wakes.sql`),
+  plugins 464e817 (folds in mar3co/opentag-plugins#1). Renames `contacts_grant_live` to
+  `mcp_grant_live` and redefines its callers; the controller checked mechanically that the seven
+  copied functions match their earlier text apart from the name and that no function or view in
+  the migrated database still names the old one. **Task 4 note:** anything copied from Task 1's
+  migration must use `mcp_grant_live`. Implementer choices, accepted: notices off means no wake
+  (the spec's "notices off, no items"); a pending wake is canceled once its item closes; event data
+  is recomputed at each claim (Task 4's per-connection `actions` needs it); a Grok session wake
+  sends only `{event, item_id}`, as contact routines do.
+- Task 2 review (about 1,400 lines, two entry-point families): two cold Opus seats (SQL; app,
+  docs and skill), silent-failure, API-surface, and consumer-semantics (the delivery warnings now
+  also fire from the attention report). **Critical, found by three seats:** the unchanged
+  `contact_message_deliveries` trigger has no event filter, so once a `session.attention`
+  subscription exists, contact message text goes to it, even on a connection without
+  `contacts:read`, and the sender sees "assistant notified". Confirmed against the migrated database.
+  Not pushed, so it never shipped.
+- Rulings on the other findings:
+  - Fix round 1: the status line blamed the connection when a session closed; the runbook's deploy
+    note was untrue for the portal-first order and for a rollback; "no session text" was untrue,
+    since the labels come from the session or the Mac; an inherited `?problem=` key crashed the page
+    (also on the contact Grok page); and seven test and structure Minors.
+  - Filed under the reach rule as mar3co/opentag#502 (two seats): a concurrent subscription or
+    routine delete can fail a Mac's report (FK) in a millisecond window. Contact sends have the same
+    pattern.
+  - Ledgered, no change: no alert consumes `[messages] deliveries`, a human finds it through the
+    runbook. It has no kind field, and Mac count drives volume.
+- Pre-dispatch check (Opus) on the fix notes amended them before dispatch. The receipt outcome
+  wrongly let pushes set "assistant notified". The mismatch test could pass through older cancel
+  paths, so its grant must pass every other check. The status-line causes were incomplete
+  (4xx/`invalid`, `refused`, `claim_lapsed`, the Mac no longer visible). Two docs lines needed the
+  same label fix, and the runbook's rollback case missed session wakes and rows that gave up.
+- The Wake on sessions page also accepts non-Grok connections (API seat, and a Minor from the cold
+  seat). Limiting it to Grok Bot was dropped. Checking the gate showed the portal's Grok Bot test
+  (`connectorIdForHost`: grok.com, grok.x.ai, x.ai) probably never matches a real Grok Bot
+  connection. Its makers' forum and docs give `www.cursor.com`, loopback and `cursor://` callbacks,
+  and production has never seen a Grok grant. That hides every Grok routine entry point today.
+  Filed as mar3co/opentag#503. This undercuts the premise of the Grok rows in the spec's host table
+  (R5): the routines work, but Grok Bot users can't find them until #503 is settled.
+- Task 2 fix round 1 sent to the same implementer (measured 367k of 400k).
