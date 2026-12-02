@@ -225,7 +225,7 @@ listing alone leaves the assistant to work that out from tool names.
 | ChatGPT | The existing Agent Plugins 1.0 package, moved from `integrations/opentag` to `chatgpt/` in the plugins repository, gaining the skill | OpenAI's plugin directory | The owner, through OpenAI's developer portal |
 | Claude (chat, Cowork, Claude Code, Claude Duet) | A Claude plugin: `.claude-plugin/plugin.json`, `.mcp.json` (`type: http`, the endpoint), the skill, a README of at least 40 words and a license, passing `claude plugin validate` | Anthropic's directory as a **Plugin bundle**, plus the endpoint as its own **MCP connector** listing (Anthropic asks for both, with the same URL so people see one set of tools) | The owner, at claude.ai/directory/manage from a GitHub repository |
 | Meta Muse (the app) | No package: Muse takes connectors, not plugins | The Muse Connector Platform, with the tool class table above | The owner, through the platform's form |
-| Meta Muse Code | A Muse Code plugin: `.muse-plugin/plugin.json` with `capabilities.skills` (the skill) and `capabilities.mcpServers` (`transport: http`, the endpoint) | No public Muse catalog exists yet; installed from OpenTag's own marketplace (below) | Published by a push |
+| Meta Muse Code | A Muse Code plugin: `.muse-plugin/plugin.json` with `capabilities.skills` (the skill) only; the endpoint goes in the owner's `settings.json` and signs in with `muse mcp login` (ruling R8) | No public Muse catalog exists yet; installed from OpenTag's own marketplace (below) | Published by a push |
 
 The Claude and Muse Code packages share one folder, so the skill exists once:
 both nested markers sit beside one `skills/` (Muse Code picks
@@ -249,10 +249,11 @@ license OpenTag uses. Only manifests, the skill and the icon; no code and
 nothing secret. That repository is the source of truth for the skill text.
 Every directory submission is the owner's step.
 
-Unconfirmed until tried: whether Muse Code's plugin MCP entries (no headers
-or credentials allowed) complete OpenTag's OAuth sign-in, as `muse mcp login`
-does for servers in its settings. If not, the Muse Code guidance says to add
-the endpoint in `settings.json` and keeps the plugin for the skill.
+Muse Code's plugin MCP entries carry no headers or credentials, and `muse mcp
+login` refuses plugin servers (Muse Code docs, "Settings servers versus plugin
+servers"), so a plugin entry for OpenTag could list tools but never sign in.
+The Muse Code guidance therefore adds the endpoint in `settings.json` and signs
+in with `muse mcp login`, and the plugin carries the skill only (R8).
 
 ### Waking an assistant
 

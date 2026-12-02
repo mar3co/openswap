@@ -86,6 +86,17 @@ holds every package and is the skill's source of truth;
 `integrations/opentag` leaves OpenTag in Task 6. Supersedes R6's "ChatGPT
 package stays in OpenTag" detail.
 
+### R8 (2026-12-01): the Muse Code plugin carries the skill only
+
+The Task 6 implementer found, and the controller confirmed in Muse Code's
+docs (manifest reference; "Settings servers versus plugin servers"), that a
+plugin's MCP entry carries no credentials and `muse mcp login` refuses plugin
+servers. A plugin entry for OpenTag would list tools that all fail with 401.
+Ruled (controller, under the spec's own fallback, which already kept the plugin
+for the skill): `.muse-plugin/plugin.json` declares no `mcpServers`; Muse Code
+users add the endpoint to `settings.json` and run `muse mcp login opentag`.
+Supersedes the spec's Muse Code row (`capabilities.mcpServers`).
+
 ### Implementer model (2026-12-01)
 
 Owner: Opus for every implementer dispatch in this effort.
@@ -278,3 +289,8 @@ worktree. Different repositories, so no shared database, ports or files.
 - 2026-12-01: R7 recorded; `mar3co/opentag-plugins` created.
 - 2026-12-01: Task 1 review settled and pushed; Task 3 fix round 1 committed.
 - 2026-12-01: Task 1 PR mar3co/opentag#500 opened; Task 3 review settled, branch pushed and PR opened.
+- 2026-12-01: mar3co/openswap#257 merged (Task 3). No release yet: the Mac only uses
+  `attention_origin` once OpenTag acknowledges it (Task 4); the release is asked for then.
+- 2026-12-01: Task 6 dispatched (fresh Opus implementer): plugins repository
+  `claude/initial-plugins` 9970ca3c, OpenTag `claude/opentag-plugins` d75046cc. R8 recorded
+  and sent to the same implementer as a second commit (measured 201k of 400k).
