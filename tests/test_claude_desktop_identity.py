@@ -65,7 +65,8 @@ def test_detects_selected_org_not_first_membership_and_never_saves(setup):
     files = {p: p.read_bytes() for p in (store.registry, desktop / "Cookies", desktop / "config.json")}
     result = detect(setup)
     assert result["email"] == "same@example.test" and result["organization"] == "Acme"
-    assert set(result) == {"email", "organization", "detected_at", "account_uuid", "organization_uuid", "detected_login"}
+    assert set(result) == {"email", "organization", "detected_at", "account_uuid", "organization_uuid", "detected_login",
+                           "organizations"}
     assert result["account_uuid"] == ACCOUNT and result["organization_uuid"] == ORG_B
     assert files == {p: p.read_bytes() for p in files}
     app.validate.assert_called_once()
@@ -104,7 +105,7 @@ def test_same_email_profiles_resolve_their_own_organization(setup):
     results = [identity.detect_account(store, p.id, app=app) for p in (profile, personal)]
     assert [r["organization"] for r in results] == ["Acme", "Personal"]
     for p, result in zip((profile, personal), results):
-        store.update(p.id, **result)
+        store.update(p.id, **{k: v for k, v in result.items() if k != "organizations"})
     assert [p.email for p in store.list()] == ["same@example.test"] * 2
     assert store.paths(profile) != store.paths(personal)
 
@@ -447,3 +448,19 @@ def test_status_and_settings_never_detect_accounts(controller):
     controller.refresh_status()
     controller.poll()
     controller.detector.assert_not_called()
+
+
+def test_only_subscription_organizations_are_kept_for_suggestions():
+    api_twin = "44444444-4444-4444-8444-444444444444"
+    data = bootstrap()
+    personal, acme = (m["organization"] for m in data["account"]["memberships"])
+    personal["capabilities"] = ["claude_max", "chat"]
+    acme["capabilities"] = ["raven", "chat"]
+    data["account"]["memberships"] += [
+        {"organization": {"uuid": api_twin, "name": "Acme", "capabilities": ["api"]}},
+        {"organization": {"uuid": "not-a-uuid", "name": "Broken", "capabilities": ["chat"]}},
+        {"organization": {"uuid": "55555555-5555-4555-8555-555555555555", "name": "x\u202ey", "capabilities": ["chat"]}},
+        {"organization": {"uuid": "66666666-6666-4666-8666-666666666666", "name": "No list", "capabilities": "chat"}},
+        "not a membership",
+    ]
+    assert identity._bootstrap_labels(data, ORG_B, ACCOUNT)["organizations"] == ((ORG_A, "Personal"), (ORG_B, "Acme"))

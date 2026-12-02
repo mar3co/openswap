@@ -36,6 +36,8 @@ class ProfileIdentityMonitor:
         self.observe = observe or observe_login
         self.stamp = stamp or disk_stamp
         self.statuses = {}
+        # profile id -> (email, ((organization uuid, name), ...)), memory only.
+        self.organizations = {}
         self._records = {}
         self._results = queue.SimpleQueue()
         self._active = False
@@ -49,6 +51,7 @@ class ProfileIdentityMonitor:
         self._cancel.set()
         self._records.clear()
         self.statuses.clear()
+        self.organizations.clear()
         self._enabled = False
         self.detector.clear()
 
@@ -90,9 +93,18 @@ class ProfileIdentityMonitor:
                             or (record["stamp"] is not None and self.stamp(self.store, current) != record["stamp"])):
                         self.refresh(profile.id)
                         continue
-                    if details is not None and _labels(current) != tuple(details.get(k, "") for k in LABEL_FIELDS):
-                        current = self.store.update(profile.id, expected=profile, **details)
-                        changed = True
+                    if details is not None:
+                        details = dict(details)
+                        found = details.pop("organizations", ())
+                        organizations = (details["email"], found) if found else None
+                        if _labels(current) != tuple(details.get(k, "") for k in LABEL_FIELDS):
+                            current = self.store.update(profile.id, expected=profile, **details)
+                            changed = True
+                        changed |= self.organizations.get(profile.id) != organizations
+                        if organizations:
+                            self.organizations[profile.id] = organizations
+                        else:
+                            self.organizations.pop(profile.id, None)
                     record["labels"] = _labels(current)
                     self._records[profile.id] = record
                     status = record["status"]
@@ -113,6 +125,10 @@ class ProfileIdentityMonitor:
         for key in list(self.statuses):
             if key not in ids:
                 changed |= bool(self.statuses.pop(key))
+        for key in list(self.organizations):
+            if key not in ids:
+                del self.organizations[key]
+                changed = True
         if not profiles:
             return changed
         generation = self._generation

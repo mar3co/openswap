@@ -226,6 +226,39 @@ def test_new_login_fills_details_automatically_without_renaming(watcher):
     assert saved.detected_at == STAMP and monitor.statuses[p.id] == ""
 
 
+def test_organizations_follow_the_detected_login_and_are_never_stored(watcher):
+    monitor, store, p, _, state, detector = watcher
+    teams = ((ORG, "Acme"), ("33333333-3333-4333-8333-333333333333", "Second org"))
+    detector.return_value = {**DETAILS, "organizations": teams}
+    assert cycle(watcher)
+    assert monitor.organizations == {p.id: (DETAILS["email"], teams)}
+    assert "Second org" not in store.registry.read_text()
+
+    detector.return_value = {**DETAILS, "organizations": teams[:1]}
+    state.update(value="session-2", stamp=2)
+    assert cycle(watcher)  # same labels, fewer organizations: still a change to draw
+    assert monitor.organizations == {p.id: (DETAILS["email"], teams[:1])}
+
+    state.update(value="", stamp=3)
+    cycle(watcher)
+    assert monitor.organizations == {}
+
+
+def test_organizations_are_dropped_with_their_profile_and_with_the_feature(watcher):
+    monitor, store, p, _, _, detector = watcher
+    detector.return_value = {**DETAILS, "organizations": ((ORG, "Acme"),)}
+    cycle(watcher)
+    store.update(p.id, auto_detect=False)
+    cycle(watcher)
+    assert monitor.organizations == {}
+
+    store.update(p.id, auto_detect=True)
+    cycle(watcher)
+    assert monitor.organizations
+    monitor.poll(enabled=False)
+    assert monitor.organizations == {}
+
+
 def test_same_email_org_change_and_logout_update_only_labels(watcher):
     monitor, store, p, _, state, detector = watcher
     cycle(watcher)

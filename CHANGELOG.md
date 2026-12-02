@@ -13,6 +13,10 @@ opensoft.me/swap/changelog shows this file.
 
 ## Unreleased
 
+### New
+
+- With desktop app features on, the Claude Code page now says when a signed-in Claude Desktop email belongs to a subscription organization you have not added, such as a Team plan. Click the line and choose **Add** to sign in to it in your browser; Claude Code stays on the account it is using. Choose **Don’t suggest** to hide it. **Settings › General › Hidden organization suggestions** brings hidden ones back.
+
 ### Fixed
 
 - OpenSwap's log no longer says an older uv install is still on your PATH when there is none.

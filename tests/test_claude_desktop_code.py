@@ -334,6 +334,93 @@ def test_same_email_in_two_organizations_creates_two_distinct_accounts(setup):
     assert s.engine.sequence_data()["activeAccountNumber"] == 7
 
 
+def organization_login(s, **attributes):
+    def login(*args, **kw):
+        run = Login(*args, **kw)
+        vars(run).update(attributes)
+        s.calls.append(run)
+        return run
+
+    s.connector.login_factory = login
+    seed(s)  # the profile's own organization is saved, so only the suggested one signs in
+
+
+def browser_opened(s, count):
+    deadline = time.monotonic() + 4
+    while len(s.calls) < count and time.monotonic() < deadline:
+        time.sleep(.005)
+    return len(s.calls) == count and s.calls[-1].started.wait(4)
+
+
+@pytest.mark.parametrize("picked, result, credentials, said", [
+    (OTHER, LoginResult(0, False, False, ""), CREDS, None),
+    (ORG, LoginResult(0, False, False, ""), CREDS, "choose Team"),
+    (OTHER, LoginResult(1, False, False, ""), CREDS, "did not finish"),
+    (OTHER, LoginResult(None, True, False, ""), CREDS, "timed out"),
+    (OTHER, LoginResult(0, False, False, ""), "", "could not finish adding"),
+])
+def test_another_organization_is_saved_only_when_the_browser_pick_is_that_organization(setup, picked, result,
+                                                                                         credentials, said):
+    s = setup
+    added = said is None
+    organization_login(s, result=result)
+    s.oracle.return_value["organizationUuid"] = picked
+    s.connector.read_credentials.return_value = credentials
+    s.connector.add_organization(s.profile.id, EMAIL.upper(), OTHER.upper(), "Team")
+    assert s.connector.adding == (EMAIL, OTHER, "Team")
+    profile = finish(s)
+    assert s.connector.adding is None and len(s.calls) == 1
+    run = s.calls[0]
+    assert run.email == EMAIL and run.env["CLAUDE_CONFIG_DIR"].startswith(str(s.store.root / ".code-login-"))
+    assert not Path(run.env["CLAUDE_CONFIG_DIR"]).exists()
+    data = s.engine.sequence_data()
+    new = [row for number, row in data["accounts"].items() if number != "7"]
+    assert data["activeAccountNumber"] == 7
+    assert [(row["email"], row["uuid"], row["organizationUuid"], row["organizationName"]) for row in new] == (
+        [(EMAIL, ACCOUNT, OTHER, "Team")] if added else [])
+    (title, body), = [call.args for call in s.connector.notify.call_args_list]
+    assert (title, body) == ("Claude Code account added", f"{EMAIL} · Team") if added else (
+        title == "Team was not added" and said in body)
+    assert (profile.organization_uuid, profile.organization) == (ORG, "Acme")
+
+
+def test_an_open_organization_sign_in_waits_through_polls_and_cancels_silently(setup):
+    s = setup
+    organization_login(s, hold=True)
+    s.connector.add_organization(s.profile.id, EMAIL, OTHER, "Team")
+    with pytest.raises(ClaudeDesktopError, match="already open"):
+        s.connector.add_organization(s.profile.id, EMAIL, OTHER, "Team")
+    assert browser_opened(s, 1)
+    s.connector.poll(enabled=True)
+    assert s.connector.adding and len(s.calls) == 1
+    s.connector.cancel_organization()
+    finish(s)
+    assert s.connector.adding is None and len(s.engine.sequence_data()["accounts"]) == 1
+    s.connector.notify.assert_not_called()
+    s.connector.cleanup.assert_called_once()
+
+    s.connector.add_organization(s.profile.id, EMAIL, OTHER, "Team")
+    assert browser_opened(s, 2)
+    s.connector.poll(enabled=False)  # desktop features were turned off
+    finish(s)
+    assert len(s.engine.sequence_data()["accounts"]) == 1
+    s.connector.notify.assert_not_called()
+
+
+@pytest.mark.parametrize("change, email, binary", [
+    ({}, "other@example.test", "/fake/claude"),
+    ({"detected_at": ""}, EMAIL, "/fake/claude"),
+    ({}, EMAIL, None),
+])
+def test_an_organization_sign_in_needs_the_detected_email_and_claude_code(setup, change, email, binary):
+    s = setup
+    s.store.update(s.profile.id, **change)
+    s.connector.resolve_binary.return_value = binary
+    with pytest.raises(ClaudeDesktopError):
+        s.connector.add_organization(s.profile.id, email, OTHER, "Team")
+    assert s.connector._active is None and s.connector.adding is None and not s.calls
+
+
 def test_duplicate_profiles_share_one_code_account_and_one_authorization(setup):
     s = setup
     other = s.store.add("Another window")

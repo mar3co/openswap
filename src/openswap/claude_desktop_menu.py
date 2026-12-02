@@ -354,6 +354,24 @@ class ClaudeDesktopMenu:
         self.show_error(str(exc) if isinstance(exc, ClaudeSwitchError)
                         else "Could not access Claude Desktop profiles. Check folder permissions and retry.")
 
+    def add_organization(self, identifier, email, organization_uuid, name):
+        """Open the background Claude Code sign-in for a suggested organization; True once it has."""
+        if not self.code or self.busy or self.blocked() or not self.enabled():
+            return False
+        if self._update_pending():
+            self.show_error("Choose Resume update or Cancel update before managing Claude profiles.")
+            return False
+        try:
+            if not self.code_login_allowed():
+                from openswap.claude_desktop_code import SIGN_IN_OPEN
+
+                raise ClaudeDesktopError(SIGN_IN_OPEN)
+            self.code.add_organization(identifier, email, organization_uuid, name)
+        except (ClaudeSwitchError, OSError) as exc:
+            self._error(exc)
+            return False
+        return True
+
     def perform(self, action, identifier=None):
         """Resolve the current profile by stable ID for inline settings actions."""
         if self.busy or self.blocked() or not self.enabled():

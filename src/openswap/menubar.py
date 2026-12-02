@@ -1896,6 +1896,8 @@ def run(switcher, codex=None) -> int:
                 status_line=self._status_line_state,
                 bundled_widget=_bundled_widget,
                 reset_events=self._reset_events_settings,
+                missing_organizations=self._missing_claude_organizations,
+                on_organization_suggestion=self._on_organization_suggestion,
             )
             self._panel.attach(nsitem)
             # Requests left before the observers existed: `openswap setup`
@@ -2520,6 +2522,8 @@ def run(switcher, codex=None) -> int:
                 self.on_toggle_kickoff(None)
             elif row_id == "reset_events_mac":
                 self._toggle_reset_events_mac()
+            elif row_id == "organization_suggestions_reset":
+                self._set_hidden_organization_suggestions([])
             elif row_id == "claude_status_line":
                 self._toggle_status_line()
             elif row_id in ("remote_attention_notices", "remote_attention_away", "remote_attention_details",
@@ -2911,7 +2915,7 @@ def run(switcher, codex=None) -> int:
                     (getattr(panel, "_page", None) == SETTINGS_PAGE
                      and getattr(panel, "_settings_section", None) == SETTINGS_SECTION_DESKTOP)
                     or (getattr(panel, "_page", None) == MAIN_PAGE
-                        and getattr(panel, "_selected_provider", None) == "claude_desktop"))):
+                        and getattr(panel, "_selected_provider", None) in ("claude_desktop", "claude")))):
                 panel.reload()
 
         def _add_menu(self, rumps):
@@ -3649,6 +3653,46 @@ def run(switcher, codex=None) -> int:
                     title="Sign in to Claude Code", body=claude_add_opened_message()
                 )
             )
+
+        def _missing_claude_organizations(self):
+            profiles = self._claude_desktop_profiles
+            if not self.settings.desktop_features_enabled:
+                return []
+            try:
+                return missing_organizations(
+                    profiles.monitor.organizations.items(),
+                    self.switcher.saved_organizations,
+                    self.settings.hidden_organization_suggestions,
+                    profiles.code.adding,
+                )
+            except (ClaudeSwitchError, OSError):
+                return []  # an unreadable roster is reported by the cards, not by a hint
+
+        def _on_organization_suggestion(self, action, missing):
+            if action == "hide":
+                hidden = self.settings.hidden_organization_suggestions
+                if missing["key"] not in hidden:
+                    self._set_hidden_organization_suggestions([*hidden, missing["key"]])
+                return
+            profiles = self._claude_desktop_profiles
+            if action == "cancel":
+                profiles.code.cancel_organization()
+            elif profiles.add_organization(missing["profile"], missing["email"], missing["uuid"], missing["name"]):
+                self._notify(
+                    NotificationCopy(
+                        title=f"Sign in to {missing['name']}",
+                        body=claude_add_organization_opened_message(missing["name"]),
+                    )
+                )
+
+        def _set_hidden_organization_suggestions(self, hidden):
+            previous = self.settings.hidden_organization_suggestions
+            self.settings.hidden_organization_suggestions = hidden
+            try:
+                self.settings.save(settings_path)
+            except OSError:
+                self.settings.hidden_organization_suggestions = previous
+                self._show_error("Could not save this preference. Try again.")
 
         def _keep_outgoing_claude_login(self) -> bool:
             """Save the live login before the sign-in replaces it; False to stop.

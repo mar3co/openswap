@@ -195,6 +195,26 @@ an in-flight authorization. New detected identities start their own setup.
 Removing a saved Code account does not silently recreate it. Archiving a
 Desktop profile preserves its saved Code account and the other open profiles.
 
+### Other organizations of the same email
+
+Setup adds only the organization selected in Desktop. When a detected email
+belongs to subscription organizations that Claude Code has no saved login for,
+the **Claude Code** tab shows a line such as **1 organization not added:
+Acme**. That includes the selected organization while its own setup is open,
+paused or failed. API-only organizations are left out. Click the line and choose
+**Add** to open the same disposable browser sign-in with the email prefilled,
+then choose that organization in the browser. The login is saved only when the
+server names that account, organization and email; a different pick saves
+nothing and a notification says so. The active Claude Code login is not
+changed. While the sign-in is open the menu offers **Cancel sign-in**, and
+turning Desktop features off cancels it. A sign-in that times out or cannot
+be saved is a notification too. This sign-in does not re-read the Desktop
+profile, so signing out of Desktop while the browser is open does not stop
+it. **Don’t suggest** hides one organization; **Settings › General ›
+Hidden organization suggestions** shows the hidden ones again. The detected
+list is kept in memory only; each hidden suggestion is saved in the menu bar
+settings as its email and organization ID.
+
 ## Default profile and automatic account details
 
 With Desktop features enabled, the profile list discovers the existing Claude
