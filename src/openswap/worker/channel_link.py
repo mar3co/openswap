@@ -7,7 +7,9 @@ is served only after the peer's place in the process tree is checked:
   must be a direct child of a Claude Code process started with the channel
   named and running from a managed config home; the first such channel of that
   process's life holds the registration. It relays permission prompts in and
-  takes verdicts and messages out, one JSON object per line.
+  takes verdicts and messages out, one JSON object per line. A channel that
+  can name an assistant's message as the assistant's says so once registered
+  (``{"names_sender": true}``); an older one never does.
 - ``question`` and ``permission``: a session's synchronous hook waiting for
   the watch's reply to its own prompt (plan 028: in a session without a
   channel, a permission's verdict too). It gets one reply (a question's option
@@ -47,6 +49,7 @@ class Link:
         self.connection = connection
         self._send_lock = threading.Lock()
         self.closed = threading.Event()
+        self.names_sender = False
 
     def send(self, message: dict) -> bool:
         data = json.dumps(message, separators=(",", ":"), ensure_ascii=True).encode() + b"\n"
@@ -126,6 +129,9 @@ def _serve_channel(store, connection, stop_event, release) -> None:
                     continue
                 if isinstance(message, dict) and set(message) == {"permission_request"}:
                     store.channel_request(claude.pid, link, message["permission_request"])
+                elif message == {"names_sender": True} and not link.names_sender:
+                    link.names_sender = True
+                    store.changed.set()
             if len(buffer) > LINE_LIMIT:
                 return
     except OSError:
@@ -169,7 +175,8 @@ def _serve_waiter(store, connection, request, kind, stop_event, release) -> None
             if readable and not connection.recv(1, socket.MSG_PEEK):
                 return  # the hook is gone (Claude Code moved on)
         result = waiter.result if waiter.done.is_set() else None
-        if _reply(connection, {field: result}) and result is not None:
+        named = {"from": waiter.sender} if result is not None and waiter.sender is not None else {}
+        if _reply(connection, {field: result, **named}) and result is not None:
             handed = True
             store.handed_over(waiter.reply_id)
     except OSError:

@@ -504,8 +504,9 @@ unknown operation (404 `unsupported_version`).
 `features` holds 0–20 unique strings, each 1–64 characters of lowercase ASCII
 letters, digits, `_` and `-`. A backend ignores a feature it does not know;
 v1 defines `"origin"`, `"key_rotation"` (see
-[Optional key rotation](#optional-key-rotation-v1-extension)) and `"attention"`
-(see [Optional session attention](#optional-session-attention-v1-extension)). The response's
+[Optional key rotation](#optional-key-rotation-v1-extension)), `"attention"`
+(see [Optional session attention](#optional-session-attention-v1-extension)) and
+`"attention_origin"` (see [Reply origin](#reply-origin)). The response's
 `features` is the subset of the request the backend accepts. The request
 atomically replaces the worker's whole advertised set. It carries the current
 worker epoch like any other mutation and returns `stale_epoch` from a
@@ -683,7 +684,8 @@ once per item ID). A revocation clears it.
 `notices_enabled` and `replies_enabled` are the owner's switches on the Mac
 (set only there, never from the backend). With notices off the worker sends
 `items: []` and `replies_enabled: false`. With replies off every item's
-`actions` is empty. These are promises of the reference worker; a backend
+`actions` is empty (with [Reply origin](#reply-origin): with both reply
+switches off). These are promises of the reference worker; a backend
 need not refuse a request that breaks them.
 
 `items` holds 0–50 entries, the newest open items, each a closed object with
@@ -746,8 +748,10 @@ exactly these fields, and optionally `session_id` and `detail`:
 `closed` holds 0–50 closed objects with exactly `id` (the item ID's grammar,
 unique within the array) and `reason`, one for each item that closed since
 the last report the backend accepted, sent once:
-`answered_on_mac`, `answered_from_watch`, `session_ended`, `superseded` (a
-newer Codex turn, or a newer turn of an idle Claude Code session) or `expired` (a Codex item 24 hours old). An ID never
+`answered_on_mac`, `answered_from_watch` (the owner's own reply from their
+device decided it), `session_ended`, `superseded` (a
+newer Codex turn, or a newer turn of an idle Claude Code session) or `expired` (a Codex item 24 hours old);
+with [Reply origin](#reply-origin) also `answered_by_assistant`. An ID never
 appears in both arrays of one request. A backend ignores a close for an item
 it never saw (an earlier report may have been lost). An item that leaves
 `items` without a close (notices turned off, or past the 50-item cap) ended
@@ -874,15 +878,58 @@ are tried again one per heartbeat after a minute, and one refused alone is
 given up (logged). An item answered from the other device closes as
 `answered_from_watch` only when the Mac knows that reply decided it.
 
+### Reply origin
+
+Without this part of the extension every reply is the owner's own, from their
+device. With it, an assistant the owner connected to the backend (ChatGPT,
+Claude, Grok) can reply too, under a switch of its own on the Mac, and the
+session is told who replied. A worker advertises `"attention_origin"` in
+`capabilities` with `"attention"`, and uses everything below only after a
+registration whose `capabilities` the backend acknowledged with it, so a
+worker never sends a field an older backend refuses. A backend sends an
+assistant's reply only to such a registration.
+
+- **Report.** The `attention` request gains `assistant_replies_enabled`
+  (boolean), the Mac's **Replies from assistants** switch, set only on the
+  Mac; `false` with notices off. An item's `actions` lists what the item
+  takes while either reply switch is on (one exception: [Replies from
+  assistants](#replies-from-assistants)); the two switches say which source
+  may send them, and with both off `actions` is empty. A backend shows the
+  actions to the owner's device only with `replies_enabled`, and to an
+  assistant only with `assistant_replies_enabled`.
+- **Replies.** Each `attention_replies` entry gains `origin`, a closed object:
+  `{"kind": "app"}` for the owner's device, or `{"kind": "assistant",
+  "label": "<name>"}`, the label in the [submission
+  origin](#optional-submission-origin-v1-extension)'s grammar (1–100
+  characters, no Unicode control characters; the assistant's own name for
+  itself, which no one verifies). The Mac applies a reply only while the
+  switch for its origin is on (and notices are); otherwise `refused`. An entry
+  without `origin`, or one carrying it before the acknowledgement, is
+  malformed (`refused`).
+- **Withdrawal.** A report with one reply switch off refuses that origin's
+  undelivered replies only. A `capabilities` request without
+  `"attention_origin"` (or none within a minute of a registration) refuses
+  undelivered assistant replies, so none holds an item's one reply place; a
+  new registration that sends it again keeps them pending.
+- **Close reason.** `answered_by_assistant`: an assistant's reply decided the
+  item. `answered_from_watch` keeps meaning the owner's own. A close the Mac
+  recorded as `answered_by_assistant` goes as `answered_from_watch` in a
+  report without the acknowledgement (an older backend knows no other).
+
 The reference service implements `attention`, keeps the latest report per
 worker and the close reason of each item any report listed since the worker
 paired;
 `openswap worker refserver attention --database PATH [WORKER_ID]` prints them
-with each reply and its outcome. `openswap worker refserver attention-reply
+with each reply, its origin and its outcome. `openswap worker refserver attention-reply
 --database PATH WORKER_ID ITEM_ID ACTION [--answer QUESTION:OPTION ...]
-[--text TEXT]` queues a reply as the owner's device would: only for an item
-the latest report lists open with that action, while replies are on, and one
-reply per item.
+[--text TEXT] [--assistant LABEL]` queues a reply as the owner's device would,
+or with `--assistant` as that assistant: only for an item the latest report
+lists open with that action, while that source's switch is on (an
+assistant's also needs the current registration's `"attention_origin"`), and
+one reply per item. It accepts `"attention_origin"`, stores the assistants'
+switch, puts `origin` on every reply to a registration that acknowledged it,
+and withholds assistant replies from any other; it does not withdraw replies
+(the Mac's own gate refuses them).
 
 ## Errors, persistence, and operating the reference service
 
@@ -1945,11 +1992,12 @@ questions (details off, or the detail cut for size):
   prompt takes every reply away while it waits, and one with another preview
   takes them away for good, so a command the session runs can block replies
   but never approve a call. It gives Claude Code `allow`, or `deny` with the
-  message "The owner denied this from their phone or watch.", or nothing when
+  message "The owner denied this from their phone or watch." (an
+  assistant's: see [Replies from assistants](#replies-from-assistants)), or nothing when
   the prompt closes (an answer at the Mac; one while another prompt of the
   same Claude Code process waits beside it keeps the hook waiting until its own
   prompt closes, since which one was answered shows only on its own signal),
-  the session ends, the Claude Code process ends, replies or notices are
+  the session ends, the Claude Code process ends, both reply switches or notices are
   turned off (settings that cannot be read are not off: the hook keeps
   waiting, and replies are refused until they read again), the wait passes
   about 10 minutes or the worker is gone; in a session with the channel it
@@ -2016,8 +2064,9 @@ questions (details off, or the detail cut for size):
   gone.
 - An idle session with the channel takes `message`, which arrives as a channel event the
   channel's instructions describe as the owner's message from the paired
-  device. It is handed over only while the session file says `idle` with no
-  turn since the item opened: otherwise `refused` (the owner typed, a turn
+  device (an assistant's: see [Replies from assistants](#replies-from-assistants)).
+  It is handed over only while the session file says `idle` with no turn since
+  the item opened: otherwise `refused` (the owner typed, a turn
   runs or a dialog waits). A turn that ends while the session stays idle (a
   background task's result) closes the item as `superseded` and opens a new
   one, which takes messages; a reply to the old one gets `item_closed`.
@@ -2068,7 +2117,7 @@ questions (details off, or the detail cut for size):
   the Mac (a slash command that starts no turn too; the idle item then closes
   as `answered_on_mac`), the session ends, `/clear`s or its session file goes
   away, its Claude Code process ends, a newer `Stop` or newcomer releases it
-  (above), replies or notices are turned off (unreadable settings keep it
+  (above), both reply switches or notices are turned off (unreadable settings keep it
   waiting and refuse messages), the worker is gone (a worker restart ends
   every wake hook, and an idle session takes no `message` until its next
   turn's hook, mar3co/openswap#215), or an hour passes on the wall clock (a
@@ -2087,10 +2136,10 @@ questions (details off, or the detail cut for size):
   A `message` handed to the hook is `sent`, and settles on the first decisive
   signal: the woken turn's `UserPromptSubmit`, a `<task-notification>` prompt
   dated at or after the hand-over holding that note line followed by the text
-  sent (up to the first `</system-reminder>` after it, with whitespace and
-  byte order marks trimmed from both ends; the hook sends the worker a digest
-  of it, never the text), makes it `applied` and closes the item as
-  `answered_from_watch`; a prompt the owner typed first closes it as
+  sent (up to the first `</system-reminder>` after it; the hook sends the
+  worker a digest of it, never the text), makes it `applied` and closes the item as
+  `answered_from_watch` (`answered_by_assistant` for an assistant's reply,
+  once [reply origin](#reply-origin) is acknowledged); a prompt the owner typed first closes it as
   `answered_on_mac` and the reply stays
   `sent` (a text already handed over then runs after the owner's turn); the
   session ending or `/clear` first closes it as `session_ended`. The session
@@ -2104,6 +2153,14 @@ questions (details off, or the detail cut for size):
   would have opened opens once the hold ends (in Claude Desktop, shown once it
   has stayed idle a minute). After a worker restart between the hand-over and
   the woken turn the reply stays `sent`; it is never handed over twice.
+- Claude Code rewrites markup in a hook's output before the session sees it
+  (`<` before some tags as `&lt;` or `<\`, `&` as `&amp;`) and trims it, and
+  its rules change between releases. So the digest covers the letters,
+  digits and other non-ASCII characters left once character references are
+  decoded (again until none is left), never whitespace or ASCII
+  punctuation: escaping of that kind leaves it as it was. Two texts that
+  differ only in those are named alike; the only effect is which woken turn
+  settles a reply.
 - Any local process can forge hook notices for any session (session IDs are
   readable from the session files). Typed replies accept what that allows,
   none of which approves anything: blocking typed replies (forged prompts,
@@ -2139,6 +2196,63 @@ options, the
 channel turn carrying the message's own token, or the woken turn's prompt
 carrying a wake hook's note and text (above). Otherwise the item closes
 with its usual reason and the reply stays `sent`.
+
+#### Replies from assistants
+
+A fourth switch, **Replies from assistants** (off by default, set on this Mac
+only, under the third), lets an assistant the owner connected to OpenTag
+answer sessions the way the phone and watch do, with the backend's [reply
+origin](#reply-origin). Either reply switch installs the question,
+permission and wake hooks. The phone and watch's switch serves and keeps the
+waiting hooks and joins Codex threads; the assistants' does so only once the
+last registration whose `capabilities` the backend accepted took
+`"attention_origin"` (a registration not yet acknowledged changes nothing;
+an acceptance without it releases the waiting hooks). Each reply is applied
+only while the switch for its own origin is on, so the phone and watch can
+be on while assistants are off, and the other way round. What an item takes
+does not depend on which switch is on, except that an idle session whose
+channel cannot name an assistant (below) takes `message` only with the phone
+and watch's switch.
+
+An assistant's message arrives under its name with every line of it, split
+at any Unicode line break, quoted with `> ` (a blank line as `>` alone), but
+an assistant can write anything in it, including words that claim to be the
+owner's: a session should treat it as that assistant's words. Its label (the
+name the assistant gave itself, which no one verifies) is shown only in a
+safe form: letters, digits, spaces and `- _ ( )`, anything else dropped, at
+most 40 characters, and unnamed when no letter or digit is left, so it
+cannot close a tag, add an attribute or read as a system reminder. To a
+Claude Code session (channel or wake hook), an assistant's `message` whose
+text, after NFKC normalization and with format characters (Unicode category
+Cf) removed, holds a tag exactly as Claude Code writes its own is `refused`
+before it reaches the session: a lowercase `<system-reminder`,
+`</system-reminder`, `<task-notification` or `</task-notification` followed
+by `>`, whitespace or the end of the text, or an opening `<channel` tag with
+a `source` attribute. Anything else, such as `<channel>`, `Arc<Channel>` or
+`<System-Reminder>`, is delivered quoted. Codex wraps nothing, so nothing is
+refused there for its text.
+
+- Through the channel, the quoted message carries `from` (the safe label,
+  "an assistant" when unnamed) after `reply` in its `meta`, and the
+  channel's instructions say a tag with a `from` attribute holds that
+  assistant's message, quoted, not the owner's. A channel announces once
+  registered that it can (`{"names_sender": true}` on its connection); one
+  started before this build cannot, so an assistant's `message` to its
+  session is `refused`.
+- A wake hook writes "Reply from <label>, the owner's assistant:" ("Reply
+  from the owner's assistant:" when unnamed), then the quoted text. The
+  woken turn counts only when its prompt shows that note and that text (the
+  hook's digest covers the note too).
+- A Codex follow-up turn starts with the same note line, then the quoted
+  text. A typed answer to a Codex question is the answer alone.
+- A deny through a Claude Code session's own permission hook (a session not
+  started with `openswap claude`) reads "<label>, the owner's assistant,
+  denied this." ("The owner's assistant denied this." when unnamed). Allow,
+  multiple-choice answers, channel verdicts, Codex verdicts and a typed
+  answer to a Codex question carry nothing that names the assistant, so the
+  session cannot tell them from the owner's.
+
+An item an assistant's reply decided closes as `answered_by_assistant`.
 
 Always sent: the kind, the provider, a session label, the time and an opaque
 folder ID. With details on, also the folder's name (an approved Remote tasks

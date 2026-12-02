@@ -1,0 +1,280 @@
+# 029: Assistant session control (ChatGPT dot) — record
+
+Goal: let the owner's own assistant (first target: their ChatGPT dot, connected
+to `https://opentag.me/mcp`) watch the Claude Code and Codex sessions on their
+paired Macs, answer them, and start new ones. Spans OpenSwap (Mac switches,
+reply origin) and OpenTag (MCP scopes, tools, events, task auto-start).
+
+## Rulings
+
+### R1 (2026-12-01): assistants may do everything the Watch can
+
+Owner ruling. An assistant connection may list open session items, read their
+detail and full messages, and send every reply the Watch can: `allow`, `deny`,
+`answer`, `message`.
+
+Supersedes plan 025 § Safety, "Owner only, first-party app only" ("A
+dynamically registered assistant (plan 018) can never get them"). The rest of
+that section still holds: replies go only to a registered channel, hooks only
+report, and replies are off until switched on at the Mac.
+
+Accepted risk, stated to the owner before the ruling: session text can carry
+instructions planted by a page or repository the session read; the assistant
+reads that text and acts on its own, so a session could steer the assistant
+into approving its own tool call, with the owner's shell and credentials.
+
+### R2 (2026-12-01): assistants may start Mac tasks without per-task approval
+
+Owner ruling. An assistant connection may start a task in an offered folder
+without the owner approving each request.
+
+Supersedes the plan 018 / OpenTag `docs/remote-workers.md` rule "An assistant
+can only ask": `jobs_request` always creating an approval the owner must
+decide.
+
+### R3 (2026-12-01): a separate Mac switch for assistant replies
+
+Owner ruling. Assistant replies need their own per-Mac switch, set on the Mac
+only, apart from the Watch replies switch. A Mac can take Watch replies while
+refusing assistant replies.
+
+### R4 (2026-12-01): every assistant host, not only ChatGPT
+
+Owner ruling. The design must serve any assistant: ChatGPT dots, Claude Duet,
+Grok Bot and other MCP clients. Tools and scopes were already host-neutral;
+this adds per-host wake paths (MCP Events, a Grok Bot session routine, a
+scheduled `sessions_list` check for hosts without events such as Claude
+Duet) and per-host setup guidance and review cases.
+
+### R5 (2026-12-01): named support for the top hosts
+
+Owner ruling, after approving the spec: clear support for the top
+assistants, including Meta Muse and Grok Bot. The spec gains a host support
+table (connect path, wake path, when each host asks the owner) for ChatGPT,
+Claude Duet, Meta Muse and Grok Bot, a tool class table in Muse's Read /
+Write / Sensitive write terms, and per-host docs and live tests.
+
+Consequence stated to the owner: Muse confirms every sensitive write, every
+time, and OpenTag classifies honestly, so in Muse each reply and each task
+start still needs the owner's tap in Muse. R1 and R2 remove OpenTag's own
+approval, not a host's.
+
+Amendment to the approved spec (same day): starting without approval is a
+separate tool, `jobs_start`, instead of `jobs_request` changing behavior
+under `jobs:start`. A tool's class must not depend on the connection's
+scopes for directory reviews (Muse classifies per tool), and asking stays a
+plain write. Outcomes for an approved start are unchanged.
+
+### R6 (2026-12-01): Claude and Meta plugins
+
+Owner ruling: publish a Claude plugin and a Meta plugin beside the existing
+ChatGPT plugin. Spec gains "Plugins and listings" and Task 6. Findings that
+shaped it: Anthropic's directory needs a public GitHub repository and also a
+separate connector listing for the endpoint; Muse (the app) takes connectors,
+not plugins, so "Meta plugin" is a Muse Connector Platform listing plus a
+Muse Code plugin package; Muse Code has no public catalog yet; and a root
+Agent Plugins manifest leaves the MCP server inactive in Muse Code, so the
+ChatGPT package stays separate. `mar3co/opentag` is private, so the spec
+proposes a public `mar3co/opentag-plugins` repository (owner's decision and
+step).
+
+### R7 (2026-12-01): one public plugins repository, ChatGPT included
+
+Owner ruling: create the public repository and move the ChatGPT package into
+it too. Created `mar3co/opentag-plugins` (public, empty) the same day. It
+holds every package and is the skill's source of truth;
+`integrations/opentag` leaves OpenTag in Task 6. Supersedes R6's "ChatGPT
+package stays in OpenTag" detail.
+
+### Implementer model (2026-12-01)
+
+Owner: Opus for every implementer dispatch in this effort.
+
+## Spec review (2026-12-01)
+
+One cold Opus seat on the spec, given the spec and both repos. Every finding
+was checked against the code before it was ruled on. All Important findings
+were adopted into [029-assistant-session-control.md](029-assistant-session-control.md):
+
+| Finding | Disposition |
+| --- | --- |
+| Remote tasks are headless (`--permission-prompts none`), so they never produce items | Adopted: claim removed; listed under outside-this-plan |
+| Event pipeline gated on `contacts:read` | Adopted: per-event liveness and scope checks |
+| `refusedOrigins` holds only on a Mac with `origin` acknowledged | Adopted: `jobs:start` starts only on such a Mac, else awaits approval |
+| Open cap never counts started tasks | Adopted: 5 queued or running per connection |
+| Consent page ticks every optional scope | Adopted: per-scope defaults |
+| Task 4 shares migrated functions with Tasks 1 and 3 | Adopted: OpenTag tasks sequential |
+| Attention reads and replies scope owner-wide, not by connection workspace | Adopted: per-grant scoping in the shared core |
+| Every reply gate tied to the Watch switch | Adopted: protocol actions independent of switch, per-origin gates and withdrawal |
+| `replies_off` vs `action_not_offered` order | Adopted: `replies_off` first |
+| Delivered reply survives disconnect | Adopted as a stated limit (one heartbeat, same as the app's sign-out today) |
+| Reply idempotency keys shared across grants | Adopted: per-grant namespace |
+| Codex and deny text unlabeled | Adopted: name the assistant on every path |
+| Reply JSON has no source | Adopted: source in `attention_reply_json` |
+| Replies ignore the workspace kill switch | Adopted in Task 3; pre-existing for the app, tracked as mar3co/opentag#497 |
+| New report field refused by older OpenTag | Adopted: only after capability acknowledgement |
+| Event keyed to push fires twice on reopen | Adopted: keyed to first insert |
+| `live_session_message_reads` admits first-party only | Adopted: routed through the core |
+| `jobs:start` without `jobs:request` | Adopted: `jobs:start` includes asking |
+| Mac toggle copy implied it gates text sharing | Adopted: copy rewritten |
+| Minor: notices-off and re-registration rows; offline read row; `account_email`; meta attribute order | Adopted |
+| Minor: a rolled-back submission counts against no cap, so retries are unbounded | No change: each retry is a refusal that queues nothing, and the 30-a-day cap counts every created request |
+
+## Second spec review (2026-12-01, Fable, at the owner's request)
+
+One cold Fable seat, given the spec and both repos. No Critical. Key claims
+(I1, I2, I3, I9, I12) checked against the code before ruling. All
+Important findings adopted into the spec; it was rewritten together with R4.
+
+| Finding | Disposition |
+| --- | --- |
+| I1 Six more Mac gates tied to the Watch switch (hooks, waiters, Codex polling) | Adopted: either switch sets up, the reply's own switch applies |
+| I2 Channels started before the update call an assistant message the owner's | Adopted: worker refuses assistant messages to older channels |
+| I3 Wake hook note and token are fixed to "phone or watch" | Adopted: per-origin note, token over what is written |
+| I4 Unsanitized label in trusted framing | Adopted: safe-character label on the Mac, "an assistant" fallback |
+| I5 Migration acknowledges before the portal validator accepts new fields | Adopted: validator deploy first, acknowledgement second |
+| I6 `jobs:start` alone breaks the approval fallback | Adopted: `jobs:start` needs `jobs:request` |
+| I7 30 seconds after registration; refusal on every reconnect | Adopted: `offline_worker` as today; refuse at a `capabilities` call without the feature |
+| I8 Older app builds adopt an assistant's reply as their own | Accepted for older builds (owner is the only user); new builds fixed in Task 4 |
+| I9 Per-grant key prefix violates the key check | Adopted as an outcome: keys unique per connection |
+| I10 Kill switch only at reply creation | Adopted: also at hand-out (folds mar3co/opentag#497) |
+| I11 `sessions:reply` without `sessions:read` | Adopted: needs pair |
+| I12 Personal connections can't hold Mac scopes | Adopted: session scopes workspace-only, guidance says so |
+| I13 Event delivery pipeline is message-shaped throughout; 60-second first attempt | Adopted: listed in Task 2, first attempt after the report |
+| I14 No bound on replies (message loop) | Adopted: 30 replies an hour per connection |
+| Unsettled: tasks might report items via user-settings hooks | Task 5 checks on a real Mac; worker drops them if so |
+| M1–M6, M8 | Adopted |
+| M7 rolled-back requests escape the daily count | No change (as in the first review) |
+| Reuse: existing row-taking functions instead of a parallel core; `contacts_grant_live` as the general liveness check | Adopted |
+
+Task split changed: Task 1 (reads) and Task 2 (wakes) separated by the
+migration rule, since together they exceed one review's reach; the OpenTag
+tasks stay sequential.
+
+## Execution ledger
+
+### Dependency graph (2026-12-01, before the first dispatch)
+
+Edges (A → B: B uses what A creates or changes):
+
+- Task 1 → Task 2: liveness and scoping functions, `mcp_assistant_call`, scope sets, consent code, `mcp-server.ts`.
+- Task 1 → Task 4: `attention_item_json` scoping, `mcp_assistant_call`, scope sets, consent code.
+- Task 1 → Task 5: `mcp_assistant_call`, `mcp_oauth_scopes_valid`, consent code.
+- Task 1 → Task 6: `docs/assistant-connectors.md`; the skill documents Task 1's tools.
+- Task 2 → Task 4: per-connection `actions` in event payloads; delivery code.
+- Task 3 → Task 4: the `attention_origin` protocol text and Mac behavior.
+- Task 4 → Task 5: `mcp_assistant_call`, scope sets, consent code (sequential migrations).
+- Task 6 ← Tasks 2, 4, 5: each adds its tools to the skill and docs.
+- Task 1 → Task 6 also: `integrations/opentag/plugin.json` review cases, which Task 6 moves.
+
+Lanes: OpenTag tasks run one at a time (each has a migration, and they share
+`mcp_assistant_call`, the scope sets and consent code): 1 → 6 → 2 → 4 → 5.
+OpenSwap Task 3 touches no OpenTag file and runs as a parallel lane from the
+start, in the OpenSwap worktree. Task 4 waits for Task 3's protocol text to
+be review-settled.
+
+Environment: OpenTag lane uses its worktree and the local Supabase stack
+(`pnpm db:start`, Docker); OpenSwap lane uses `uv run pytest` in its
+worktree. Different repositories, so no shared database, ports or files.
+
+### Dispatches
+
+- 2026-12-01: Task 1 (OpenTag) and Task 3 (OpenSwap) dispatched to fresh
+  Opus implementers.
+- Task 1: implementer committed `8ad3554d` (OpenTag). Seats: cold, silent-failure,
+  API-surface (all Opus). No Critical. Dispositions:
+  - Audit skipped for session reads (cold, silent, API) — Important, adopted: F1, audit all three.
+  - Killed/suspended workspace doesn't stop assistant reads (silent) — Important, adopted: F2, `workspace_disabled`.
+  - Assistant reads can queue ahead of the phone's (cold) — Important, adopted: F3, app reads first.
+  - Pending-read cap not serialized across Macs (silent) — Important by scale, no meaningful reach (bounded by Mac count, 90 s expiry, F3): tracked as mar3co/opentag#498.
+  - Consent copy understates `sessions:read` (it also exposes permission previews) (API) — copy the owner approved; asked the owner.
+  - "Needs" pairs not enforced in SQL (API) — Minor today (no pairs yet); Tasks 4/5 enforce in SQL with the first pair.
+  - Minors folded into fix round 1: tool description wording (7-day, 90-second, "never misses"), annotation doc wording, `AGENT_POWERS`, vacuous consent test, `p_offer_actions` without default, plugin description.
+  - `sessions_message_read` `readOnlyHint` with a side effect (API) — no change: it changes nothing in the session; the queue effect is F3.
+  - `t` taken before the grant lock (silent) — Minor, no change: a waiting disconnect is refused afterwards.
+  - Pre-dispatch ruling check skipped for fix round 1: no money or entitlement ruling; F2 extends the spec's own kill-switch rule to reads.
+  - Fix round 1 resumed the same implementer (measured 338k of 400k).
+- Copy ruling (owner, 2026-12-01): keep the approved `sessions:read` consent wording.
+- Task 1 fix round 1: `92e5e37d` (F1–F3, M1–M8). Cold seat (Opus): no Critical; two
+  small items plus leftovers went to the one cleanup dispatch (W1 session-specific
+  `workspace_disabled` wording, W2 the read's audit row names its Mac, W3 test name,
+  W4 no vacuous consent test, W5 docs audit sentence): `5b15fe07`. Gates on the final
+  tree: pgTAP 53 files / 2836 assertions, core 1198, agent 1524, portal 704, scripts 22,
+  lint, typecheck, DB types.
+- Task 1 final cold seat on `5b15fe07`: no Critical or Important; three Minors (docs
+  reason for contact tools, a test name that claims more than it checks, the read's
+  visibility rule written twice). Under the hard budget they are tracked as
+  mar3co/opentag#499, picked up by the next task that edits those files. Task 1 review
+  settled; branch pushed, PR waits for the owner.
+- Task 3: implementer committed `1e067c3f` (OpenSwap). Seats: cold and silent-failure
+  (Opus). Dispositions:
+  - Assistant message text can pose as the owner (both seats) — Critical, adopted: C1.
+  - Docs and CHANGELOG claimed an assistant can't pose as the owner; Codex question
+    answers got the note prefixed (cold) — Important, adopted: I1.
+  - Channels without `names_sender` offered `message` that could only be refused — Important, adopted: I2.
+  - The `openswap claude` tip with only assistants on said replies arrive as the owner's — Important, adopted: I3.
+  - Minors folded in: M1 hint visibility, M2 unnamed-assistant wording, M3 waiting on
+    an unacknowledged feature, M4 test asserts the kept reply is delivered later.
+  - Downgrade after an assistant-decided close keeps `answered_by_assistant` — tracked as mar3co/openswap#255.
+  - Pre-dispatch ruling check (Opus) on fix round 1: the first C1 ruling (a blocklist of
+    note look-alikes) was incomplete (curly apostrophes, Cf characters, line breaks,
+    look-alike letters). Amended before dispatch: every line of an assistant's message is
+    quoted with `> ` under its note on the hook and Codex follow-up paths; the channel
+    carries `meta.from`; a Codex question answer is the text alone; any assistant message
+    that holds a `channel`, `system-reminder` or `task-notification` tag after
+    normalization (NFKC, Cf removed, casefold) is refused. Accepted cost: a genuine
+    assistant message containing such a tag is refused.
+  - Process slip: `1e067c3f` was pushed (no PR, so no auto-reviewers ran) before its
+    review settled. Implementer commits are not pushed until their round settles.
+- Task 3 fix round 1: `8001817e` (resumed the same implementer). Full suite 8122 passed,
+  13 skipped. `meta.from` checked in the installed Claude Code's code (kept and rendered
+  after `reply`), not yet live. Seats: cold and silent-failure (Opus). Dispositions:
+  - The wrapper check is still a blocklist; dashes, combining or filler characters,
+    look-alike letters and brackets get past it, and the channel path was unquoted, so a
+    fake channel tag with no `from` could read as the owner (silent: Critical; cold:
+    Important) — rated Critical as C1's residual; reopened the loop for one last round.
+  - The check refused ordinary code (`Arc<Channel>`, `List<Channel>`) because it
+    casefolded (cold) — Important, adopted.
+  - A typed answer to a Codex question carries no sender (both) — ruling kept (R1: every
+    Watch action; an answer carries no sender, like a multiple-choice pick); CHANGELOG fixed.
+  - Minors adopted: tip wording, test split, startup `_tell_origin`, 404 clears the flag,
+    blank lines quoted as `>`.
+- Task 3 fix round 2 (the branch's last fix dispatch). Pre-dispatch ruling check (Opus) read
+  Claude Code 2.1.330 and found it rewrites hook output and channel content itself (escapes `<`
+  before `system-reminder`, `<\` before about twenty tags, `</channel` neutralized), so a
+  woken turn's key stopped matching and the item never closed `answered_from_watch` — already
+  true for the owner's own messages. Amended: every woken turn is recognized however Claude
+  Code rewrites it; refusal only for the exact lowercase `system-reminder`/`task-notification`
+  tags or `<channel` with `source`, only on Claude Code paths; a bare `<channel>` (RSS, CLI
+  placeholders) delivered; CHANGELOG also lists Codex allow and deny. Resumed the same
+  implementer (measured 258k of 400k): `e0eb8c2f`. Every assistant message is quoted on
+  every path but a Codex question answer; `reply_key` hashes letters, digits and non-ASCII
+  only, after decoding character references. Full suite 8233 passed, 13 skipped.
+- Final cold seat (Opus) on `e0eb8c2f`: one Important (NFKC merges `>`/`=` with U+0338, and
+  a combining mark after the name, hide an exact tag from the refusal) and one Minor
+  (invisible characters in test literals). Not Critical: the text arrives quoted under the
+  assistant's name and Claude Code 2.1.330 escapes these tags itself. Under the hard budget
+  both are tracked as mar3co/openswap#256. Task 3 review settled.
+- Codex on PR #257 found a real gap our seats missed (our review failed here): a channel's
+  `names_sender` hello, read after registration, did not wake the reporter, so with only the
+  assistants' switch on an open item's `message` action stayed unpublished until the next
+  periodic pass and an assistant's message was refused `action_not_offered`. Fixed in the
+  branch (set `store.changed` when the hello first arrives), pinned by the hello test (fails
+  without the fix). No review seat on this two-line signal fix: mutation-checked, full suite run.
+- Owner approved merging both PRs (2026-12-01). mar3co/opentag#500 merged (migration applied
+  to production through the Supabase integration).
+
+## Status
+
+- 2026-12-01: rulings R1–R3 recorded.
+- 2026-12-01: spec written and revised after its first review.
+- 2026-12-01: R4 recorded; spec revised after the Fable review.
+- 2026-12-01: owner approved the spec and its copy as written, including the
+  30-replies-an-hour budget, workspace-only session scopes, and older app
+  builds showing an assistant's reply as the owner's until updated.
+- 2026-12-01: R5 recorded and the spec amended (host support, `jobs_start`).
+- 2026-12-01: R6 recorded and the spec amended (Claude and Meta plugins,
+  Task 6); implementers on Opus.
+- 2026-12-01: R7 recorded; `mar3co/opentag-plugins` created.
+- 2026-12-01: Task 1 review settled and pushed; Task 3 fix round 1 committed.
+- 2026-12-01: Task 1 PR mar3co/opentag#500 opened; Task 3 review settled, branch pushed and PR opened.
