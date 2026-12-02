@@ -194,7 +194,41 @@ worktree. Different repositories, so no shared database, ports or files.
   - `t` taken before the grant lock (silent) — Minor, no change: a waiting disconnect is refused afterwards.
   - Pre-dispatch ruling check skipped for fix round 1: no money or entitlement ruling; F2 extends the spec's own kill-switch rule to reads.
   - Fix round 1 resumed the same implementer (measured 338k of 400k).
-- Task 3: implementer committed `1e067c3f` (OpenSwap). Seats: cold and silent-failure (Opus) running.
+- Copy ruling (owner, 2026-12-01): keep the approved `sessions:read` consent wording.
+- Task 1 fix round 1: `92e5e37d` (F1–F3, M1–M8). Cold seat (Opus): no Critical; two
+  small items plus leftovers went to the one cleanup dispatch (W1 session-specific
+  `workspace_disabled` wording, W2 the read's audit row names its Mac, W3 test name,
+  W4 no vacuous consent test, W5 docs audit sentence): `5b15fe07`. Gates on the final
+  tree: pgTAP 53 files / 2836 assertions, core 1198, agent 1524, portal 704, scripts 22,
+  lint, typecheck, DB types.
+- Task 1 final cold seat on `5b15fe07`: no Critical or Important; three Minors (docs
+  reason for contact tools, a test name that claims more than it checks, the read's
+  visibility rule written twice). Under the hard budget they are tracked as
+  mar3co/opentag#499, picked up by the next task that edits those files. Task 1 review
+  settled; branch pushed, PR waits for the owner.
+- Task 3: implementer committed `1e067c3f` (OpenSwap). Seats: cold and silent-failure
+  (Opus). Dispositions:
+  - Assistant message text can pose as the owner (both seats) — Critical, adopted: C1.
+  - Docs and CHANGELOG claimed an assistant can't pose as the owner; Codex question
+    answers got the note prefixed (cold) — Important, adopted: I1.
+  - Channels without `names_sender` offered `message` that could only be refused — Important, adopted: I2.
+  - The `openswap claude` tip with only assistants on said replies arrive as the owner's — Important, adopted: I3.
+  - Minors folded in: M1 hint visibility, M2 unnamed-assistant wording, M3 waiting on
+    an unacknowledged feature, M4 test asserts the kept reply is delivered later.
+  - Downgrade after an assistant-decided close keeps `answered_by_assistant` — tracked as mar3co/openswap#255.
+  - Pre-dispatch ruling check (Opus) on fix round 1: the first C1 ruling (a blocklist of
+    note look-alikes) was incomplete (curly apostrophes, Cf characters, line breaks,
+    look-alike letters). Amended before dispatch: every line of an assistant's message is
+    quoted with `> ` under its note on the hook and Codex follow-up paths; the channel
+    carries `meta.from`; a Codex question answer is the text alone; any assistant message
+    that holds a `channel`, `system-reminder` or `task-notification` tag after
+    normalization (NFKC, Cf removed, casefold) is refused. Accepted cost: a genuine
+    assistant message containing such a tag is refused.
+  - Process slip: `1e067c3f` was pushed (no PR, so no auto-reviewers ran) before its
+    review settled. Implementer commits are not pushed until their round settles.
+- Task 3 fix round 1: `8001817e` (resumed the same implementer). Full suite 8122 passed,
+  13 skipped. `meta.from` checked in the installed Claude Code's code (kept and rendered
+  after `reply`), not yet live. Seats: cold and silent-failure (Opus) running.
 
 ## Status
 
@@ -208,3 +242,4 @@ worktree. Different repositories, so no shared database, ports or files.
 - 2026-12-01: R6 recorded and the spec amended (Claude and Meta plugins,
   Task 6); implementers on Opus.
 - 2026-12-01: R7 recorded; `mar3co/opentag-plugins` created.
+- 2026-12-01: Task 1 review settled and pushed; Task 3 fix round 1 committed.
