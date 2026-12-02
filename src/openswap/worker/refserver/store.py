@@ -18,7 +18,7 @@ from openswap.worker.protocol import (
     Artifact, DEVICE_TTL_SECONDS, FEATURES, HEARTBEAT_SECONDS, LEASE_SECONDS, MAX_ARTIFACTS,
     MAX_ATTENTION_REPLIES, MISSED_HEARTBEATS, PREVIOUS_KEY_GRACE_SECONDS, ProtocolError, ROTATION_INTERVAL_SECONDS,
     Submission, TERMINAL, advertised_accounts, attention_acks, attention_reply, attention_report,
-    capability_features, event_from_dict, execution_mode, fields, integer, reported_folders, text,
+    capability_features, event_from_dict, execution_mode, fields, integer, reply_origin, reported_folders, text,
     stamp as wire_stamp,
 )
 
@@ -116,6 +116,12 @@ class ControlStore:
                                  ("previous_until", "REAL"), ("promoted_at", "REAL")):
                 if column not in columns:
                     db.execute(f"ALTER TABLE devices ADD COLUMN {column} {kind}")
+            # Attention origin extension: the assistants' switch (NULL: a report without it) and
+            # each reply's origin (NULL: the owner's app).
+            if "assistant_replies" not in {r[1] for r in db.execute("PRAGMA table_info(attention)")}:
+                db.execute("ALTER TABLE attention ADD COLUMN assistant_replies INTEGER")
+            if "origin" not in {r[1] for r in db.execute("PRAGMA table_info(attention_replies)")}:
+                db.execute("ALTER TABLE attention_replies ADD COLUMN origin TEXT")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS devices_pending_hash ON devices(pending_hash)")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS devices_previous_hash ON devices(previous_hash)")
         if os.name != "nt":
@@ -172,29 +178,45 @@ class ControlStore:
         switches, and the close reasons it reported for items it had listed),
         or None when it has never reported (for the operator and tests)."""
         with closing(self.connect()) as db:
-            row = db.execute("SELECT notices,replies,items FROM attention WHERE device=?", (worker_id,)).fetchone()
+            row = db.execute("SELECT notices,replies,items,assistant_replies FROM attention WHERE device=?",
+                             (worker_id,)).fetchone()
             closed = db.execute("SELECT id,reason FROM attention_closed WHERE device=? ORDER BY rowid",
                                 (worker_id,)).fetchall()
-            replies = db.execute("SELECT id,item,payload,outcome FROM attention_replies WHERE device=? ORDER BY rowid",
-                                 (worker_id,)).fetchall()
+            replies = db.execute("SELECT id,item,payload,outcome,origin FROM attention_replies WHERE device=? "
+                                 "ORDER BY rowid", (worker_id,)).fetchall()
         if row is None:
             return None
-        return {"notices_enabled": bool(row[0]), "replies_enabled": bool(row[1]), "items": json.loads(row[2]),
-                "closed": {r[0]: r[1] for r in closed},
-                "replies": [{**json.loads(r[2]), "outcome": r[3]} for r in replies]}
+        report = {"notices_enabled": bool(row[0]), "replies_enabled": bool(row[1]), "items": json.loads(row[2]),
+                  "closed": {r[0]: r[1] for r in closed},
+                  "replies": [{**json.loads(r[2]), "origin": json.loads(r[4] or '{"kind": "app"}'), "outcome": r[3]}
+                              for r in replies]}
+        if row[3] is not None:
+            report["assistant_replies_enabled"] = bool(row[3])
+        return report
 
-    def attention_reply(self, worker_id: str, item_id: str, action: str, *, answers=None, text_value=None) -> str:
+    def attention_reply(self, worker_id: str, item_id: str, action: str, *, answers=None, text_value=None,
+                        assistant: str | None = None) -> str:
         """Queue a reply to one of the worker's open items, as the owner's phone or
-        watch would (for the operator and tests). Refused (ProtocolError) unless
+        watch would, or with ``assistant`` (its label) as an assistant acting for
+        the owner (for the operator and tests). Refused (ProtocolError) unless
         the worker's latest report lists the item open with that action and
-        replies on, and the item has no reply yet."""
+        replies from that source on (an assistant's also needs the worker's
+        current registration to have "attention_origin" accepted), and the item
+        has no reply yet."""
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT replies,items FROM attention WHERE device=?", (worker_id,)).fetchone()
+            row = db.execute("SELECT replies,items,assistant_replies FROM attention WHERE device=?",
+                             (worker_id,)).fetchone()
             item = next((i for i in json.loads(row[1]) if i["id"] == item_id), None) if row is not None else None
             if item is None:
                 raise ProtocolError("item_closed", 409)
-            if not row[0]:
+            origin = None
+            if assistant is not None:
+                origin = reply_origin({"kind": "assistant", "label": assistant})
+                device = db.execute("SELECT id,epoch FROM devices WHERE id=?", (worker_id,)).fetchone()
+                if not row[2] or not self._advertised(db, device, "attention_origin"):
+                    raise ProtocolError("replies_off", 409)
+            elif not row[0]:
                 raise ProtocolError("replies_off", 409)
             if action not in item["actions"]:
                 raise ProtocolError("action_not_offered")
@@ -209,8 +231,9 @@ class ControlStore:
             if action == "message":
                 reply["text"] = text_value
             attention_reply(reply)
-            db.execute("INSERT INTO attention_replies VALUES (?,?,?,?,?,NULL)",
-                       (reply["id"], worker_id, item_id, json.dumps(reply), now + REPLY_SECONDS))
+            db.execute("INSERT INTO attention_replies (id,device,item,payload,expiry,origin) VALUES (?,?,?,?,?,?)",
+                       (reply["id"], worker_id, item_id, json.dumps(reply), now + REPLY_SECONDS,
+                        json.dumps(origin) if origin is not None else None))
             return reply["id"]
 
     def attention_workers(self) -> list[str]:
@@ -374,14 +397,23 @@ class ControlStore:
             if row[0] is None or (row[0] == "sent" and ack["outcome"] == "applied"):
                 db.execute("UPDATE attention_replies SET outcome=? WHERE id=?", (ack["outcome"], ack["id"]))
 
-    @staticmethod
-    def _owed_replies(db, device_id, now):
-        """The replies still owed: unacknowledged, unexpired, their item still listed."""
-        report = db.execute("SELECT items FROM attention WHERE device=?", (device_id,)).fetchone()
+    @classmethod
+    def _owed_replies(cls, db, device, now):
+        """The replies still owed: unacknowledged, unexpired, their item still listed.
+        Each names its origin for a registration with "attention_origin" accepted;
+        any other gets the owner's own replies only."""
+        origins = cls._advertised(db, device, "attention_origin")
+        report = db.execute("SELECT items FROM attention WHERE device=?", (device["id"],)).fetchone()
         open_items = {item["id"] for item in json.loads(report[0])} if report is not None else set()
-        rows = db.execute("SELECT item,payload FROM attention_replies WHERE device=? AND outcome IS NULL AND expiry>? "
-                          "ORDER BY rowid", (device_id, now)).fetchall()
-        return [json.loads(r[1]) for r in rows if r[0] in open_items][:MAX_ATTENTION_REPLIES]
+        rows = db.execute("SELECT item,payload,origin FROM attention_replies WHERE device=? AND outcome IS NULL "
+                          "AND expiry>? ORDER BY rowid", (device["id"], now)).fetchall()
+        owed = []
+        for item, payload, origin in rows:
+            if item not in open_items or (origin is not None and not origins):
+                continue
+            owed.append({**json.loads(payload), **({"origin": json.loads(origin or '{"kind": "app"}')}
+                                                   if origins else {})})
+        return owed[:MAX_ATTENTION_REPLIES]
 
     @staticmethod
     def _epoch(data, device):
@@ -438,7 +470,7 @@ class ControlStore:
                 # only to one that advertised the extension.
                 self._take_acks(db, device["id"], data.get("attention_acks"), now)
                 if self._advertised(db, device, "attention"):
-                    result["attention_replies"] = self._owed_replies(db, device["id"], now)
+                    result["attention_replies"] = self._owed_replies(db, device, now)
                 return result
             if device["seen"] is None or device["seen"] <= now - HEARTBEAT_SECONDS * MISSED_HEARTBEATS:
                 raise ProtocolError("offline_worker", 409)
@@ -497,13 +529,15 @@ class ControlStore:
         if op == "attention":
             # Optional session attention extension: atomically replace the open items
             # and record each close once, with its reason.
-            data = attention_report(value)
+            origins = self._advertised(db, device, "attention_origin")
+            data = attention_report(value, origin=origins)
             self._epoch(data, device)
             if not self._advertised(db, device, "attention"):
                 raise ProtocolError("invalid_request")
-            db.execute("INSERT OR REPLACE INTO attention VALUES (?,?,?,?)",
+            db.execute("INSERT OR REPLACE INTO attention (device,notices,replies,items,assistant_replies) "
+                       "VALUES (?,?,?,?,?)",
                        (device["id"], int(data["notices_enabled"]), int(data["replies_enabled"]),
-                        json.dumps(data["items"])))
+                        json.dumps(data["items"]), int(data["assistant_replies_enabled"]) if origins else None))
             # A close is kept for any item this service listed since the worker
             # paired (a close can arrive reports after the item left the list);
             # one for an item it never listed is ignored.

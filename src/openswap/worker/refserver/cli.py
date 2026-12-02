@@ -33,13 +33,15 @@ def main(argv=None):
         if name == "attention":
             command.add_argument("worker_id", nargs="?", help="one worker; every reporting worker by default")
         if name == "attention-reply":
-            # Stands in for the owner's phone or watch.
+            # Stands in for the owner's phone or watch, or an assistant acting for the owner.
             command.add_argument("worker_id")
             command.add_argument("item_id")
             command.add_argument("action", choices=("allow", "deny", "answer", "message"))
             command.add_argument("--answer", action="append", default=[], type=_position, metavar="QUESTION:OPTION",
                                  help="0-based positions, once per question (answer)")
             command.add_argument("--text", help="the message (message)")
+            command.add_argument("--assistant", metavar="LABEL",
+                                 help="sent by this assistant acting for the owner, not the owner's device")
         if name == "pair-code":
             command.add_argument("--renew", metavar="WORKER_ID",
                                  help="renewal code: pairing rotates this worker's key and keeps its ID and jobs")
@@ -55,7 +57,7 @@ def main(argv=None):
         elif args.command == "attention-reply":
             answers = args.answer if args.action == "answer" else None
             print(store.attention_reply(args.worker_id, args.item_id, args.action, answers=answers,
-                                        text_value=args.text))
+                                        text_value=args.text, assistant=args.assistant))
         elif args.command == "revoke":
             store.revoke(args.worker_id)
             print("Device revoked.")
