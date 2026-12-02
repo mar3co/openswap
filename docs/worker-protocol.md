@@ -2136,9 +2136,8 @@ questions (details off, or the detail cut for size):
   A `message` handed to the hook is `sent`, and settles on the first decisive
   signal: the woken turn's `UserPromptSubmit`, a `<task-notification>` prompt
   dated at or after the hand-over holding that note line followed by the text
-  sent (up to the first `</system-reminder>` after it, with whitespace and
-  byte order marks trimmed from both ends; the hook sends the worker a digest
-  of it, never the text), makes it `applied` and closes the item as
+  sent (up to the first `</system-reminder>` after it; the hook sends the
+  worker a digest of it, never the text), makes it `applied` and closes the item as
   `answered_from_watch` (`answered_by_assistant` for an assistant's reply,
   once [reply origin](#reply-origin) is acknowledged); a prompt the owner typed first closes it as
   `answered_on_mac` and the reply stays
@@ -2154,6 +2153,14 @@ questions (details off, or the detail cut for size):
   would have opened opens once the hold ends (in Claude Desktop, shown once it
   has stayed idle a minute). After a worker restart between the hand-over and
   the woken turn the reply stays `sent`; it is never handed over twice.
+- Claude Code rewrites markup in a hook's output before the session sees it
+  (`<` before some tags as `&lt;` or `<\`, `&` as `&amp;`) and trims it, and
+  its rules change between releases. So the digest covers the letters,
+  digits and other non-ASCII characters left once character references are
+  decoded (again until none is left), never whitespace or ASCII
+  punctuation: escaping of that kind leaves it as it was. Two texts that
+  differ only in those are named alike; the only effect is which woken turn
+  settles a reply.
 - Any local process can forge hook notices for any session (session IDs are
   readable from the session files). Typed replies accept what that allows,
   none of which approves anything: blocking typed replies (forged prompts,
@@ -2207,36 +2214,43 @@ does not depend on which switch is on, except that an idle session whose
 channel cannot name an assistant (below) takes `message` only with the phone
 and watch's switch.
 
-An assistant's message arrives under its name, but an assistant can write
-anything in it, including words that claim to be the owner's: a session
-should treat it as that assistant's words. Its label (the name the
-assistant gave itself, which no one verifies) is shown only in a safe form:
-letters, digits, spaces and `- _ ( )`, anything else dropped, at most 40
-characters, and unnamed when no letter or digit is left, so it cannot close
-a tag, add an attribute or read as a system reminder. An assistant's
-`message` whose text, after NFKC normalization, with format characters
-(Unicode category Cf) removed and case folded, holds an opening or closing
-`channel`, `system-reminder` (also with `_`, a space or nothing for the `-`,
-and any whitespace around `<` and `/`) or `task-notification` tag is
-`refused` on every path, before it reaches a session.
+An assistant's message arrives under its name with every line of it, split
+at any Unicode line break, quoted with `> ` (a blank line as `>` alone), but
+an assistant can write anything in it, including words that claim to be the
+owner's: a session should treat it as that assistant's words. Its label (the
+name the assistant gave itself, which no one verifies) is shown only in a
+safe form: letters, digits, spaces and `- _ ( )`, anything else dropped, at
+most 40 characters, and unnamed when no letter or digit is left, so it
+cannot close a tag, add an attribute or read as a system reminder. To a
+Claude Code session (channel or wake hook), an assistant's `message` whose
+text, after NFKC normalization and with format characters (Unicode category
+Cf) removed, holds a tag exactly as Claude Code writes its own is `refused`
+before it reaches the session: a lowercase `<system-reminder`,
+`</system-reminder`, `<task-notification` or `</task-notification` followed
+by `>`, whitespace or the end of the text, or an opening `<channel` tag with
+a `source` attribute. Anything else, such as `<channel>`, `Arc<Channel>` or
+`<System-Reminder>`, is delivered quoted. Codex wraps nothing, so nothing is
+refused there for its text.
 
-- Through the channel, a message carries `from` (the safe label, "an
-  assistant" when unnamed) after `reply` in its `meta`, and the channel's
-  instructions say a tag with a `from` attribute holds that assistant's
-  message, not the owner's. A channel announces once registered that it can
-  (`{"names_sender": true}` on its connection); one started before this
-  build cannot, so an assistant's `message` to its session is `refused`.
+- Through the channel, the quoted message carries `from` (the safe label,
+  "an assistant" when unnamed) after `reply` in its `meta`, and the
+  channel's instructions say a tag with a `from` attribute holds that
+  assistant's message, quoted, not the owner's. A channel announces once
+  registered that it can (`{"names_sender": true}` on its connection); one
+  started before this build cannot, so an assistant's `message` to its
+  session is `refused`.
 - A wake hook writes "Reply from <label>, the owner's assistant:" ("Reply
-  from the owner's assistant:" when unnamed), then every line of the text,
-  split at any Unicode line break, quoted with `> `, so no line of the text
-  stands as a note. The woken turn counts only when its prompt shows that
-  note and that quoted text (the hook's digest covers the note too).
+  from the owner's assistant:" when unnamed), then the quoted text. The
+  woken turn counts only when its prompt shows that note and that text (the
+  hook's digest covers the note too).
 - A Codex follow-up turn starts with the same note line, then the quoted
   text. A typed answer to a Codex question is the answer alone.
-- A deny through a session's own permission hook reads "<label>, the owner's
-  assistant, denied this." ("The owner's assistant denied this." when
-  unnamed). Allow, multiple-choice answers and channel verdicts carry no
-  text, so the session is not told who sent them.
+- A deny through a Claude Code session's own permission hook (a session not
+  started with `openswap claude`) reads "<label>, the owner's assistant,
+  denied this." ("The owner's assistant denied this." when unnamed). Allow,
+  multiple-choice answers, channel verdicts, Codex verdicts and a typed
+  answer to a Codex question carry nothing that names the assistant, so the
+  session cannot tell them from the owner's.
 
 An item an assistant's reply decided closes as `answered_by_assistant`.
 

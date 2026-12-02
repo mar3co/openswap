@@ -583,6 +583,8 @@ class RemoteClient:
             except ProtocolError as exc:
                 if exc.status == 404 and exc.code in {"unsupported_version", "not_found"}:
                     self._capabilities_unsupported_epoch = epoch
+                    self._attention_origin_epoch = None
+                    self._tell_origin()
                 elif exc.code in {"revoked", "unauthorized", "device_expired"}:
                     self._connectivity(exc)
                 return

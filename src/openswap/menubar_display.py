@@ -782,8 +782,8 @@ REMOTE_REPLIES_HOW = ("Replies work in Claude Desktop and terminal sessions star
                       "as your own message.")
 REMOTE_ASSISTANT_REPLIES_HOW = (
     "Assistants' replies work in Claude Desktop and terminal sessions started after you turn this on; VS Code "
-    "sessions show notices only for now. Start Claude with {launcher} to have an assistant's messages arrive in the "
-    "session under its name.")
+    "sessions show notices only for now. Sessions you start with {launcher} take an assistant's messages through "
+    "OpenSwap's channel; one started before you updated OpenSwap needs a restart first.")
 
 
 def remote_attention_rows(worker_status: dict, *, enabled: bool) -> list[dict]:

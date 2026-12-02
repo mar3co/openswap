@@ -2067,8 +2067,8 @@ def test_settings_rows_show_the_switches_on_a_paired_mac():
     assert rows[-1]["id"] == "remote_attention_replies_note"
     assert rows[-1]["label"] == (
         "Assistants' replies work in Claude Desktop and terminal sessions started after you turn this on; VS Code "
-        "sessions show notices only for now. Start Claude with openswap claude to have an assistant's messages "
-        "arrive in the session under its name.")
+        "sessions show notices only for now. Sessions you start with openswap claude take an assistant's messages "
+        "through OpenSwap's channel; one started before you updated OpenSwap needs a restart first.")
 
 
 @pytest.mark.parametrize(("on_path", "launcher"), [

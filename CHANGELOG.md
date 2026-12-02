@@ -15,7 +15,7 @@ opensoft.me/swap/changelog shows this file.
 
 ### New
 
-- Let an assistant you connected to OpenTag, such as ChatGPT, Claude or Grok, answer your Claude Code and Codex sessions: turn on Settings › Remote › Sessions › Replies from assistants on the Mac. It has its own switch, apart from replies from your phone and watch. An assistant's messages arrive in the session under its name, and a deny it sends through Claude's permission prompt names it; an allow or a multiple-choice answer looks the same as yours. Sessions started with `openswap claude` before you update need a restart to take an assistant's messages.
+- Let an assistant you connected to OpenTag, such as ChatGPT, Claude or Grok, answer your Claude Code and Codex sessions: turn on Settings › Remote › Sessions › Replies from assistants on the Mac. It has its own switch, apart from replies from your phone and watch. An assistant's messages arrive in the session quoted, under its name. Its deny names it in Claude Code sessions not started with `openswap claude`; there, and for a Codex allow or deny, an allow anywhere, a multiple-choice answer or a typed answer to a Codex question, the session can't tell it from yours. Sessions started with `openswap claude` before you update need a restart to take an assistant's messages.
 
 ## 0.4.4 (2026-12-01)
 

@@ -36,6 +36,7 @@ app-server, ``codex exec`` or the desktop app's), and after 24 hours at most.
 from __future__ import annotations
 
 import hashlib
+import html
 import hmac
 import json
 import logging
@@ -696,11 +697,22 @@ def preview_key(preview: str) -> str:
 _EDGES = re.compile(r"\A[\s\ufeff]+|[\s\ufeff]+\Z")
 
 
+# What a digest of a woken turn's text leaves out: whitespace, byte order marks and ASCII punctuation.
+_MARKUP = re.compile(r"[\s\ufeff!-/:-@\[-`{-~]")
+
+
 def reply_key(text: str) -> str:
-    """How a woken turn's prompt names the message its wake hook delivered:
-    whitespace and byte order marks at either end aside, which Claude Code may
-    trim from a hook's output."""
-    return hashlib.sha256(_EDGES.sub("", text).encode("utf-8", "surrogatepass")).hexdigest()[:32]
+    """How a woken turn's prompt names the message its wake hook delivered.
+    Claude Code rewrites markup in a hook's output before the session sees it
+    (``<`` as ``&lt;``, ``&`` as ``&amp;``, ``<\\`` before some tags) and may
+    trim it, and its rules change between releases. So the digest is of the
+    letters, digits and other non-ASCII characters left once character
+    references are decoded, again until none is left: escaping that adds,
+    removes or swaps ASCII punctuation, whitespace or character references
+    leaves it as it was."""
+    while (decoded := html.unescape(text)) != text:
+        text = decoded
+    return hashlib.sha256(_MARKUP.sub("", text).encode("utf-8", "surrogatepass")).hexdigest()[:32]
 
 
 def woken_key(note: str, text: str) -> str:
@@ -717,22 +729,25 @@ def takes_reply(switches, sender: str | None) -> bool:
     return switches.notices and (switches.replies if sender is None else switches.assistant_replies)
 
 
-# The wrappers Claude Code itself puts around what a session reads (``poses_as_wrapper``).
-_WRAPPERS = re.compile(r"<\s*/?\s*(?:channel|system[\s_-]*reminder|task[\s_-]*notification)(?![\w-])")
+# The tags Claude Code itself writes around what a session reads (``poses_as_wrapper``).
+_WRAPPERS = re.compile(r"</?(?:system-reminder|task-notification)(?=[>\s]|\Z)|<channel\s[^>]*?\bsource\s*=")
 
 
 def poses_as_wrapper(text: str) -> bool:
-    """Whether ``text`` holds an opening or closing tag of a wrapper Claude Code
-    puts around what a session reads, after NFKC, with format characters (Cf)
-    removed and case folded: an assistant's message must never open or close one."""
+    """Whether ``text``, after NFKC and with format characters (Cf) removed, holds
+    a tag exactly as Claude Code writes its own around what a Claude Code session
+    reads: an opening or closing ``system-reminder`` or ``task-notification``,
+    or an opening ``channel`` naming its source. Anything else in an assistant's
+    message is only ever shown quoted (``quoted``)."""
     plain = "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) != "Cf")
-    return _WRAPPERS.search(plain.casefold()) is not None
+    return _WRAPPERS.search(plain) is not None
 
 
 def quoted(text: str) -> str:
-    """An assistant's text under its note: every line, by any Unicode line break,
-    quoted with ``> ``, so no line of it can stand as a note of its own."""
-    return "\n".join(f"> {line}" for line in text.splitlines())
+    """An assistant's text: every line, by any Unicode line break, quoted with
+    ``> `` (a blank one as ``>`` alone), so no line of it can stand as anything
+    but the assistant's words."""
+    return "\n".join(f"> {line}" if line.strip() else ">" for line in text.splitlines())
 
 
 def reply_sender(reply: dict) -> str | None:
@@ -2705,12 +2720,13 @@ class AttentionStore:
             return "expired", None
         if not takes_reply(switches, sender):
             return "refused", None
-        if sender is not None and reply["action"] == "message" and poses_as_wrapper(reply["text"]):
-            return "refused", None
         item = next((i for i in self._items if i.id == reply["item_id"]), None)
         if item is None:
             # After the saved state was set aside, a reply may predate this start.
             return ("refused" if self.clock() < self._reset_until else "item_closed"), None
+        if (sender is not None and reply["action"] == "message" and item.provider == "claude"
+                and poses_as_wrapper(reply["text"])):
+            return "refused", None
         if item.id in self._due:
             # Answered at the Mac (it closes after its grace), unless queued dialogs hide which.
             return ("refused" if self._waiting_again(item) else "item_closed"), None
@@ -2812,8 +2828,8 @@ class AttentionStore:
                 result = action
             elif action == "message":
                 sent.token = secrets.token_hex(8)
-                message = {"message": {"content": reply["text"], "reply": sent.token,
-                                       **({"from": sender or UNNAMED} if sender is not None else {})}}
+                message = {"message": {"content": reply["text"], "reply": sent.token} if sender is None else
+                           {"content": quoted(reply["text"]), "reply": sent.token, "from": sender or UNNAMED}}
             else:
                 message = {"verdict": {"request_id": request.request_id, "behavior": action}}
             # Recorded and saved before the session can act on it, so the answer's
