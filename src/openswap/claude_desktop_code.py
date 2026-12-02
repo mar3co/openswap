@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager, nullcontext, suppress
+from dataclasses import replace
 from pathlib import Path
 
 from openswap import oauth
@@ -31,6 +32,15 @@ from openswap.worker.leases import AccountLeaseStore
 _logger = logging.getLogger("openswap")
 MISMATCH = "Choose the same account and organization as this Desktop profile."
 OPEN_CLAUDE_CODE = "Open Claude Code once (sign in if it asks), then continue setup."
+SIGN_IN_OPEN = "Finish the Claude Code sign-in that is already open, then try again."
+ADD_AGAIN = "Add it again from the Claude Code page."
+ORGANIZATION_NOT_ADDED = {
+    "mismatch": "That sign-in was for a different account or organization. Add it again and choose {name} "
+                "when Claude asks which organization to use.",
+    "failed": f"The sign-in did not finish. {ADD_AGAIN}",
+    "timed_out": f"The sign-in timed out. {ADD_AGAIN}",
+    "unsaved": f"OpenSwap could not finish adding it. {ADD_AGAIN}",
+}
 
 
 def identity(profile):
@@ -272,6 +282,8 @@ class DesktopCodeConnector:
         self.read_credentials, self.cleanup, self.clock = read_credentials, cleanup, clock
         self._active = None
         self._login = None
+        # (email, organization uuid, name) while ``add_organization``'s sign-in is open.
+        self.adding = None
         self._results = queue.SimpleQueue()
         self._next_scan = 0.0
         self._started = time.time()
@@ -324,6 +336,38 @@ class DesktopCodeConnector:
         if self._active and self._active[0] == identifier:
             self.suspend()
 
+    def add_organization(self, identifier, email, organization_uuid, name):
+        """Open a browser sign-in for another organization of a detected profile's email.
+
+        The organization is picked in the browser and cannot be preselected,
+        so the login is saved only when the server names this account,
+        organization and email. The active login is never touched. Raises
+        when the sign-in cannot start; its result is a notification.
+        """
+        profile = self.store.get(identifier)
+        if identity(profile) is None or profile.email.casefold() != email.casefold():
+            raise ClaudeDesktopError("The Desktop account changed. Try again.")
+        if self._active:
+            raise ClaudeDesktopError(SIGN_IN_OPEN)
+        binary = self.resolve_binary()
+        if not binary:
+            raise ClaudeDesktopError("Claude Code isn’t installed.")
+        target = replace(profile, organization_uuid=organization_uuid.lower(), organization=name)
+        cancel = threading.Event()
+        # No profile or setup key: the result goes to the user, not onto a profile row.
+        self._active = (None, None, cancel)
+        self.adding = (target.email, target.organization_uuid, name)
+        try:
+            threading.Thread(target=self._add_organization, args=(target, binary, cancel),
+                             daemon=True, name="claude-desktop-code-organization").start()
+        except Exception:
+            self._active = self.adding = None
+            raise ClaudeDesktopError("Could not start the sign-in. Try again.") from None
+
+    def cancel_organization(self):
+        if self.adding:
+            self.suspend()
+
     def _record(self, profile, key, state):
         current = self.store.get(profile.id)
         if identity(current) != identity(profile) or identity(current) is None:
@@ -342,7 +386,7 @@ class DesktopCodeConnector:
                 self._sweeper.start()
             except Exception:
                 self._sweeper = None
-        if self._active:
+        if self._active and not self.adding:
             try:
                 current = self.store.get(self._active[0])
                 if setup_key(current, self.engine) != self._active[1] or identity(current) is None:
@@ -355,6 +399,11 @@ class DesktopCodeConnector:
             except queue.Empty:
                 break
             self._active, self._login = None, None
+            if key is None:
+                self.adding = None
+                self._report_organization(profile, state)
+                changed = True
+                continue
             self._notes[profile.id] = (key, note)
             recorded = False
             try:
@@ -403,6 +452,14 @@ class DesktopCodeConnector:
             pass
         return changed
 
+    def _report_organization(self, target, state):
+        """Only a sign-in the user canceled is silent."""
+        name = target.organization
+        if state == "connected":
+            self.notify("Claude Code account added", f"{target.email} · {name}")
+        elif state in ORGANIZATION_NOT_ADDED:
+            self.notify(f"{name} was not added", ORGANIZATION_NOT_ADDED[state].format(name=name))
+
     def _sweep_orphaned_logins(self):
         """Discard scratch logins a quit or crash left behind.
 
@@ -440,8 +497,65 @@ class DesktopCodeConnector:
         except Exception as exc:
             _logger.warning("could not discard a Code setup login: %s", type(exc).__name__)
 
+    def _authorize(self, profile, binary, cancel, launched, *, check, guard):
+        """Sign in from a scratch config folder and save the login the server verifies as ``profile``.
+
+        Returns the setup state. ``check`` raises once the sign-in is no
+        longer wanted: before the browser opens and again before the save.
+        """
+        raw = tempfile.mkdtemp(prefix=".code-login-", dir=self.store.root)
+        directory = Path(raw)
+        try:
+            done, results = threading.Event(), []
+
+            def finished(result):
+                results.append(result)
+                done.set()
+
+            run = self.login_factory(binary, profile.email, env=launch_environment(directory), on_done=finished)
+            self._login = run
+            check()
+            run.start()
+            launched.set()
+            while not done.wait(0.25):
+                if cancel.is_set():
+                    run.cancel()
+            result = results[-1]
+            if result.canceled or result.timed_out or cancel.is_set():
+                return "sign_in"
+            if result.returncode != 0:
+                return "failed"
+            credentials = self.read_credentials(raw, strict_keychain=True)
+            verify_credentials(credentials, profile, authorized_identity=completed_login_identity(directory))
+            check()
+            save_verified_account(self.engine, profile, credentials, guard=guard)
+            return "connected"
+        finally:
+            self._discard_login(directory)  # only this disposable login's files and Keychain entry
+
+    def _add_organization(self, target, binary, cancel):
+        state = "unsaved"
+
+        def check():
+            if cancel.is_set():
+                raise ProfileChanged("The sign-in was canceled.")
+
+        try:
+            state = self._authorize(target, binary, cancel, threading.Event(), check=check, guard=nullcontext)
+            if state == "sign_in" and not cancel.is_set():
+                state = "timed_out"
+        except IdentityMismatch:
+            state = "mismatch"
+        except Exception as exc:
+            if cancel.is_set():
+                state = "sign_in"
+            else:
+                _logger.warning("could not add a Claude Code organization: %s", type(exc).__name__)
+        finally:
+            self._results.put((target, None, state, ""))
+
     def _connect(self, profile, key, binary, cancel):
-        state, launched, note = "failed", False, ""
+        state, launched, note = "failed", threading.Event(), ""
         try:
             fingerprint = self.observe(self.store, profile)
             self._check_current(profile, fingerprint, cancel)
@@ -465,43 +579,15 @@ class DesktopCodeConnector:
                         raise ClaudeDesktopError("The saved account changed during setup.")
                     state = "connected"
                     return
-            raw = tempfile.mkdtemp(prefix=".code-login-", dir=self.store.root)
-            directory = Path(raw)
-            try:
-                done, results = threading.Event(), []
-
-                def finished(result):
-                    results.append(result)
-                    done.set()
-
-                run = self.login_factory(binary, profile.email, env=launch_environment(directory), on_done=finished)
-                self._login = run
-                self._check_current(profile, fingerprint, cancel)
-                run.start()
-                launched = True
-                while not done.wait(0.25):
-                    if cancel.is_set():
-                        run.cancel()
-                result = results[-1]
-                if result.canceled or result.timed_out or cancel.is_set():
-                    state = "sign_in"
-                    return
-                if result.returncode != 0:
-                    return
-                credentials = self.read_credentials(raw, strict_keychain=True)
-                verify_credentials(credentials, profile, authorized_identity=completed_login_identity(directory))
-                # A rename is harmless; sign-out, org change, manual labels,
-                # archiving or disabling the feature invalidate this handoff.
-                self._check_current(profile, fingerprint, cancel)
-                save_verified_account(self.engine, profile, credentials, guard=guard)
-                state = "connected"
-            finally:
-                self._discard_login(directory)  # only this disposable login's files and Keychain entry
+            # A rename is harmless; sign-out, org change, manual labels,
+            # archiving or disabling the feature invalidate this handoff.
+            state = self._authorize(profile, binary, cancel, launched, guard=guard,
+                                    check=lambda: self._check_current(profile, fingerprint, cancel))
         except IdentityMismatch as exc:
             state, note = "mismatch", exc.note
         except ProfileChanged:
             # Once the browser opened, only an explicit click may open it again.
-            state = "sign_in" if cancel.is_set() or launched else ""
+            state = "sign_in" if cancel.is_set() or launched.is_set() else ""
         except Exception as exc:
             state = "sign_in" if cancel.is_set() else "failed"
             if isinstance(exc, ActionNeeded):

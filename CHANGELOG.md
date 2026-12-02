@@ -16,6 +16,11 @@ opensoft.me/swap/changelog shows this file.
 ### New
 
 - Let an assistant you connected to OpenTag, such as ChatGPT, Claude or Grok, answer your Claude Code and Codex sessions: turn on Settings › Remote › Sessions › Replies from assistants on the Mac. It has its own switch, apart from replies from your phone and watch. An assistant's messages arrive in the session quoted, under its name. Its deny names it in Claude Code sessions not started with `openswap claude`; there, and for a Codex allow or deny, an allow anywhere, a multiple-choice answer or a typed answer to a Codex question, the session can't tell it from yours. Sessions started with `openswap claude` before you update need a restart to take an assistant's messages.
+- With desktop app features on, the Claude Code page now says when a signed-in Claude Desktop email belongs to a subscription organization you have not added, such as a Team plan. Click the line and choose **Add** to sign in to it in your browser; Claude Code stays on the account it is using. Choose **Don’t suggest** to hide it. **Settings › General › Hidden organization suggestions** brings hidden ones back.
+
+### Fixed
+
+- OpenSwap's log no longer says an older uv install is still on your PATH when there is none.
 
 ## 0.4.4 (2026-12-01)
 

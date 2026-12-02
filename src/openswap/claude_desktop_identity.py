@@ -276,7 +276,32 @@ def _bootstrap_labels(data, org_id, expected_account):
         raise DetectionError(UNAVAILABLE)
     return {"email": email, "organization": organization,
             "account_uuid": account["uuid"].lower(), "organization_uuid": org_id.lower(),
-            "detected_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            "detected_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "organizations": _subscription_organizations(memberships)}
+
+
+def _subscription_organizations(memberships):
+    """``(uuid, name)`` of each organization a Claude Code sign-in can choose.
+
+    A subscription organization lists ``chat``; an API-only one, which can
+    share its name, does not. This is display metadata: an entry that cannot
+    be labeled is left out instead of failing the detection.
+    """
+    found = {}
+    for membership in memberships:
+        org = membership.get("organization") if isinstance(membership, dict) else None
+        if not isinstance(org, dict) or not _uuid(org.get("uuid")):
+            continue
+        capabilities = org.get("capabilities")
+        if not isinstance(capabilities, list) or "chat" not in capabilities:
+            continue
+        try:
+            name = account_label(org.get("name"))
+        except ClaudeDesktopError:
+            continue
+        if name:
+            found[org["uuid"].lower()] = name
+    return tuple(found.items())
 
 
 def login_fingerprint(snapshot):

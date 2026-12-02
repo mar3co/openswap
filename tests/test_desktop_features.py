@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import pytest
 
 from openswap import menubar
+from openswap.claude_desktop_menu import SWITCH_OPEN
 from tests.menubar_harness import extract_class
 
 
@@ -84,7 +85,7 @@ def test_desktop_app_picker_keeps_controls_in_their_own_section(app, expected, a
 
 @pytest.fixture
 def app(tmp_path):
-    scope = {**vars(menubar), 'settings_path': tmp_path / 'settings.json'}
+    scope = {**vars(menubar), 'settings_path': tmp_path / 'settings.json', 'SWITCH_OPEN': SWITCH_OPEN}
     app = extract_class(menubar.__file__, 'MenuBarApp', {'_toggle_desktop_features'}, scope)()
     app.settings = menubar.MenuBarSettings(desktop_features_enabled=True, chatgpt_switching_enabled=True,
                                           chatgpt_auto_enabled=True, auto_switch_enabled=True)
@@ -142,7 +143,7 @@ def test_visibility_cannot_change_halfway_through_an_app_operation(app, opening)
     app._toggle_desktop_features()
     assert app.settings.desktop_features_enabled
     app._stop_chatgpt_auto_monitor.assert_not_called()
-    app._show_error.assert_called_once()
+    app._show_error.assert_called_once_with(SWITCH_OPEN)
 
 
 @pytest.mark.parametrize('enabled', [False, True])

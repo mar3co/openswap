@@ -121,6 +121,9 @@ from openswap.menubar import (
     provider_cards,
     provider_empty_state,
     login_panel_state,
+    missing_organizations_line,
+    shows_organization_suggestions,
+    missing_organizations_menu,
     provider_shared_copy,
     provider_tab_name,
     provider_tab_title,
@@ -208,6 +211,7 @@ PAD = 12.0
 HEADER_H = 36.0
 HOLD_LINE_H = 16.0
 RUNNING_LINE_H = 16.0
+SUGGESTION_LINE_H = 20.0
 FOOTER_H = 38.0
 SETTINGS_TOGGLE_H = 30.0
 SETTINGS_GROUP_H = 22.0
@@ -1047,8 +1051,12 @@ class MenuBarPanel:
         status_line=None,
         bundled_widget=None,
         reset_events=None,
+        missing_organizations=None,
+        on_organization_suggestion=None,
     ):
         self._on_switch = on_switch
+        self._missing_organizations = missing_organizations or (lambda: [])
+        self._on_organization_suggestion = on_organization_suggestion
         self._on_card_menu = on_card_menu
         self._on_toggle_codex_auto = on_toggle_codex_auto
         self._on_rotate = on_rotate
@@ -1475,6 +1483,37 @@ class MenuBarPanel:
         elif self.is_shown():
             self.reload()
 
+    def _organization_suggestions_menu(self, missing, sender):
+        menu = NSMenu.alloc().initWithTitle_("Organizations not added")
+        menu.setAutoenablesItems_(False)
+        selected = []
+        # Dispatch after the native menu closes, as the profile menu does.
+        tramps = []
+        for row in missing_organizations_menu(missing):
+            if row is None:
+                menu.addItem_(NSMenuItem.separatorItem())
+                continue
+            title, action, key = row
+            item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, "act:", "")
+            tramp = _Trampoline.alloc().initWithCallback_(lambda _, a=action, k=key: selected.append((a, k)))
+            tramps.append(tramp)
+            item.setTarget_(tramp)
+            menu.addItem_(item)
+        self._hold_overflow(True)
+        try:
+            menu.popUpMenuPositioningItem_atLocation_inView_(None, (0, sender.bounds().size.height), sender)
+        finally:
+            self._hold_overflow(False)
+        if selected:
+            action, key = selected[0]
+            self._hold_overflow(True)
+            try:
+                self._on_organization_suggestion(action, next(m for m in missing if m["key"] == key))
+            finally:
+                self._hold_overflow(False)
+        if self.is_shown():
+            self.reload()
+
     def _login_action(self, action: str, alias: str | None = None) -> None:
         if self._on_login_action is not None:
             self._on_login_action(action, alias=alias)
@@ -1740,7 +1779,8 @@ class MenuBarPanel:
         elif current_login_model["stage"] != "ready":
             self._login_alias = ""
         self._login_alias_field = None
-        empty = provider_empty_state(provider, self._account_state(provider), desktop=desktop_tab) if not cards else None
+        account_state = self._account_state(provider)
+        empty = provider_empty_state(provider, account_state, desktop=desktop_tab) if not cards else None
         if login_view:
             empty = None
         shared_copy = provider_shared_copy(provider, desktop=desktop_tab)
@@ -1750,6 +1790,10 @@ class MenuBarPanel:
         running_line = (snap.get("running_line") or "") if provider == "claude" else ""
         codex_running_line = (snap.get("codex_running_line") or "") if provider == "chatgpt" else ""
         desktop_status = str(self._desktop_status() or "") if (provider == "chatgpt" and desktop_tab) else ""
+        missing = self._missing_organizations() if (
+            self._on_organization_suggestion is not None
+            and shows_organization_suggestions(provider, account_state, bool(cards))
+        ) else []
         if empty or login_view:
             shared_copy = hold_line = running_line = codex_running_line = desktop_status = ""
         pal = _colors()
@@ -1770,13 +1814,15 @@ class MenuBarPanel:
         info_h = INFO_LINE_H if shared_copy else 0.0
         n_running = (1 if running_line else 0) + (1 if codex_running_line else 0)
         running_h = RUNNING_LINE_H * n_running
-        status_h = RUNNING_LINE_H if desktop_status else 0.0
         token_notice = self._token_notice if provider == "claude" else ""
         notice_h = 26.0 if token_notice else 0.0
         # Settings / More live in the header, so an empty roster needs no
         # footer row at all.
         show_footer = bool(cards)
         footer_h = FOOTER_H if show_footer else 0.0
+        # With no footer under it, the hint takes the empty state's inset and a bottom margin.
+        hint_inset, hint_margin = (2.0, 0.0) if show_footer else (12.0, 8.0)
+        status_h = RUNNING_LINE_H if desktop_status else (SUGGESTION_LINE_H + hint_margin if missing else 0.0)
         chrome_h = PAD + HEADER_H + TAB_H + hold_h + info_h + notice_h + 4 + PAD + running_h + status_h + footer_h
         content_h = body_h
         scrolls = False
@@ -2129,6 +2175,17 @@ class MenuBarPanel:
             )
         if desktop_status and not show_footer:
             root.addSubview_(_label(desktop_status, font_small, pal["muted"], NSMakeRect(PAD, fy - running_h - RUNNING_LINE_H, inner_w, RUNNING_LINE_H)))
+        if missing:
+            line = missing_organizations_line(missing)
+            hint = self._add_button(
+                root, f"{line} ▾",
+                NSMakeRect(PAD + hint_inset, fy - running_h - SUGGESTION_LINE_H - hint_margin,
+                           inner_w - hint_inset, SUGGESTION_LINE_H),
+                lambda sender: self._organization_suggestions_menu(missing, sender), font_small,
+            )
+            hint.setBordered_(False)
+            hint.setAlignment_(0)
+            hint.setAccessibilityLabel_(line)
         if not show_footer:
             return root
         hairline = _FillView.alloc().initWithColor_(pal["hairline"])

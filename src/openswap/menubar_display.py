@@ -15,7 +15,7 @@ import shutil
 import sys
 import threading
 import time
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -52,6 +52,7 @@ from openswap.engine import (
     USAGE_NO_CREDENTIALS,
     USAGE_RELOGIN_REQUIRED,
 )
+from openswap.engine.identity import normalized_identity
 from openswap.poll_policy import SERVE_TTL_S
 
 REFRESH_CHOICES: tuple[int, ...] = (30, 60, 300)
@@ -561,6 +562,8 @@ class MenuBarSettings:
     # The app's setup wizard was finished (Open OpenSwap), or `openswap
     # setup` had already set up the login item. The name predates the wizard.
     welcome_done: bool = False
+    # ``organization_suggestion_key`` of each suggestion the user dismissed.
+    hidden_organization_suggestions: list = field(default_factory=list)
 
     @classmethod
     def load(cls, path: Path, *, has_desktop_profiles=None) -> "MenuBarSettings":
@@ -591,6 +594,8 @@ class MenuBarSettings:
                 continue
             if f.name == "menu_bar_provider" and value not in MENU_BAR_PROVIDER_CHOICES:
                 continue
+            if f.name == "hidden_organization_suggestions":
+                value = [key for key in value if isinstance(key, str)]
             kwargs[f.name] = value
         settings = cls(**kwargs)
         # Legacy files that already suggested ChatGPT switches implied the
@@ -1031,6 +1036,10 @@ def settings_page_rows(
         {"kind": "group", "style": "hint", "section": SETTINGS_SECTION_GENERAL,
          "id": "desktop_features_hint", "label": "Claude Desktop profiles and ChatGPT switching. Turning this off keeps profiles, sign-ins and shortcuts.", "lines": 2},
     ])
+    if settings.desktop_features_enabled and settings.hidden_organization_suggestions:
+        general.append({"kind": "button", "section": SETTINGS_SECTION_GENERAL,
+                        "id": "organization_suggestions_reset", "label": "Hidden organization suggestions",
+                        "title": "Show again", "value": None})
     general.extend(this_mac_rows(login_item))
     general.extend(_this_mac_setup_rows(
         status_line=status_line,
@@ -1912,6 +1921,73 @@ def format_running_line(sessions, ides) -> str | None:
         name = str(getattr(ides[0], "ide_name", "") or "").strip() or "an IDE"
         return f"Claude Code is running in {name}."
     return None
+
+
+def organization_suggestion_key(email: str, organization_uuid: str) -> str:
+    return "/".join(normalized_identity(email, organization_uuid))
+
+
+def missing_organizations(detected, saved_organizations, hidden=(), adding=None) -> list[dict]:
+    """Organizations a signed-in Desktop email can use that Claude Code has no login for.
+
+    ``detected`` is ``(profile id, (email, ((uuid, name), ...)))`` per Desktop
+    profile, ``saved_organizations(email)`` the ``{uuid: name}`` already saved
+    and ``adding`` the ``(email, uuid, name)`` of a sign-in in progress. One
+    row per email and organization, in detection order, without the dismissed
+    ones. The sign-in in progress always has a row, so it can be canceled
+    after its suggestion is dismissed or its Desktop profile signs out.
+    """
+    hidden = set(hidden)
+    found: dict[str, dict] = {}
+    for profile, (email, organizations) in detected:
+        saved = saved_organizations(email)
+        for uuid, name in organizations:
+            key = organization_suggestion_key(email, uuid)
+            if uuid.lower() not in saved and key not in hidden:
+                found.setdefault(key, {"key": key, "profile": profile, "email": email, "uuid": uuid,
+                                       "name": name, "adding": False})
+    if adding:
+        email, uuid, name = adding
+        key = organization_suggestion_key(email, uuid)
+        row = found.get(key) or {"key": key, "profile": None, "email": email, "uuid": uuid, "name": name}
+        found[key] = {**row, "adding": True}
+    return list(found.values())
+
+
+def shows_organization_suggestions(provider: str, account_state: str, has_cards: bool) -> bool:
+    """Not while the roster is loading or unreadable: every organization would read as not added."""
+    return provider == "claude" and (has_cards or account_state == "ready")
+
+
+def missing_organizations_line(missing) -> str:
+    if not missing:
+        return ""
+    adding = next((m for m in missing if m["adding"]), None)
+    if adding:
+        return f"Finish the {adding['name']} sign-in in your browser"
+    if len(missing) == 1:
+        return f"1 organization not added: {missing[0]['name']}"
+    return f"{len(missing)} organizations not added"
+
+
+def missing_organizations_menu(missing) -> list[tuple[str, str, str] | None]:
+    """``(title, action, key)`` rows for the hint's menu; ``None`` is a separator."""
+    rows: list[tuple[str, str, str] | None] = [
+        (f"Cancel sign-in to {m['name']} ({m['email']})", "cancel", m["key"]) if m["adding"]
+        else (f"Add {m['name']} ({m['email']})", "add", m["key"])
+        for m in missing
+    ]
+    rows.append(None)
+    rows.extend((f"Don’t suggest {m['name']} ({m['email']})", "hide", m["key"]) for m in missing)
+    return rows
+
+
+def claude_add_organization_opened_message(name: str) -> str:
+    return (
+        f"Sign in with the browser window that opened and choose {name} when "
+        "Claude asks which organization to use. OpenSwap adds it to your list; "
+        "Claude Code stays on the account it is using now."
+    )
 
 
 def format_codex_running_line(procs) -> str | None:
