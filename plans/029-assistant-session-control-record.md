@@ -354,3 +354,17 @@ worktree. Different repositories, so no shared database, ports or files.
   Filed as mar3co/opentag#503. This undercuts the premise of the Grok rows in the spec's host table
   (R5): the routines work, but Grok Bot users can't find them until #503 is settled.
 - Task 2 fix round 1 sent to the same implementer (measured 367k of 400k).
+- Task 2 fix round 1: OpenTag 1b9ab25a, plugins da42545. C1 fixed: the message trigger filters on
+  `message.received`, and the claim cancels a webhook row paired with the other event. The
+  controller diffed the redefined trigger against its original: the event filter is the only change.
+  The implementer mutation-checked both halves.
+- Fix-round review (about 300 lines, privacy path): cold and silent-failure Opus seats. No
+  Critical. Every Important is status-line text the round itself added (`invalid` said "Grok
+  refused"; `refused` blamed the owner's URL; the cause given for 5xx and `network`; "wasn't sent"
+  for a canceled row). Under the convergence rule the loop stops: filed as mar3co/opentag#504, with
+  the contact page's matching text and the two test-polish Minors. Runbook Minor ("pushes included"
+  was too broad) fixed by the controller as 6e5d23fb (docs only, text the seat
+  supplied). The cold seat also noted that `postGrokWake` posts to the Cursor host, which
+  strengthens mar3co/opentag#503; that evidence went into its body.
+- Task 2 review settled. Pushing both branches and opening the PRs. Merging the OpenTag PR needs
+  the owner's go-ahead, since it applies a migration.
