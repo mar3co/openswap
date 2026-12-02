@@ -129,8 +129,9 @@ def _serve_channel(store, connection, stop_event, release) -> None:
                     continue
                 if isinstance(message, dict) and set(message) == {"permission_request"}:
                     store.channel_request(claude.pid, link, message["permission_request"])
-                elif message == {"names_sender": True}:
+                elif message == {"names_sender": True} and not link.names_sender:
                     link.names_sender = True
+                    store.changed.set()
             if len(buffer) > LINE_LIMIT:
                 return
     except OSError:

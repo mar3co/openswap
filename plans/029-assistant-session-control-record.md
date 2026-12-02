@@ -255,6 +255,14 @@ worktree. Different repositories, so no shared database, ports or files.
   (invisible characters in test literals). Not Critical: the text arrives quoted under the
   assistant's name and Claude Code 2.1.330 escapes these tags itself. Under the hard budget
   both are tracked as mar3co/openswap#256. Task 3 review settled.
+- Codex on PR #257 found a real gap our seats missed (our review failed here): a channel's
+  `names_sender` hello, read after registration, did not wake the reporter, so with only the
+  assistants' switch on an open item's `message` action stayed unpublished until the next
+  periodic pass and an assistant's message was refused `action_not_offered`. Fixed in the
+  branch (set `store.changed` when the hello first arrives), pinned by the hello test (fails
+  without the fix). No review seat on this two-line signal fix: mutation-checked, full suite run.
+- Owner approved merging both PRs (2026-12-01). mar3co/opentag#500 merged (migration applied
+  to production through the Supabase integration).
 
 ## Status
 

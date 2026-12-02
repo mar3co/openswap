@@ -379,7 +379,8 @@ def test_a_channel_too_old_to_name_an_assistant_takes_its_verdicts_and_answers_b
 
 @pytest.mark.parametrize(("line", "names"), [(b'{"names_sender":true}\n', True), (b'{"names_sender":false}\n', False),
                                              (b"", False)])
-def test_a_channel_says_once_registered_that_it_names_assistants(env, monkeypatch, line, names):
+def test_a_channel_says_once_registered_that_it_names_assistants_and_wakes_the_reporter(env, monkeypatch, line,
+                                                                                         names):
     from openswap.worker.attention import AttentionStore
     from tests.test_attention_replies import CHANNEL
 
@@ -389,10 +390,15 @@ def test_a_channel_says_once_registered_that_it_names_assistants(env, monkeypatc
     links = []
     register = store.register_channel
     monkeypatch.setattr(store, "register_channel", lambda c, claude, link: (links.append(link), register(
-        c, claude, link))[1])
+        c, claude, link), store.changed.clear())[1])
+    woke = []
+    unregister = store.unregister_channel
+    monkeypatch.setattr(store, "unregister_channel", lambda pid, link: (woke.append(store.changed.is_set()),
+                                                                         unregister(pid, link)))
     channel_link.serve(store, _Conn([line] if line else []), {"version": 1, "command": "channel"},
                        threading.Event(), lambda: None)
     assert links[0].names_sender is names
+    assert woke == [names]
 
 
 def test_the_channel_says_so_right_after_its_handshake(monkeypatch):
