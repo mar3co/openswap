@@ -2046,14 +2046,14 @@ def test_settings_rows_show_the_switches_on_a_paired_mac():
     assert [(r["id"], r.get("value"), r.get("disabled")) for r in rows[1:]] == [
         ("remote_attention_notices", False, None), ("remote_attention_away", True, True),
         ("remote_attention_details", True, True),
-        ("remote_attention_replies", False, True), ("remote_attention_assistant_replies", False, True),
-        ("remote_attention_assistant_replies_help", None, None)]
-    assert rows[-1]["label"] == (
+        ("remote_attention_replies", False, True), ("remote_attention_assistant_replies", False, True)]
+    rows = remote_attention_rows({"attention": {"notices": True, "details": True}}, enabled=False)
+    assert rows[-1]["id"] == "remote_attention_note"
+    help_row = next(r for r in rows if r["id"] == "remote_attention_assistant_replies_help")
+    assert rows.index(help_row) == 6 and help_row["label"] == (
         "Lets an assistant you connected to OpenTag, such as ChatGPT, Claude or Grok, allow or deny tool use, answer "
         "questions and send messages in sessions on this Mac. What an assistant can read is set when you connect it "
         "in OpenTag.")
-    rows = remote_attention_rows({"attention": {"notices": True, "details": True}}, enabled=False)
-    assert rows[-1]["id"] == "remote_attention_note"
     rows = remote_attention_rows({"attention": {"notices": True, "details": True, "replies": True,
                                                 "launcher": "/Apps/O S.app/Contents/MacOS/OpenSwap claude"}},
                                  enabled=True)
@@ -2062,6 +2062,13 @@ def test_settings_rows_show_the_switches_on_a_paired_mac():
         "Replies work in Claude Desktop and terminal sessions started after you turn this on; VS Code sessions show "
         "notices only for now. Start Claude with /Apps/O S.app/Contents/MacOS/OpenSwap claude to have typed replies "
         "arrive as your own message.")
+    rows = remote_attention_rows({"attention": {"notices": True, "details": True, "assistant_replies": True,
+                                                "launcher": "openswap claude"}}, enabled=True)
+    assert rows[-1]["id"] == "remote_attention_replies_note"
+    assert rows[-1]["label"] == (
+        "Assistants' replies work in Claude Desktop and terminal sessions started after you turn this on; VS Code "
+        "sessions show notices only for now. Start Claude with openswap claude to have an assistant's messages "
+        "arrive in the session under its name.")
 
 
 @pytest.mark.parametrize(("on_path", "launcher"), [

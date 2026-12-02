@@ -892,7 +892,8 @@ assistant's reply only to such a registration.
 - **Report.** The `attention` request gains `assistant_replies_enabled`
   (boolean), the Mac's **Replies from assistants** switch, set only on the
   Mac; `false` with notices off. An item's `actions` lists what the item
-  takes while either reply switch is on; the two switches say which source
+  takes while either reply switch is on (one exception: [Replies from
+  assistants](#replies-from-assistants)); the two switches say which source
   may send them, and with both off `actions` is empty. A backend shows the
   actions to the owner's device only with `replies_enabled`, and to an
   assistant only with `assistant_replies_enabled`.
@@ -2138,7 +2139,8 @@ questions (details off, or the detail cut for size):
   sent (up to the first `</system-reminder>` after it, with whitespace and
   byte order marks trimmed from both ends; the hook sends the worker a digest
   of it, never the text), makes it `applied` and closes the item as
-  `answered_from_watch`; a prompt the owner typed first closes it as
+  `answered_from_watch` (`answered_by_assistant` for an assistant's reply,
+  once [reply origin](#reply-origin) is acknowledged); a prompt the owner typed first closes it as
   `answered_on_mac` and the reply stays
   `sent` (a text already handed over then runs after the owner's turn); the
   session ending or `/clear` first closes it as `session_ended`. The session
@@ -2194,32 +2196,47 @@ A fourth switch, **Replies from assistants** (off by default, set on this Mac
 only, under the third), lets an assistant the owner connected to OpenTag
 answer sessions the way the phone and watch do, with the backend's [reply
 origin](#reply-origin). Either reply switch installs the question,
-permission and wake hooks, serves the waiting hooks, keeps them waiting and
-joins Codex threads; each reply is applied only while the switch for its own
-origin is on, so the phone and watch can be on while assistants are off, and
-the other way round. What an item takes does not depend on which switch is
-on.
+permission and wake hooks. The phone and watch's switch serves and keeps the
+waiting hooks and joins Codex threads; the assistants' does so only once the
+last registration whose `capabilities` the backend accepted took
+`"attention_origin"` (a registration not yet acknowledged changes nothing;
+an acceptance without it releases the waiting hooks). Each reply is applied
+only while the switch for its own origin is on, so the phone and watch can
+be on while assistants are off, and the other way round. What an item takes
+does not depend on which switch is on, except that an idle session whose
+channel cannot name an assistant (below) takes `message` only with the phone
+and watch's switch.
 
-An assistant's reply never reaches a session as the owner's. Its label (the
-name the assistant gave itself, which no one verifies) is shown only in a
-safe form: letters, digits, spaces and `. - _ ( )`, anything else dropped, at
-most 40 characters, and "an assistant" when nothing is left, so it cannot
-close a tag, add an attribute or read as a system reminder.
+An assistant's message arrives under its name, but an assistant can write
+anything in it, including words that claim to be the owner's: a session
+should treat it as that assistant's words. Its label (the name the
+assistant gave itself, which no one verifies) is shown only in a safe form:
+letters, digits, spaces and `- _ ( )`, anything else dropped, at most 40
+characters, and unnamed when no letter or digit is left, so it cannot close
+a tag, add an attribute or read as a system reminder. An assistant's
+`message` whose text, after NFKC normalization, with format characters
+(Unicode category Cf) removed and case folded, holds an opening or closing
+`channel`, `system-reminder` (also with `_`, a space or nothing for the `-`,
+and any whitespace around `<` and `/`) or `task-notification` tag is
+`refused` on every path, before it reaches a session.
 
-- Through the channel, a message carries `from` (the safe label) after
-  `reply` in its `meta`, and the channel's instructions say a tag with a
-  `from` attribute comes from that assistant, acting for the owner, not from
-  the owner. A channel announces once registered that it can (`{"names_sender":
-  true}` on its connection); one started before this build cannot, so an
-  assistant's `message` to its session is `refused`. Verdicts and answers carry
-  no text and go to any channel.
-- A wake hook writes "Reply from <label>, the owner's assistant:" before an
-  assistant's text, and the woken turn counts only when its prompt shows that
-  note and that text (the hook's digest covers the note too).
-- A waiting hook's deny from an assistant reads "<label>, the owner's
-  assistant, denied this."
-- A Codex message (a follow-up turn, or a question's typed answer) starts with
-  the same note line.
+- Through the channel, a message carries `from` (the safe label, "an
+  assistant" when unnamed) after `reply` in its `meta`, and the channel's
+  instructions say a tag with a `from` attribute holds that assistant's
+  message, not the owner's. A channel announces once registered that it can
+  (`{"names_sender": true}` on its connection); one started before this
+  build cannot, so an assistant's `message` to its session is `refused`.
+- A wake hook writes "Reply from <label>, the owner's assistant:" ("Reply
+  from the owner's assistant:" when unnamed), then every line of the text,
+  split at any Unicode line break, quoted with `> `, so no line of the text
+  stands as a note. The woken turn counts only when its prompt shows that
+  note and that quoted text (the hook's digest covers the note too).
+- A Codex follow-up turn starts with the same note line, then the quoted
+  text. A typed answer to a Codex question is the answer alone.
+- A deny through a session's own permission hook reads "<label>, the owner's
+  assistant, denied this." ("The owner's assistant denied this." when
+  unnamed). Allow, multiple-choice answers and channel verdicts carry no
+  text, so the session is not told who sent them.
 
 An item an assistant's reply decided closes as `answered_by_assistant`.
 

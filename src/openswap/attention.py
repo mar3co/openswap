@@ -60,6 +60,7 @@ PERMISSION_EVENT = "permission"
 REPLY_HOOK_TIMEOUT_SECONDS = 600
 DENY_MESSAGE = "The owner denied this from their phone or watch."
 ASSISTANT_DENY = "{label}, the owner's assistant, denied this."
+UNNAMED_DENY = "The owner's assistant denied this."
 # The Stop hook that starts a turn with a typed reply (asyncRewake), installed
 # with them. It waits R3's hour by the wall clock; Claude Code's timeout leaves a margin.
 WAKE_EVENT = "wake"
@@ -67,13 +68,15 @@ WAKE_WAIT_SECONDS = 3600
 WAKE_HOOK_TIMEOUT_SECONDS = 3660
 WAKE_NOTE = "Reply from the owner's phone or watch:"
 ASSISTANT_NOTE = "Reply from {label}, the owner's assistant:"
+UNNAMED_NOTE = "Reply from the owner's assistant:"
 # An assistant's label as a session may see it: its self-chosen name, which no
 # one verifies, must never close a tag, add an attribute or forge a reminder.
 MAX_ASSISTANT_LABEL = 40
-ASSISTANT_FALLBACK = "an assistant"
-# Either note on a line of its own in a woken turn's prompt, the assistant's with any label ``assistant_label`` gives.
-_WAKE_NOTES = re.compile("(" + re.escape(WAKE_NOTE) + "|" + re.escape(ASSISTANT_NOTE).replace(
-    re.escape("{label}"), r"[\w .()-]{1,%d}" % MAX_ASSISTANT_LABEL) + ")\n")
+# A label ``assistant_label`` gives: no space at either end, a letter or digit somewhere.
+_LABEL = r"(?=[\w ()-]{1,%d}, )(?! )[\w ()-]*[^\W_][\w ()-]*(?<! )" % MAX_ASSISTANT_LABEL
+# Any note the Mac writes, on a line of its own in a woken turn's prompt.
+_WAKE_NOTES = re.compile("(%s)\n" % "|".join((re.escape(WAKE_NOTE), re.escape(UNNAMED_NOTE),
+                                               re.escape(ASSISTANT_NOTE).replace(re.escape("{label}"), _LABEL))))
 # The wake hook's wrapper sends the program's own stderr to /dev/null and keeps
 # Claude Code's on this descriptor, so only the note and the text reach Claude.
 # It turns WAKE_STATUS, and nothing else, into the exit 2 that starts the turn:
@@ -401,19 +404,21 @@ def _woken_text(prompt: str, end: str) -> tuple[str, str] | None:
 
 def assistant_label(label: object) -> str:
     """An assistant's label in its safe form: letters, digits, spaces and
-    ``. - _ ( )`` only (anything else dropped), at most MAX_ASSISTANT_LABEL
-    characters; "an assistant" when nothing is left."""
-    kept = "".join(c for c in label if c.isalnum() or c in " .-_()") if isinstance(label, str) else ""
-    return kept[:MAX_ASSISTANT_LABEL].strip() or ASSISTANT_FALLBACK
+    ``- _ ( )`` only (anything else dropped), at most MAX_ASSISTANT_LABEL
+    characters; empty (the owner's unnamed assistant) without a letter or digit."""
+    kept = "".join(c for c in label if c.isalnum() or c in " -_()") if isinstance(label, str) else ""
+    kept = kept[:MAX_ASSISTANT_LABEL].strip()
+    return kept if any(c.isalnum() for c in kept) else ""
 
 
 def wake_note(label: str | None) -> str:
-    """The line before a typed reply: the owner's own, or the one naming the assistant (its safe ``label``)."""
-    return WAKE_NOTE if label is None else ASSISTANT_NOTE.format(label=label)
+    """The line before a typed reply: the owner's own (``label`` None), or the
+    one naming the assistant by its safe ``label`` (empty: unnamed)."""
+    return WAKE_NOTE if label is None else ASSISTANT_NOTE.format(label=label) if label else UNNAMED_NOTE
 
 
 def deny_message(label: str | None) -> str:
-    return DENY_MESSAGE if label is None else ASSISTANT_DENY.format(label=label)
+    return DENY_MESSAGE if label is None else ASSISTANT_DENY.format(label=label) if label else UNNAMED_DENY
 
 
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "fish", "ksh", "mksh", "tcsh", "csh"})

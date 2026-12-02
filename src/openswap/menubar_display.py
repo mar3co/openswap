@@ -780,6 +780,10 @@ REMOTE_ASSISTANT_REPLIES = ("Lets an assistant you connected to OpenTag, such as
 REMOTE_REPLIES_HOW = ("Replies work in Claude Desktop and terminal sessions started after you turn this on; VS Code "
                       "sessions show notices only for now. Start Claude with {launcher} to have typed replies arrive "
                       "as your own message.")
+REMOTE_ASSISTANT_REPLIES_HOW = (
+    "Assistants' replies work in Claude Desktop and terminal sessions started after you turn this on; VS Code "
+    "sessions show notices only for now. Start Claude with {launcher} to have an assistant's messages arrive in the "
+    "session under its name.")
 
 
 def remote_attention_rows(worker_status: dict, *, enabled: bool) -> list[dict]:
@@ -814,8 +818,9 @@ def remote_attention_rows(worker_status: dict, *, enabled: bool) -> list[dict]:
         {"kind": "toggle", "section": SETTINGS_SECTION_REMOTE, "id": "remote_attention_assistant_replies",
          "label": "Replies from assistants", "value": switches.get("assistant_replies") is True,
          "disabled": not notices},
-        _remote_hint("remote_attention_assistant_replies_help", REMOTE_ASSISTANT_REPLIES),
     ]
+    if notices:
+        rows.append(_remote_hint("remote_attention_assistant_replies_help", REMOTE_ASSISTANT_REPLIES))
     if notices and away:
         rows.append(_remote_hint("remote_attention_away_note", REMOTE_ATTENTION_AWAY))
     if notices and not enabled:
@@ -840,8 +845,11 @@ def remote_attention_rows(worker_status: dict, *, enabled: bool) -> list[dict]:
             "For Codex replies, run codex app-server daemon start on this Mac, then start your session "
             "with codex --remote unix:// in the project folder."))
     launcher = switches.get("launcher")
-    if notices and switches.get("replies") is True and isinstance(launcher, str):
+    if notices and isinstance(launcher, str) and switches.get("replies") is True:
         rows.append(_remote_hint("remote_attention_replies_note", REMOTE_REPLIES_HOW.format(launcher=launcher)))
+    elif notices and isinstance(launcher, str) and switches.get("assistant_replies") is True:
+        rows.append(_remote_hint("remote_attention_replies_note",
+                                 REMOTE_ASSISTANT_REPLIES_HOW.format(launcher=launcher)))
     return rows
 
 

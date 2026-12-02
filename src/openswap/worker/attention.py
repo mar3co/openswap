@@ -161,6 +161,8 @@ HOOK_START_SECONDS = 5.0
 # What ends a wake hook's text in the woken turn's prompt (measured on 2.1.325):
 # a text holding it could not be told apart there.
 WOKEN_TAG = "</system-reminder>"
+# What a channel message names as its sender when the assistant gave no usable label.
+UNNAMED = "an assistant"
 # After the service refused a batch of reply outcomes, each is tried alone this much later.
 ACK_RETRY_SECONDS = 60.0
 MAX_REQUESTS = 50
@@ -715,9 +717,27 @@ def takes_reply(switches, sender: str | None) -> bool:
     return switches.notices and (switches.replies if sender is None else switches.assistant_replies)
 
 
+# The wrappers Claude Code itself puts around what a session reads (``poses_as_wrapper``).
+_WRAPPERS = re.compile(r"<\s*/?\s*(?:channel|system[\s_-]*reminder|task[\s_-]*notification)(?![\w-])")
+
+
+def poses_as_wrapper(text: str) -> bool:
+    """Whether ``text`` holds an opening or closing tag of a wrapper Claude Code
+    puts around what a session reads, after NFKC, with format characters (Cf)
+    removed and case folded: an assistant's message must never open or close one."""
+    plain = "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) != "Cf")
+    return _WRAPPERS.search(plain.casefold()) is not None
+
+
+def quoted(text: str) -> str:
+    """An assistant's text under its note: every line, by any Unicode line break,
+    quoted with ``> ``, so no line of it can stand as a note of its own."""
+    return "\n".join(f"> {line}" for line in text.splitlines())
+
+
 def reply_sender(reply: dict) -> str | None:
-    """The safe label of the assistant a reply came from, or None for the owner's
-    own (``origin`` kind ``app``, or no ``origin`` before "attention_origin")."""
+    """The safe label of the assistant a reply came from (empty: unnamed), or None
+    for the owner's own (``origin`` kind ``app``, or no ``origin`` before "attention_origin")."""
     origin = reply.get("origin")
     return assistant_label(origin["label"]) if origin is not None and origin["kind"] == "assistant" else None
 
@@ -856,6 +876,9 @@ class AttentionStore:
         self._read_records = records
         # Codex's log: ``codex_answers(threads)`` as ``read_codex_answers``.
         self.codex = None  # optional app-server connection, driven by the attention thread
+        # Whether the last registration whose capabilities the service accepted took
+        # "attention_origin" (set by the remote client): only then can an assistant's reply come.
+        self.origin_acknowledged = False
         self._read_codex_answers = codex_answers
         self._codex_seen: dict[str, float] = {}  # Codex log rows already applied, with their times
         self._records: dict[str, list[SessionRecord]] = {}  # by session ID: its live processes' records
@@ -1825,7 +1848,7 @@ class AttentionStore:
             wanted = {s for s, at in self._prompted.items() if isinstance(s, str) and at > cutoff}
             wanted.update(i.session for i in self._items if i.provider == "codex" and not i.agent
                           and i.entrypoint != "codex-rpc" and i.created_at > cutoff)
-        self.codex.poll(wanted if switches.readable and switches.notices and switches.any_replies else set())
+        self.codex.poll(wanted if switches.readable and self._replies_on(switches) else set())
         with self._lock:
             native = {i.tool_key: i for i in self._items if i.entrypoint == "codex-rpc"}
             gone = [i for key, i in native.items() if key not in self.codex.prompts]
@@ -1863,7 +1886,7 @@ class AttentionStore:
         if waiting:
             switches = self.switches()
             # Unreadable is not off: the hooks wait, and the gate refuses replies meanwhile.
-            if switches.readable and not (switches.notices and switches.any_replies):
+            if switches.readable and not self._replies_on(switches):
                 for waiter in waiting:
                     waiter.done.set()
         with self._lock:
@@ -2264,7 +2287,7 @@ class AttentionStore:
         from openswap.worker.protocol import DETAIL_CAPS as caps
 
         switches = self.switches()
-        if (not self._ensure_ready() or (switches.readable and not (switches.notices and switches.any_replies))
+        if (not self._ensure_ready() or (switches.readable and not self._replies_on(switches))
                 or kind not in SHOWN_DETAIL
                 or not all(isinstance(v, str) for v in (session, tool_key, agent, tool_name))
                 or not tool_key or (tool_name == QUESTION_TOOL) != (kind == "question")
@@ -2335,7 +2358,7 @@ class AttentionStore:
         (``_waker``), and the others never hold its place: a newcomer past
         ``MAX_UNPAIRED_WAKERS`` lets the oldest one go."""
         switches = self.switches()
-        if (not self._ensure_ready() or (switches.readable and not (switches.notices and switches.any_replies))
+        if (not self._ensure_ready() or (switches.readable and not self._replies_on(switches))
                 or not isinstance(session, str) or self._registered(claude) is not None):
             return None
         home = self.session_home(claude.pid)
@@ -2529,6 +2552,11 @@ class AttentionStore:
 
     # --- replies: the gate ------------------------------------------------------
 
+    def _replies_on(self, switches) -> bool:
+        """Whether any reply can come now: notices on, and the owner's switch, or
+        the assistants' once the service took "attention_origin" (``origin_acknowledged``)."""
+        return switches.notices and (switches.replies or (switches.assistant_replies and self.origin_acknowledged))
+
     def _actions(self, item: Item, switches) -> list[str]:
         """The replies an item takes now, and only while nothing but its own
         Claude Code process has been seen for its session since it opened. A
@@ -2542,12 +2570,12 @@ class AttentionStore:
         (``_waker``). Allow only while details are on and show the very call it
         would allow, never for a withheld call (``_withheld``)."""
         if item.provider == "codex":
-            if (self.codex is None or not switches.notices or not switches.any_replies or not item.published
+            if (self.codex is None or not self._replies_on(switches) or not item.published
                     or item.id in self._sent or item.id in self._unknown):
                 return []
             return [a for a in self.codex.actions(item) if switches.details or
                     a == "deny" or (a == "message" and item.kind == "finished")]
-        if (not (switches.notices and switches.any_replies) or item.provider != "claude" or not item.published
+        if (not self._replies_on(switches) or item.provider != "claude" or not item.published
                 or item.id in self._unknown or not self._alone(item) or self._unsure(item)):
             return []
         channel = self._live_channel(item)
@@ -2571,7 +2599,8 @@ class AttentionStore:
         if item.kind != "idle":
             return []
         if channel is not None:
-            return ["message"]
+            # A channel too old to name an assistant takes only the owner's messages.
+            return ["message"] if switches.replies or channel.link.names_sender else []
         record = self._record_for(item.session, item.pid)
         return ["message"] if (record.status == "idle" and item.id not in self._sent
                                and self._waker(item) is not None) else []
@@ -2676,6 +2705,8 @@ class AttentionStore:
             return "expired", None
         if not takes_reply(switches, sender):
             return "refused", None
+        if sender is not None and reply["action"] == "message" and poses_as_wrapper(reply["text"]):
+            return "refused", None
         item = next((i for i in self._items if i.id == reply["item_id"]), None)
         if item is None:
             # After the saved state was set aside, a reply may predate this start.
@@ -2775,13 +2806,14 @@ class AttentionStore:
                     return "refused"
                 result = sent.answers
             elif hook and action == "message":
-                sent.token, result = woken_key(wake_note(sender), reply["text"]), reply["text"]
+                result = reply["text"] if sender is None else quoted(reply["text"])
+                sent.token = woken_key(wake_note(sender), result)
             elif hook:
                 result = action
             elif action == "message":
                 sent.token = secrets.token_hex(8)
                 message = {"message": {"content": reply["text"], "reply": sent.token,
-                                       **({"from": sender} if sender is not None else {})}}
+                                       **({"from": sender or UNNAMED} if sender is not None else {})}}
             else:
                 message = {"verdict": {"request_id": request.request_id, "behavior": action}}
             # Recorded and saved before the session can act on it, so the answer's
@@ -2817,8 +2849,9 @@ class AttentionStore:
 
     def _deliver_codex(self, reply, item, until, sender=None):
         reply_id = reply["id"]
-        if sender is not None and reply["action"] == "message":
-            reply = {**reply, "text": f"{wake_note(sender)}\n{reply['text']}"}
+        if sender is not None and reply["action"] == "message" and item.entrypoint != "codex-rpc":
+            # A follow-up turn; a question's typed answer is the tool's answer alone.
+            reply = {**reply, "text": f"{wake_note(sender)}\n{quoted(reply['text'])}"}
         with self._lock:
             if item not in self._items or reply["action"] not in self._actions(item, self.switches()):
                 return "item_closed"

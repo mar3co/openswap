@@ -440,6 +440,7 @@ class RemoteClient:
         # assistants' switch and replies their source.
         self._attention_origin_epoch = (recorded[0] if recorded is not None and "attention_origin" in recorded[1]
                                         else None)
+        self._tell_origin()
         self._message_epoch = None
         self._message_read = None
         self._attention_sent = None
@@ -597,8 +598,16 @@ class RemoteClient:
             self._attention_epoch = epoch if "attention" in accepted else None
             self._attention_origin_epoch = epoch if "attention_origin" in accepted else None
             self._capabilities_sent = epoch
+            self._tell_origin()
         except Exception:
             return
+
+    def _tell_origin(self) -> None:
+        """Tell the attention store whether an assistant's reply can come: by the last
+        accepted capabilities, so a new registration not yet acknowledged releases nothing."""
+        store = getattr(self.runtime, "attention", None)
+        if store is not None:
+            store.origin_acknowledged = self._attention_origin_epoch is not None
 
     def attention_origin_accepted(self) -> bool:
         """Whether this registration advertised "attention_origin" and the service accepted it."""
