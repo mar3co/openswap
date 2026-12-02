@@ -368,3 +368,8 @@ worktree. Different repositories, so no shared database, ports or files.
   strengthens mar3co/opentag#503; that evidence went into its body.
 - Task 2 review settled. Pushing both branches and opening the PRs. Merging the OpenTag PR needs
   the owner's go-ahead, since it applies a migration.
+- Task 2 merged on the owner's "Merge both": mar3co/opentag#505 (3dcc233a) and
+  mar3co/opentag-plugins#3 (a0559ac, closes plugins#1). Migration applied in production
+  (`mcp_grant_live` present, `contacts_grant_live` gone). Production portal deploy for 3dcc233a
+  succeeded. In the six hours around the deploy, every production delivery (4 pushes, 4 message
+  webhooks) was delivered and none gave up. No session wake has run live yet. Task 2 done.
