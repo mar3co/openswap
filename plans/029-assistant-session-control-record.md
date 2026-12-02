@@ -294,3 +294,14 @@ worktree. Different repositories, so no shared database, ports or files.
 - 2026-12-01: Task 6 dispatched (fresh Opus implementer): plugins repository
   `claude/initial-plugins` 9970ca3c, OpenTag `claude/opentag-plugins` d75046cc. R8 recorded
   and sent to the same implementer as a second commit (measured 201k of 400k).
+- Task 6 review: one cold Opus seat on both branches (silent-failure seat skipped: manifests,
+  docs and CI, no error-handling code). No Critical. Importants adopted into fix round 1 (same
+  implementer, 215k of 400k): the CI artifact was a ZIP inside a ZIP; the skill sent personal
+  connections to reconnect for workspace-only permissions; "a scheduled check misses nothing" was
+  false for a 50-message inbox with 30-day expiry. Minors folded in. Author email on the public
+  repository: already public through mar3co/openswap commits, no change.
+- Task 6 fix round 1: plugins bf4eb4d (rebased onto an empty first `main` commit 8770fd9),
+  OpenTag f433d36e. Final cold seat: one Important (the skill says ChatGPT events don't run
+  outside Work chats, but they also run in dots) and three Minors, tracked under the hard budget as
+  mar3co/opentag-plugins#1; Task 2 rewrites that section and picks it up.
+- PRs opened: mar3co/opentag-plugins#2 and mar3co/opentag#501 (docs only; merge after #2).
