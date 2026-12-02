@@ -122,6 +122,7 @@ from openswap.menubar import (
     provider_empty_state,
     login_panel_state,
     missing_organizations_line,
+    shows_organization_suggestions,
     missing_organizations_menu,
     provider_shared_copy,
     provider_tab_name,
@@ -1778,7 +1779,8 @@ class MenuBarPanel:
         elif current_login_model["stage"] != "ready":
             self._login_alias = ""
         self._login_alias_field = None
-        empty = provider_empty_state(provider, self._account_state(provider), desktop=desktop_tab) if not cards else None
+        account_state = self._account_state(provider)
+        empty = provider_empty_state(provider, account_state, desktop=desktop_tab) if not cards else None
         if login_view:
             empty = None
         shared_copy = provider_shared_copy(provider, desktop=desktop_tab)
@@ -1789,11 +1791,11 @@ class MenuBarPanel:
         codex_running_line = (snap.get("codex_running_line") or "") if provider == "chatgpt" else ""
         desktop_status = str(self._desktop_status() or "") if (provider == "chatgpt" and desktop_tab) else ""
         missing = self._missing_organizations() if (
-            provider == "claude" and self._on_organization_suggestion is not None
+            self._on_organization_suggestion is not None
+            and shows_organization_suggestions(provider, account_state, bool(cards))
         ) else []
         if empty or login_view:
             shared_copy = hold_line = running_line = codex_running_line = desktop_status = ""
-            missing = []
         pal = _colors()
 
         body_h = 0.0
@@ -1812,13 +1814,15 @@ class MenuBarPanel:
         info_h = INFO_LINE_H if shared_copy else 0.0
         n_running = (1 if running_line else 0) + (1 if codex_running_line else 0)
         running_h = RUNNING_LINE_H * n_running
-        status_h = RUNNING_LINE_H if desktop_status else (SUGGESTION_LINE_H if missing else 0.0)
         token_notice = self._token_notice if provider == "claude" else ""
         notice_h = 26.0 if token_notice else 0.0
         # Settings / More live in the header, so an empty roster needs no
         # footer row at all.
         show_footer = bool(cards)
         footer_h = FOOTER_H if show_footer else 0.0
+        # With no footer under it, the hint takes the empty state's inset and a bottom margin.
+        hint_inset, hint_margin = (2.0, 0.0) if show_footer else (12.0, 8.0)
+        status_h = RUNNING_LINE_H if desktop_status else (SUGGESTION_LINE_H + hint_margin if missing else 0.0)
         chrome_h = PAD + HEADER_H + TAB_H + hold_h + info_h + notice_h + 4 + PAD + running_h + status_h + footer_h
         content_h = body_h
         scrolls = False
@@ -2174,7 +2178,9 @@ class MenuBarPanel:
         if missing:
             line = missing_organizations_line(missing)
             hint = self._add_button(
-                root, f"{line} ▾", NSMakeRect(PAD + 2, fy - running_h - SUGGESTION_LINE_H, inner_w - 2, SUGGESTION_LINE_H),
+                root, f"{line} ▾",
+                NSMakeRect(PAD + hint_inset, fy - running_h - SUGGESTION_LINE_H - hint_margin,
+                           inner_w - hint_inset, SUGGESTION_LINE_H),
                 lambda sender: self._organization_suggestions_menu(missing, sender), font_small,
             )
             hint.setBordered_(False)

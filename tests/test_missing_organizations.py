@@ -21,6 +21,7 @@ from openswap.menubar_display import (
     missing_organizations_menu,
     organization_suggestion_key,
     settings_page_rows,
+    shows_organization_suggestions,
 )
 from tests.menubar_harness import extract_class
 
@@ -67,6 +68,17 @@ def test_the_menu_adds_or_dismisses_each_organization_by_its_email():
     ]
     row = missing_organizations(DETECTED, saved, adding=(OWNER, TEAM, "Acme"))[0]
     assert missing_organizations_menu([row])[0] == ("Cancel sign-in to Acme (Owner@example.test)", "cancel", row["key"])
+
+
+@pytest.mark.parametrize("provider, state, cards, shown", [
+    ("claude", "ready", True, True),
+    ("claude", "ready", False, True),  # no saved account yet: every organization is still one to add
+    ("claude", "loading", False, False),
+    ("claude", "error", False, False),
+    ("chatgpt", "ready", True, False),
+])
+def test_suggestions_show_for_a_readable_claude_roster_even_when_it_is_empty(provider, state, cards, shown):
+    assert shows_organization_suggestions(provider, state, cards) is shown
 
 
 @pytest.mark.parametrize("detected, hidden", [

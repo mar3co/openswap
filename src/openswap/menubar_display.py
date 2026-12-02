@@ -1939,6 +1939,11 @@ def missing_organizations(detected, saved_organizations, hidden=(), adding=None)
     return list(found.values())
 
 
+def shows_organization_suggestions(provider: str, account_state: str, has_cards: bool) -> bool:
+    """Not while the roster is loading or unreadable: every organization would read as not added."""
+    return provider == "claude" and (has_cards or account_state == "ready")
+
+
 def missing_organizations_line(missing) -> str:
     if not missing:
         return ""

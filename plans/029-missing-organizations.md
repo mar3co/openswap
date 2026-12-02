@@ -124,6 +124,14 @@ failure message no longer claims a sign-in happened; a second Don't suggest
 on a row kept visible by its open sign-in no longer stores a duplicate key.
 Both findings were in code the first fix round added, so the loop stops here.
 
+After the PR opened, the external reviewer found one the three seats missed:
+the hint was dropped for an empty roster, so a user with no saved account
+never saw it. Fixed: it shows whenever the Claude roster is readable
+(`shows_organization_suggestions`), and stays hidden while the roster is
+loading or unreadable, when every organization would read as not added. No
+cold seat on this 28-line display change; it was checked by its unit test
+and by rendering the empty page.
+
 ## Out of scope
 
 API-key and Console organizations; organizations of emails with no signed-in
