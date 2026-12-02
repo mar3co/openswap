@@ -305,3 +305,8 @@ worktree. Different repositories, so no shared database, ports or files.
   outside Work chats, but they also run in dots) and three Minors, tracked under the hard budget as
   mar3co/opentag-plugins#1; Task 2 rewrites that section and picks it up.
 - PRs opened: mar3co/opentag-plugins#2 and mar3co/opentag#501 (docs only; merge after #2).
+- Codex on mar3co/opentag-plugins#2 found a real gap both seats missed (our review failed here):
+  OpenAI's first MCP review takes exactly five positive and three negative cases, and the ChatGPT
+  manifest had six positive. Confirmed in OpenAI's field reference and submission-error page.
+  Dropped the narrow `jobs_list` case, added a CI check on both counts (fails on the old tree), and
+  fixed the connector guide's count in #501. Owner approved merging #2 then #501.
