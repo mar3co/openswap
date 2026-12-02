@@ -310,3 +310,8 @@ worktree. Different repositories, so no shared database, ports or files.
   manifest had six positive. Confirmed in OpenAI's field reference and submission-error page.
   Dropped the narrow `jobs_list` case, added a CI check on both counts (fails on the old tree), and
   fixed the connector guide's count in #501. Owner approved merging #2 then #501.
+- 2026-12-02: mar3co/opentag-plugins#2 and mar3co/opentag#501 merged; Task 6 done.
+- Task 2 dispatched to a fresh Opus implementer (OpenTag `claude/session-attention-wake`, plugins
+  `claude/session-attention-wake`). Brief corrects the spec's "never misses one" to Task 1's wording
+  and folds in mar3co/opentag-plugins#1. mar3co/opentag#499 waits for Task 4, which edits the same
+  `mcp_assistant_call` branch.
