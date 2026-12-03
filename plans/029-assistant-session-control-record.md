@@ -466,3 +466,11 @@ worktree. Different repositories, so no shared database, ports or files.
   open": mar3co/opentag#513 (validator, deploys first), mar3co/opentag#514 (replies, migration,
   based on #513; not linked as a native stack yet), mar3co/opentag-plugins#4 (merge after #514
   deploys). Merging needs the owner's go-ahead.
+- Owner (2026-12-03): "merge #513", then "start merging all of them".
+- Codex on #513 (P1): the old `worker_attention_report` rejects the two new fields, so deploying the
+  validator alone wouldn't help upgraded Macs. Refuted with evidence, no change: OpenSwap sends
+  `assistant_replies_enabled` and `answered_by_assistant` only after OpenTag acknowledges
+  `attention_origin` (`attention.py` `report()`), which only #514's migration does. Replied and resolved.
+- mar3co/opentag#513 squash-merged as bf17bb14 (branch deleted). #514 retargeted to main first, then
+  rebased onto bf17bb14 with `--onto 2d8419b0`; the rebased tree is identical to the reviewed one, so no
+  gate re-run. #514 waits for #513's production portal deploy before its migration applies.
