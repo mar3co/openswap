@@ -474,3 +474,10 @@ worktree. Different repositories, so no shared database, ports or files.
 - mar3co/opentag#513 squash-merged as bf17bb14 (branch deleted). #514 retargeted to main first, then
   rebased onto bf17bb14 with `--onto 2d8419b0`; the rebased tree is identical to the reviewed one, so no
   gate re-run. #514 waits for #513's production portal deploy before its migration applies.
+- #513's production portal deploy (bf17bb14) succeeded before #514 merged. #514's CI re-ran green on
+  the rebased branch; no review comments. mar3co/opentag#514 squash-merged as 3b020b28: migration
+  `20261203090000` applied in production (`supabase migration list --linked`), production portal and
+  agent deploys succeeded; #497 and #499 closed. mar3co/opentag-plugins#4 squash-merged as 7e0a017 after
+  that deploy. Branches deleted locally and remotely; Task 4 worktrees and test simulator removed.
+  Task 4 done. Next: the OpenSwap release that ships Task 3 (Macs then send `attention_origin`), the
+  owner's live check per host, and Task 5.
