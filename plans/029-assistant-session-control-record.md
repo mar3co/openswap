@@ -434,3 +434,16 @@ worktree. Different repositories, so no shared database, ports or files.
   - API Minor 3 (scope pair as a table constraint): only service_role writes; no change.
   - Pre-dispatch ruling check skipped for fix round 1: no money or entitlement ruling; F7 and F8 make
     `actions` match what the reply core already refuses.
+- Owner rulings on Task 4 copy (2026-12-03):
+  - Standing instructions allowed: an assistant may answer when the owner asks about that item or
+    a standing instruction the owner gave it covers the item.
+  - An assistant's reply that expired, was refused or found the item closed reads "<name>'s reply:
+    <outcome>"; "Answered by <name>" only while pending, sent or applied.
+  - Consent page: "Answer sessions" isn't shown unless the client asked for "See which sessions", and is
+    disabled while See is unticked, with "Needs the permission above".
+  - Store text and the connect-assistant guide updated in Task 4 to say assistants can also answer.
+  - The rest of the implementer's copy (error wordings, app strings, skill steps) rides with these;
+    the owner sees it on the PR.
+- Apple cold #4 filed as mar3co/opentag#506.
+- Task 4 fix round 1 (F1–F12, Minors) sent to the same implementer (measured 130k of 400k), notes file
+  `task4-fix-round-1.md` in the session scratchpad.
