@@ -373,3 +373,11 @@ worktree. Different repositories, so no shared database, ports or files.
   (`mcp_grant_live` present, `contacts_grant_live` gone). Production portal deploy for 3dcc233a
   succeeded. In the six hours around the deploy, every production delivery (4 pushes, 4 message
   webhooks) was delivered and none gave up. No session wake has run live yet. Task 2 done.
+- 2026-12-03: Task 4 dispatched to a fresh Opus implementer. OpenTag `claude/assistant-reply-validator`
+  (first deploy: the portal validator alone), then `claude/assistant-session-replies` cut from it
+  (the migration, portal, Apple app, docs); plugins `claude/assistant-session-replies`. The brief
+  folds in mar3co/opentag#499 and #497 (I10), enforces the first "needs" pair
+  (`sessions:reply` needs `sessions:read`) in `mcp_oauth_scopes_valid`, and says to copy from
+  the latest function definitions (`mcp_grant_live`). pgTAP runs on the lane database
+  (`opentag_t1`), never the shared stack. Pre-dispatch ruling check skipped: the brief adds no
+  ruling beyond the spec and the record.
