@@ -381,3 +381,17 @@ worktree. Different repositories, so no shared database, ports or files.
   the latest function definitions (`mcp_grant_live`). pgTAP runs on the lane database
   (`opentag_t1`), never the shared stack. Pre-dispatch ruling check skipped: the brief adds no
   ruling beyond the spec and the record.
+- Task 4 implementer: OpenTag `claude/assistant-reply-validator` 2d8419b0 (validator alone);
+  `claude/assistant-session-replies` b7e6bc24 (migration `20261203090000_assistant_session_replies.sql`),
+  6f3f841d (portal, core, docs), 2a69cf04 (Apple app); plugins 4b323de. Folds in #497 and all three
+  items of #499. Gates on the final tree: pgTAP 55 files / 3025 assertions (lane database), core 1201,
+  agent 1524, portal 717, scripts 22, lint, typecheck, Apple `xcodebuild test` (296 unit tests and UI).
+  Implementer deviations to rule on: an assistant's replay while the workspace is killed answers
+  `workspace_disabled`; the app is offered actions only while its own switch is on (as the spec says,
+  a change from before); a ChatGPT review case replaced rather than added (CI holds exactly 5); the
+  consent page drops `sessions:reply` without `sessions:read` rather than disabling the box. Copy the
+  implementer wrote that the spec didn't: server instructions allowing standing instructions, error
+  wordings, app strings, skill steps. Suggestions: none.
+- Task 4 review (about 1,770 lines, three entry-point families): cold seats per family (SQL; portal,
+  docs and plugins; Apple app), silent-failure seats (SQL; portal and Apple), API-surface (SQL and
+  portal). All Opus.
