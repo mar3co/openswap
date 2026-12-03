@@ -481,3 +481,7 @@ worktree. Different repositories, so no shared database, ports or files.
   that deploy. Branches deleted locally and remotely; Task 4 worktrees and test simulator removed.
   Task 4 done. Next: the OpenSwap release that ships Task 3 (Macs then send `attention_origin`), the
   owner's live check per host, and Task 5.
+- Owner (2026-12-03): "cut release". OpenSwap 0.4.5: mar3co/openswap#259 (version bump and the dated
+  changelog; release-note and packaging tests 24 passed; CI green; Codex no findings) merged as
+  a3e2c489, tagged `v0.4.5`. It ships Task 3 (replies from assistants) and the organization suggestions
+  (#258). No review seat on the release diff: a three-line version and date change.
