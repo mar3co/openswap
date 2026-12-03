@@ -447,3 +447,12 @@ worktree. Different repositories, so no shared database, ports or files.
 - Apple cold #4 filed as mar3co/opentag#506.
 - Task 4 fix round 1 (F1–F12, Minors) sent to the same implementer (measured 130k of 400k), notes file
   `task4-fix-round-1.md` in the session scratchpad.
+- Task 4 fix round 1: OpenTag 51231c13, bc808a21, 40872fe2, 994cd3a1 (SQL edits in the same
+  unreleased migration); plugins 9ece5af. Gates on the final tree: pgTAP 55 files / 3043, core 1204,
+  agent 1524, portal 717, scripts 22, lint, typecheck, Apple `xcodebuild test` (302 unit tests and UI),
+  plugin validate --strict. Accepted: reusing `message_send`'s text check also turns CRLF into LF and
+  refuses blank-only reply text. Filed: Live Activity still offers buttons in a switched-off workspace
+  (`session_live_request` reads the columns directly) as mar3co/opentag#507; a flaky Apple UI test as
+  mar3co/opentag#508. Consent page checked by the controller in a local render: Answer unticked by
+  default, unticking See unticks and disables it with "Needs the permission above", hidden when See
+  wasn't requested. Final cold seat (Opus) dispatched on the fix-round diff.
