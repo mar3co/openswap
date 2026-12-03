@@ -395,3 +395,42 @@ worktree. Different repositories, so no shared database, ports or files.
 - Task 4 review (about 1,770 lines, three entry-point families): cold seats per family (SQL; portal,
   docs and plugins; Apple app), silent-failure seats (SQL; portal and Apple), API-surface (SQL and
   portal). All Opus.
+- Task 4 review dispositions (no Critical from any seat):
+  - F1 (Apple cold, portal+Apple silent) Important, adopted: a 403 `workspace_disabled` reply falls
+    to `.server(403)`, reads "may not have been sent" and is resent for the whole send window.
+  - F2 (Apple cold) Important, adopted: "Answered by <name>" shown for an assistant reply that
+    expired or was refused, while the item still waits. Copy goes to the owner.
+  - F3 (portal+Apple silent) Important, adopted: in the `baselineUnknown` path a notification tap
+    that loses to an assistant's reply is dropped with no "did not land" notice.
+  - F4 (portal+Apple silent) Important, adopted for new builds: the `remoteID` path never refreshes
+    `answeredBy`, so state saved by an old build keeps an assistant's reply as the owner's. Old builds
+    themselves: already accepted as I8.
+  - F5 (Apple cold, silent) Important by scale, unreachable today (server sends only `app` and
+    `assistant`): folded as a one-line change, any other `source.kind` is foreign.
+  - F6 (SQL silent) Important by scale, display only: the three refusal sweeps this migration defines
+    turn an already-expired reply into `refused`. Folded: guard on `expires_at`. The older sweeps
+    (`attention_grant_ended`, `attention_item_closed`) share the shape and stay as they are.
+  - F7 (portal cold) Important, adopted: closed items still list `actions`, which the tool text calls
+    "the replies this connection can send now". Actions only while the item is open.
+  - F8 (SQL cold) Important, adopted: `attention_reply` now refuses the app in a killed workspace, but
+    `attention_grant_may_reply` still offers the app actions there (list, item, Live Activity).
+  - F9 (API, portal cold) Important, adopted: the consent page offers `sessions:reply` and then drops
+    it silently when `sessions:read` isn't granted.
+  - F10 (portal cold) Important, adopted: reply text with NUL or a lone surrogate errors in Postgres
+    and reads `service_unavailable` ("try again"). Reuse `message_send`'s text check.
+  - F11 (portal cold, API) Important (docs misstate behavior an assistant relies on), adopted: "one
+    reply per item" is one live reply; "pending until the Mac fetches it" is until it acknowledges it.
+  - F12 (API, SQL cold M5) Important by scale, no wrong delivery: a retry after the Mac is removed or
+    the workspace killed answers `not_found`/`workspace_disabled`, not the stored reply. Docs-only:
+    narrow the comment and the description.
+  - Minors folded: SQL M1 (killed test that never reaches the new check), M2 (audit test that can't
+    fail), Apple silent #3 (closed notice prefers an applied or sent assistant reply), portal minors
+    (missing `replies_off` reasons, `replies_enabled` doc for assistants).
+  - Minors, no change: SQL M3 (privilege test re-checks an older grant; still pins it), M4 (malformed
+    read audited without its Mac; the MCP layer validates first), SQL silent M2 and M3 (no effect),
+    a self-chosen assistant name (documented).
+  - Apple cold #4 ("<name> answered first" when the tap came first after an expiry): inherited
+    imprecision, narrow. To be filed as an issue.
+  - API Minor 3 (scope pair as a table constraint): only service_role writes; no change.
+  - Pre-dispatch ruling check skipped for fix round 1: no money or entitlement ruling; F7 and F8 make
+    `actions` match what the reply core already refuses.
