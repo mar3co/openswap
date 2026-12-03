@@ -485,3 +485,6 @@ worktree. Different repositories, so no shared database, ports or files.
   changelog; release-note and packaging tests 24 passed; CI green; Codex no findings) merged as
   a3e2c489, tagged `v0.4.5`. It ships Task 3 (replies from assistants) and the organization suggestions
   (#258). No review seat on the release diff: a three-line version and date change.
+- Owner (2026-12-03): "upload build". OpenTag Apple app 1.0.2 (21) archived from main 3b020b28
+  (includes Task 4's app changes) and uploaded to App Store Connect (TestFlight); versions set on
+  the command line as for builds 16-20, `project.yml` unchanged.
