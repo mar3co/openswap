@@ -488,3 +488,6 @@ worktree. Different repositories, so no shared database, ports or files.
 - Owner (2026-12-03): "upload build". OpenTag Apple app 1.0.2 (21) archived from main 3b020b28
   (includes Task 4's app changes) and uploaded to App Store Connect (TestFlight); versions set on
   the command line as for builds 16-20, `project.yml` unchanged.
+- OpenSwap 0.4.5 built (arm64 and x86_64, signed), draft release published, Homebrew tap updated
+  (mar3co/homebrew-openswap 59b5a474). The owner's Mac upgraded to 0.4.5 and its worker restarted
+  (no task running); service online. Ready for the owner's live check per host.
