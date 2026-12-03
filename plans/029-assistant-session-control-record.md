@@ -456,3 +456,13 @@ worktree. Different repositories, so no shared database, ports or files.
   mar3co/opentag#508. Consent page checked by the controller in a local render: Answer unticked by
   default, unticking See unticks and disables it with "Needs the permission above", hidden when See
   wasn't requested. Final cold seat (Opus) dispatched on the fix-round diff.
+- Task 4 final cold seat (Opus) on the fix round: no Critical. Five Important findings, four in code the
+  round added and one the older-trigger shape already ruled no-change; under the convergence rule the
+  loop stops. Tracked: mar3co/opentag#506 (body extended: lost-state cases with an unknown baseline and
+  for an expired assistant reply), #509 (older triggers relabel an expired reply), #510 (consent state
+  across the personal/workspace switch), #511 (`answers` validation; text rules narrower than SQL),
+  #512 (two doc sentences).
+- Task 4 review settled. Branches pushed; PRs opened on the owner's "let me know when the PRs are
+  open": mar3co/opentag#513 (validator, deploys first), mar3co/opentag#514 (replies, migration,
+  based on #513; not linked as a native stack yet), mar3co/opentag-plugins#4 (merge after #514
+  deploys). Merging needs the owner's go-ahead.
