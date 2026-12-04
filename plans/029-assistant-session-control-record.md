@@ -506,3 +506,8 @@ worktree. Different repositories, so no shared database, ports or files.
   7e0a017. Folds in mar3co/opentag#510 (same consent code). #406 (live-tasks-off copy) left out: it
   needs its own trace of unclaimed jobs. Pre-dispatch ruling check skipped: the brief adds no ruling
   beyond the spec and the record.
+- Owner (2026-12-04): "trim the settings text too". OpenSwap `claude/trim-sessions-help` 77c239da:
+  the Sessions help shortened to the draft shown to the owner (assistant help, away note, one
+  replies note per switch); "Codex is set up." no longer shown; the Codex replies tip only on a Mac
+  with Codex. Full suite 8277 passed. No review seat: a 40-line copy diff whose one behavior change
+  (when the two Codex rows show) is pinned by a new parametrized test. PR waits for the owner's OK.
