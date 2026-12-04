@@ -621,3 +621,7 @@ worktree. Different repositories, so no shared database, ports or files.
   grant, not globally; token refresh and end_grant lock token and grant in opposite orders
   (pre-existing). Task 5 review settled. OpenTag and plugins branches pushed. PRs wait for the
   owner's OK.
+- Owner: "open both". Opened mar3co/opentag#516 (Task 5) and mar3co/opentag-plugins#5 (merge after
+  #516 deploys). Owner (2026-12-04): "Merge them if codex finds no issues" — standing for these two PRs,
+  conditional on Codex reporting no findings (and CI green); the plugins PR merges after #516's
+  production deploy.
