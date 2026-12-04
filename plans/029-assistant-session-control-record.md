@@ -593,3 +593,19 @@ worktree. Different repositories, so no shared database, ports or files.
     through `mcp_oauth_end_grant`). Adopted.
 - This fix round is Task 5's one fix dispatch; one cold seat (Opus) on it. Per the convergence rule,
   any non-Critical finding becomes a tracked issue, not another round.
+- Cold seat on fix round 1 (Opus), no Critical. Findings:
+  - Important: `end_grant` locks Macs by id, while every other multi-Mac path uses `created_at, id`.
+    A disconnect racing a listing deadlocks, and on `refresh_replayed` the theft-detection end can
+    roll back.
+  - Important: `end_grant` takes the Mac locks after the revoke trigger locks reply rows; a heartbeat
+    takes them in the reverse order.
+  - Important: marking the protocol `submit` audit row scans `remote_worker_audit`, which has no
+    `job_id` index and holds 90 days of heartbeats, while holding the Mac, grant and advisory locks.
+    Verified: only the owner and retention indexes exist.
+  - Three Minors: "queued or running" wording, a test that can't isolate its reason, and two tests
+    that only copy literals.
+- The convergence rule says to file these and ship. The controller told the owner, with the
+  trade-off (an unreleased migration: about 20 lines now, a second migration later). Owner
+  (2026-12-04): "One small fix, then PR". Fix round 2 (`task5-fix-round-2.md`) sent to the same
+  implementer (last context 230,681 tokens). Pre-dispatch ruling check skipped: no ruling, only lock
+  order, a query plan and wording. One cold seat follows; after that, findings are filed as issues.
