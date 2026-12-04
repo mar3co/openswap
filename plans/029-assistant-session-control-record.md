@@ -609,3 +609,10 @@ worktree. Different repositories, so no shared database, ports or files.
   (2026-12-04): "One small fix, then PR". Fix round 2 (`task5-fix-round-2.md`) sent to the same
   implementer (last context 230,681 tokens). Pre-dispatch ruling check skipped: no ruling, only lock
   order, a query plan and wording. One cold seat follows; after that, findings are filed as issues.
+- Task 5 fix round 2: OpenTag ed123713 (G1 lock order grant → Macs in `created_at,id` → reply rows,
+  checked against `worker_owner_call` list, `tasks_list`, `attention_pending_replies`,
+  `mcp_assistant_call`, `worker_dispatch_call`, account deletion; G2 audit update narrowed by owner and
+  `created_at=now()`, EXPLAIN shows an index scan on `remote_worker_audit_retention` at 300k rows;
+  N2), e79e5013 (N1, N3). Gates: pgTAP 56 / 3153, core 1207, agent 1524, portal 726 (one literal test
+  dropped), scripts 22, lint, typecheck, plugins unchanged. One cold seat (Opus) on it; after it,
+  findings are filed as issues.
