@@ -491,3 +491,18 @@ worktree. Different repositories, so no shared database, ports or files.
 - OpenSwap 0.4.5 built (arm64 and x86_64, signed), draft release published, Homebrew tap updated
   (mar3co/homebrew-openswap 59b5a474). The owner's Mac upgraded to 0.4.5 and its worker restarted
   (no task running); service online. Ready for the owner's live check per host.
+- 2026-12-04: the owner turned on Replies from assistants on their Mac (Settings › Remote). They
+  found the Sessions help text too long; a trimmed draft was proposed for the next release, not yet
+  approved. Owner: "start Task 5".
+- Task 5 real-Mac question (do started tasks produce session items?), answered from code on
+  OpenSwap main a3e2c489: a task runs with `CLAUDE_CONFIG_DIR` set to the account's session profile
+  (`<backup>/sessions/<slot>-<email>`), which `attention.config_homes` includes, so the session hooks
+  are in its `settings.json` and run under `--setting-sources user`. But the task's Seatbelt profile
+  denies every outbound Unix socket except mDNSResponder (`claude_exec.py` ~301), and the hook reaches
+  the worker only over its AF_UNIX socket (`attention.py` ~676, ~739), so nothing gets through. No
+  OpenSwap change. The owner's live check confirms it by starting one task and seeing no session item.
+- Task 5 dispatched to a fresh Opus implementer (brief `task5-brief.md`). OpenTag
+  `claude/assistant-jobs-start` from main 3b020b28; plugins `claude/assistant-jobs-start` from
+  7e0a017. Folds in mar3co/opentag#510 (same consent code). #406 (live-tasks-off copy) left out: it
+  needs its own trace of unclaimed jobs. Pre-dispatch ruling check skipped: the brief adds no ruling
+  beyond the spec and the record.
