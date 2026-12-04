@@ -558,3 +558,22 @@ worktree. Different repositories, so no shared database, ports or files.
     (M1–M9).
 - Fix round 1 notes: `task5-fix-round-1.md`. Pre-dispatch ruling check (Opus) running: the round
   changes status decisions (F4, F5) and adds a cancellation (F6).
+- Pre-dispatch ruling check (Opus) on Task 5 fix round 1. Amended before dispatch:
+  - R8 keys on `decided_by_grant_id`, never `assistant_start`, so a held request the owner approved is
+    untouched. The dialog line shows only for `jobs:start` connections and says owner-approved tasks
+    still run.
+  - F1 table: queued counts while within `expires_at` on any Mac not removed; active states count on a
+    Mac seen in 15 s, else as interrupted; `expires_at` applies only to queued. Ruled: a Mac that slept
+    mid-run can outlive claimed + runtime limit, so the cap can undercount by the sleep; accepted as a
+    flood bound.
+  - F2 covers all three step rows (two `dispatch.*` plus protocol `submit`) and only connection
+    decisions; maintenance rows unchanged.
+  - F3 survives the grant purge (which nulls `decided_by_grant_id`).
+  - F4 "may have started" only for an unknown result; SQL refusals keep their own text; `queue_full`
+    gets its own (it fell through to "temporarily unavailable").
+  - F5 only on a new request; a replay returns the existing request, as the kill switch does.
+  - F6 required for `revoked`, `revoked_by_client`, `refresh_replayed` and `code_replayed`; a disconnect
+    racing a Mac's poll ends canceled-and-never-handed-over or claimed-and-running, never both; one
+    audit row per canceled job.
+  - M9 names no version: `origin` shipped in OpenSwap 0.2.0. (Correction: the owner was told 0.4.5.)
+- Implementer resumed for fix round 1 (last context 323,506 tokens, under 400k).
