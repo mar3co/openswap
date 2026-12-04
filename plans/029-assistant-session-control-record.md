@@ -511,3 +511,23 @@ worktree. Different repositories, so no shared database, ports or files.
   replies note per switch); "Codex is set up." no longer shown; the Codex replies tip only on a Mac
   with Codex. Full suite 8277 passed. No review seat: a 40-line copy diff whose one behavior change
   (when the two Codex rows show) is pinned by a new parametrized test. PR waits for the owner's OK.
+- Task 5 implementer: OpenTag `claude/assistant-jobs-start` 886e2c7b (migration
+  `20261204090000_assistant_jobs_start.sql`, pgTAP, DB types), 83cb536e (portal, core, docs, #510);
+  plugins `claude/assistant-jobs-start` a6bb19a. Gates on the final tree: pgTAP 56 files / 3098
+  (lane database), core 1206, agent 1524, portal 723, scripts 22, lint (the old `<img>` warning only),
+  typecheck, plugins checks. Every row of the "Starting tasks" table pinned except the started task's
+  session items (the controller's code check above; the live check confirms). Suggestions: none.
+  Deviations, ruled:
+  - A second column, `assistant_start`, marks a `jobs_start` request that fell back to waiting, so the
+    cross-tool `idempotency_conflict` can be decided. Adopted: the spec's outcome needs it.
+  - The 30-second-window check is repeated (three lines) in `mcp_assistant_call` rather than shared
+    with `worker_dispatch_call`, which would mean replacing that ~200-line function in this
+    migration. Adopted.
+  - The running cap counts only tasks the connection started itself (queued through
+    cancel_requested). Adopted: the spec says "the connection's started tasks".
+  - The `jobs_start` server guidance goes only to connections holding `jobs:start`. Adopted.
+  - Copy not in the spec: the server guidance lets an assistant start a task the owner asked for
+    "directly or in a standing instruction they gave you", mirroring the Task 4 reply ruling. Asked
+    the owner.
+- Task 5 review: about 680 changed lines over two families, so per-family cold seats (SQL;
+  portal, core, docs and plugins), a silent-failure seat and an API-surface lens, all Opus, diff only.
