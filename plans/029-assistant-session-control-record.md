@@ -531,3 +531,30 @@ worktree. Different repositories, so no shared database, ports or files.
     the owner.
 - Task 5 review: about 680 changed lines over two families, so per-family cold seats (SQL;
   portal, core, docs and plugins), a silent-failure seat and an API-surface lens, all Opus, diff only.
+- Owner rulings (2026-12-04), recorded for Task 5:
+  - **R7. Standing instructions cover task starts.** An assistant may start a task the owner asked
+    for directly, or one a standing instruction they gave it covers (as the Task 4 reply ruling).
+  - **R8. Disconnecting cancels waiting started tasks.** Disconnecting a connection cancels the
+    tasks it started with `jobs_start` that no Mac has claimed yet; claimed or running ones finish;
+    owner-approved tasks are untouched. Supersedes the Disconnect dialog's "Tasks it already started
+    will keep running" for those tasks.
+- Task 5 review dispositions (four seats, no Critical):
+  - Cap counts jobs that can't run (queued past deadline, removed or unmaintained Mac) — SQL cold,
+    portal cold, silent: Important, reachable (a Mac sleeps with started tasks queued). Adopted: F1.
+  - Cap leaves out unconfirmed `interrupted` jobs that may still run — SQL cold, API: Important,
+    reachable (a heartbeat gap). Adopted: F1.
+  - `dispatch.approve` / `dispatch.jobs_submit` audit rows read as the owner's — API, portal cold,
+    silent (Minor there): Important, adopted (the docs say tool calls audit as `assistant.*`): F2.
+  - The owner can't tell a started task from one awaiting approval; `requests_get`/`jobs_list`
+    return an `approval_url` to an "Approve this task" page — SQL cold, portal cold, API: Important,
+    adopted: F3.
+  - `service_unavailable` after a lost response says "try again shortly", inviting a duplicate start
+    under a new key — silent: Important, adopted: F4.
+  - A suspended workspace can still start tasks — silent: Important, adopted for consistency with
+    `sessions_reply` (Task 4 F8): F5.
+  - Disconnect doesn't cancel queued started tasks — silent (note): asked the owner, R8: F6.
+  - Minors folded: `jobs:request` label, two weak pgTAP assertions, runbook deploy order, plugins
+    release notes, `requests_get` and conflict wording, a docs sentence, the held `next_step` text
+    (M1–M9).
+- Fix round 1 notes: `task5-fix-round-1.md`. Pre-dispatch ruling check (Opus) running: the round
+  changes status decisions (F4, F5) and adds a cancellation (F6).
