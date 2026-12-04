@@ -577,3 +577,19 @@ worktree. Different repositories, so no shared database, ports or files.
     audit row per canceled job.
   - M9 names no version: `origin` shipped in OpenSwap 0.2.0. (Correction: the owner was told 0.4.5.)
 - Implementer resumed for fix round 1 (last context 323,506 tokens, under 400k).
+- Task 5 fix round 1: OpenTag b5518b74 (migration edited in place, pgTAP, types), 4579e88e (portal,
+  core, docs); plugins 6a1a28c. Gates on the final tree: pgTAP 56 files / 3153, core 1207, agent 1524,
+  portal 727, scripts 22, lint, typecheck, plugin checks. New tests fail on the old tree. Deviations,
+  ruled:
+  - `decided_by_grant_id` has no foreign key, so a grant purge doesn't null it; "started by a
+    connection" reads it directly, name from `assistant_name`, and a purge test pins that. Adopted:
+    the ruling-check premise was wrong; the outcome holds.
+  - jobs_start overrides `service_unavailable` as a whole, so a SQL-returned one would also say "may
+    have started"; no jobs_start path returns it and the same-key retry is safe. Adopted.
+  - `queue_full` already had its own jobs_start wording and test. Adopted.
+  - F6 race: `mcp_oauth_end_grant` locks the affected Macs in id order before canceling, the lock a
+    poll claims under. Not testable in pgTAP (one session); the cold seat checks lock order.
+  - The cancel applies to every way a grant ends, `expired` and `member_left` included (all go
+    through `mcp_oauth_end_grant`). Adopted.
+- This fix round is Task 5's one fix dispatch; one cold seat (Opus) on it. Per the convergence rule,
+  any non-Critical finding becomes a tracked issue, not another round.
