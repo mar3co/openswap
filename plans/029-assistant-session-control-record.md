@@ -616,3 +616,8 @@ worktree. Different repositories, so no shared database, ports or files.
   N2), e79e5013 (N1, N3). Gates: pgTAP 56 / 3153, core 1207, agent 1524, portal 726 (one literal test
   dropped), scripts 22, lint, typecheck, plugins unchanged. One cold seat (Opus) on it; after it,
   findings are filed as issues.
+- Cold seat on fix round 2 (Opus): no findings. Two notes outside the diff, below the reach bar, filed
+  as mar3co/opentag#515: batched grant ends (member removal, the purge's expiry loop) lock Macs per
+  grant, not globally; token refresh and end_grant lock token and grant in opposite orders
+  (pre-existing). Task 5 review settled. OpenTag and plugins branches pushed. PRs wait for the
+  owner's OK.
