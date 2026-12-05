@@ -11,6 +11,12 @@ release workflow copies that section into the GitHub release, and
 opensoft.me/swap/changelog shows this file.
 -->
 
+## Unreleased
+
+### Improved
+
+- Settings › Remote › Sessions explains its switches in fewer words, and shows Codex notes only on a Mac with Codex that needs them.
+
 ## 0.4.5 (2026-12-03)
 
 ### New

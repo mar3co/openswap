@@ -758,8 +758,7 @@ def remote_folder_rows(worker_status: dict) -> list[dict]:
 
 
 REMOTE_ATTENTION_NEEDS_WORKER = "Notices are sent while the local worker is on."
-REMOTE_ATTENTION_AWAY = ("Questions and permission prompts wait until this Mac has had no keyboard or mouse input "
-                         "for a minute. A session that finishes while you're here isn't sent.")
+REMOTE_ATTENTION_AWAY = "Away means a minute with no keyboard or mouse input."
 REMOTE_ATTENTION_UNREADABLE = ("OpenSwap can't read its settings file, so these switches show as off and sessions "
                                "send nothing new until it can.")
 REMOTE_ATTENTION_MISSING = ("Some session hooks run {program}, which is gone{more}; sessions skip them quietly. "
@@ -767,9 +766,8 @@ REMOTE_ATTENTION_MISSING = ("Some session hooks run {program}, which is gone{mor
 REMOTE_ATTENTION_OTHERS = ("A file holding OpenSwap's session hooks also runs {program}, the session hooks of "
                            "another copy of OpenSwap{more}. Turn notices off in that copy to take them out.")
 CODEX_REVIEW = "When Codex next shows “Hooks need review”, choose “Trust all and continue” so it can alert you."
-# Codex's state for OpenSwap's hooks (``attention.codex_hooks_status``), in words.
+# Codex's state for OpenSwap's hooks (``attention.codex_hooks_status``), in words; none once trusted.
 CODEX_HOOKS_STATUS = {
-    "trusted": "Codex is set up.",
     "review": "Codex: " + CODEX_REVIEW,
     "review_others": ("Codex: When Codex next shows “Hooks need review”, trust OpenSwap's codex-hook and only "
                       "hooks you recognize; don't choose “Trust all and continue” unless you know them all."),
@@ -779,16 +777,13 @@ CODEX_HOOKS_STATUS = {
     "missing": "Codex: OpenSwap's hooks are missing; the worker adds them back.",
     "unknown": "Codex: OpenSwap can't tell whether Codex trusts its hooks.",
 }
-REMOTE_ASSISTANT_REPLIES = ("Lets an assistant you connected to OpenTag, such as ChatGPT, Claude or Grok, allow or "
-                            "deny tool use, answer questions and send messages in sessions on this Mac. What an "
-                            "assistant can read is set when you connect it in OpenTag.")
-REMOTE_REPLIES_HOW = ("Replies work in Claude Desktop and terminal sessions started after you turn this on; VS Code "
-                      "sessions show notices only for now. Start Claude with {launcher} to have typed replies arrive "
-                      "as your own message.")
-REMOTE_ASSISTANT_REPLIES_HOW = (
-    "Assistants' replies work in Claude Desktop and terminal sessions started after you turn this on; VS Code "
-    "sessions show notices only for now. Sessions you start with {launcher} take an assistant's messages through "
-    "OpenSwap's channel; one started before you updated OpenSwap needs a restart first.")
+REMOTE_ASSISTANT_REPLIES = ("An assistant you connected in OpenTag, such as ChatGPT or Claude, can answer prompts "
+                            "and questions in this Mac's sessions.")
+REMOTE_REPLIES_WHERE = ("Replies reach Claude Desktop and terminal sessions started after you turn this on, "
+                        "not VS Code yet. ")
+REMOTE_REPLIES_HOW = REMOTE_REPLIES_WHERE + "Start Claude with {launcher} so typed replies arrive as your own message."
+REMOTE_ASSISTANT_REPLIES_HOW = REMOTE_REPLIES_WHERE + "Start Claude with {launcher} so an assistant's messages reach it."
+REMOTE_CODEX_REPLIES = "Codex: run codex app-server daemon start, then start sessions with codex --remote unix://."
 
 
 def remote_attention_rows(worker_status: dict, *, enabled: bool) -> list[dict]:
@@ -845,10 +840,9 @@ def remote_attention_rows(worker_status: dict, *, enabled: bool) -> list[dict]:
     codex = CODEX_HOOKS_STATUS.get(switches.get("codex"))
     if notices and codex:
         rows.append(_remote_hint("remote_attention_codex", codex))
-    if notices and (switches.get("replies") is True or switches.get("assistant_replies") is True):
-        rows.append(_remote_hint("remote_attention_codex_replies",
-            "For Codex replies, run codex app-server daemon start on this Mac, then start your session "
-            "with codex --remote unix:// in the project folder."))
+    if notices and switches.get("codex") and (switches.get("replies") is True
+                                              or switches.get("assistant_replies") is True):
+        rows.append(_remote_hint("remote_attention_codex_replies", REMOTE_CODEX_REPLIES))
     launcher = switches.get("launcher")
     if notices and isinstance(launcher, str) and switches.get("replies") is True:
         rows.append(_remote_hint("remote_attention_replies_note", REMOTE_REPLIES_HOW.format(launcher=launcher)))
