@@ -16,6 +16,7 @@ opensoft.me/swap/changelog shows this file.
 ### Improved
 
 - Settings › Remote › Sessions explains its switches in fewer words, and shows Codex notes only on a Mac with Codex that needs them.
+- Numbered Claude Desktop shortcut icons now show the number in a white circle with a colored ring, so it no longer looks like a notification count. Create a shortcut again to get the new icon.
 
 ## 0.4.5 (2026-12-03)
 
