@@ -1909,10 +1909,25 @@ def test_c10_settings_rows_say_what_codex_will_do():
 
     rows = remote_attention_rows({"attention": {"notices": True, "details": True, "codex": "review"}}, enabled=True)
     assert rows[-1]["id"] == "remote_attention_codex" and "Hooks need review" in rows[-1]["label"]
-    assert set(CODEX_HOOKS_STATUS) == {"trusted", "review", "review_others", "disabled", "off", "blocked", "missing",
+    assert set(CODEX_HOOKS_STATUS) == {"review", "review_others", "disabled", "off", "blocked", "missing",
                                        "unknown"}
     rows = remote_attention_rows({"attention": {"notices": False, "details": True, "codex": "review"}}, enabled=True)
     assert all(r["id"] != "remote_attention_codex" for r in rows)
+
+
+@pytest.mark.parametrize(("codex", "replies", "status_row", "replies_row"), [
+    (None, True, False, False),
+    ("trusted", True, False, True),
+    ("trusted", False, False, False),
+    ("review", True, True, True),
+])
+def test_codex_rows_show_only_when_codex_is_here_and_needs_something(codex, replies, status_row, replies_row):
+    from openswap.menubar_display import remote_attention_rows
+
+    rows = remote_attention_rows({"attention": {"notices": True, "codex": codex, "assistant_replies": replies}},
+                                 enabled=True)
+    ids = {r["id"] for r in rows}
+    assert ("remote_attention_codex" in ids, "remote_attention_codex_replies" in ids) == (status_row, replies_row)
 
 
 def test_c11_entries_stay_byte_identical_across_updates_moves_and_builds(codex_home, monkeypatch):
@@ -2051,24 +2066,21 @@ def test_settings_rows_show_the_switches_on_a_paired_mac():
     assert rows[-1]["id"] == "remote_attention_note"
     help_row = next(r for r in rows if r["id"] == "remote_attention_assistant_replies_help")
     assert rows.index(help_row) == 6 and help_row["label"] == (
-        "Lets an assistant you connected to OpenTag, such as ChatGPT, Claude or Grok, allow or deny tool use, answer "
-        "questions and send messages in sessions on this Mac. What an assistant can read is set when you connect it "
-        "in OpenTag.")
+        "An assistant you connected in OpenTag, such as ChatGPT or Claude, can answer prompts and questions in this "
+        "Mac's sessions.")
     rows = remote_attention_rows({"attention": {"notices": True, "details": True, "replies": True,
                                                 "launcher": "/Apps/O S.app/Contents/MacOS/OpenSwap claude"}},
                                  enabled=True)
     assert rows[-1]["id"] == "remote_attention_replies_note"
     assert rows[-1]["label"] == (
-        "Replies work in Claude Desktop and terminal sessions started after you turn this on; VS Code sessions show "
-        "notices only for now. Start Claude with /Apps/O S.app/Contents/MacOS/OpenSwap claude to have typed replies "
-        "arrive as your own message.")
+        "Replies reach Claude Desktop and terminal sessions started after you turn this on, not VS Code yet. Start "
+        "Claude with /Apps/O S.app/Contents/MacOS/OpenSwap claude so typed replies arrive as your own message.")
     rows = remote_attention_rows({"attention": {"notices": True, "details": True, "assistant_replies": True,
                                                 "launcher": "openswap claude"}}, enabled=True)
     assert rows[-1]["id"] == "remote_attention_replies_note"
     assert rows[-1]["label"] == (
-        "Assistants' replies work in Claude Desktop and terminal sessions started after you turn this on; VS Code "
-        "sessions show notices only for now. Sessions you start with openswap claude take an assistant's messages "
-        "through OpenSwap's channel; one started before you updated OpenSwap needs a restart first.")
+        "Replies reach Claude Desktop and terminal sessions started after you turn this on, not VS Code yet. Start "
+        "Claude with openswap claude so an assistant's messages reach it.")
 
 
 @pytest.mark.parametrize(("on_path", "launcher"), [
