@@ -625,3 +625,8 @@ worktree. Different repositories, so no shared database, ports or files.
   #516 deploys). Owner (2026-12-04): "Merge them if codex finds no issues" — standing for these two PRs,
   conditional on Codex reporting no findings (and CI green); the plugins PR merges after #516's
   production deploy.
+- Codex on #516 (P2): batched grant ends lock Macs per grant, the same race as #515. The merge
+  condition wasn't met, so nothing merged. Owner (2026-12-05): "Fix it in this PR first". Fix round 3
+  (`task5-fix-round-3.md`, covering all of #515: batched ends and refresh against end_grant) sent to
+  the same implementer (last context 252,969 tokens). Pre-dispatch check skipped: lock order only, no
+  ruling. One cold seat follows, then a push, then a Codex re-review; merge only if Codex is clean.
