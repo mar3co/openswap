@@ -653,3 +653,9 @@ worktree. Different repositories, so no shared database, ports or files.
 - Codex re-review on 079ab614: no findings (👍); CI green. Codex's thread replied to and resolved.
   Per the owner's conditional merge, mar3co/opentag#516 squash-merged as ec89cea9 (closes #510 and
   #515). Waiting for the production deploy before merging mar3co/opentag-plugins#5.
+- #516's production deploy (ec89cea9) succeeded; migration `20261204090000` applied in production
+  (`supabase migration list --linked`). Codex had no findings on mar3co/opentag-plugins#5 (👍) and its
+  CI was green; squash-merged as 4bbb641 per the owner's conditional merge. #510 and #515 closed.
+  Branches deleted locally and remotely; Task 5 worktrees removed. Task 5 done. Open: #517 (older
+  code-replay inversion); the owner's live check (reconnect Dot with Start tasks ticked, start one
+  task, confirm no session notice); store listing resubmission.
