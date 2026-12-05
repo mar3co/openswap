@@ -42,7 +42,10 @@ class FakeAdapter:
         return ProviderRun(None, None, worker_epoch, job.generation)
 
     def events(self, run, *, after_cursor):
-        self.finish.wait(5)
+        # Tests that clear finish release it themselves; the timeout only frees
+        # a run a failed test left behind. Shorter, a slow runner sees the run
+        # succeed before the test's cancel or stop arrives.
+        self.finish.wait(60)
         return (SafeEvent(self.job_id, 1, datetime.now(timezone.utc), SafeEventKind.PROVIDER_FINISHED,
                           JobState.SUCCEEDED, execution_stopped=True),)
 
@@ -213,8 +216,7 @@ def test_cancel_reconnect_after_heartbeat_loss(remote_setup):
     ticks[0] += 16
     store.request("cancel", {"job_id": job_id}, paired["device_key"])
     remote.tick()  # stop must propagate even though state is interrupted
-    # Only interrupt() sets finish; events() alone gives up after 5s, so waiting
-    # on finish proves the stop arrived while leaving a slow runner headroom.
+    # Only interrupt() sets finish, so waiting on it proves the stop arrived.
     assert adapter.finish.wait(15)
     runner.join(15)
     assert not runner.is_alive()
