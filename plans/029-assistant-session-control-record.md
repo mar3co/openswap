@@ -650,3 +650,6 @@ worktree. Different repositories, so no shared database, ports or files.
   end_grant), the explicit grant plus a privilege assertion, and the comment reworded. pgTAP 56 / 3160.
   No other gate is affected (SQL only, no signature change). No further seat; Codex re-reviews the
   push. OpenTag 4f8eeb89 and 079ab614 pushed.
+- Codex re-review on 079ab614: no findings (👍); CI green. Codex's thread replied to and resolved.
+  Per the owner's conditional merge, mar3co/opentag#516 squash-merged as ec89cea9 (closes #510 and
+  #515). Waiting for the production deploy before merging mar3co/opentag-plugins#5.
