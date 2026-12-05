@@ -649,4 +649,4 @@ worktree. Different repositories, so no shared database, ports or files.
   so the controller made them directly: `for no key update` in member removal and purge (as
   end_grant), the explicit grant plus a privilege assertion, and the comment reworded. pgTAP 56 / 3160.
   No other gate is affected (SQL only, no signature change). No further seat; Codex re-reviews the
-  push. OpenTag e4c… pushed (see `git log`).
+  push. OpenTag 4f8eeb89 and 079ab614 pushed.
