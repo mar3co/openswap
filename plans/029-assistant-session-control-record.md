@@ -630,3 +630,10 @@ worktree. Different repositories, so no shared database, ports or files.
   (`task5-fix-round-3.md`, covering all of #515: batched ends and refresh against end_grant) sent to
   the same implementer (last context 252,969 tokens). Pre-dispatch check skipped: lock order only, no
   ruling. One cold seat follows, then a push, then a Codex re-review; merge only if Codex is clean.
+- Task 5 fix round 3: OpenTag 4f8eeb89 ("Fixes #515"). A helper, `mcp_oauth_lock_started_macs`,
+  locks every ending grant's Macs in one `created_at,id` order before any grant ends. It is applied
+  in `mcp_oauth_member_removed`, `mcp_oauth_workspace_deleting` and `mcp_oauth_purge` expiry. Refresh
+  and authenticate now lock the grant before tokens. `mcp_oauth_authenticate` is beyond the notes'
+  list: adopted, because grant-first refresh would otherwise deadlock against it. Gates: pgTAP 56 /
+  3159, core 1207, agent 1524, portal 726, scripts 22, lint, typecheck. It touches auth paths, so it
+  gets a cold seat and a silent-failure seat (Opus).
