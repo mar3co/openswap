@@ -637,3 +637,16 @@ worktree. Different repositories, so no shared database, ports or files.
   list: adopted, because grant-first refresh would otherwise deadlock against it. Gates: pgTAP 56 /
   3159, core 1207, agent 1524, portal 726, scripts 22, lint, typecheck. It touches auth paths, so it
   gets a cold seat and a silent-failure seat (Opus).
+- Seats on fix round 3. Silent-failure seat: clean; one older lock inversion (code replay against
+  purge) filed as mar3co/opentag#517. Cold seat: no accidental changes, and #515's cycles are gone.
+  Its findings:
+  - Important: the batch enders' grant `for update` blocks foreign-key KEY SHARE, so member removal
+    can deadlock with the phone's `task_watch`. Millisecond window; introduced on this branch.
+  - Minor: the test comment claims it pins lock order.
+  - Minor: no explicit service_role grant on the helper.
+  Under the convergence rule these were in code the previous round added, so they'd be filed. But all
+  three are one-line changes in the same unreleased migration, inside the #515 fix the owner approved,
+  so the controller made them directly: `for no key update` in member removal and purge (as
+  end_grant), the explicit grant plus a privilege assertion, and the comment reworded. pgTAP 56 / 3160.
+  No other gate is affected (SQL only, no signature change). No further seat; Codex re-reviews the
+  push. OpenTag e4c… pushed (see `git log`).
