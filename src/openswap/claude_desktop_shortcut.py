@@ -112,14 +112,16 @@ def icon_bitmap(base, mark, badge: str, color: str, px: int):
         if badge:
             diameter = px * (0.34 if len(badge) == 3 else 0.30)
             box = A.NSMakeRect(px - diameter - px * .12, px - diameter - px * .12, diameter, diameter)
-            A.NSColor.whiteColor().setFill()
+            # A filled color disc with a white number reads as a notification count.
+            tint = A.NSColor.colorWithSRGBRed_green_blue_alpha_(*BADGE_COLORS[color], 1.0)
+            tint.setFill()
             A.NSBezierPath.bezierPathWithOvalInRect_(box).fill()
             inset = px * .018
             inner = A.NSMakeRect(box.origin.x + inset, box.origin.y + inset, diameter - 2 * inset, diameter - 2 * inset)
-            A.NSColor.colorWithSRGBRed_green_blue_alpha_(*BADGE_COLORS[color], 1.0).setFill()
+            A.NSColor.whiteColor().setFill()
             A.NSBezierPath.bezierPathWithOvalInRect_(inner).fill()
             font = A.NSFont.boldSystemFontOfSize_(diameter * (0.44 if len(badge) == 3 else .59))
-            attrs = {A.NSFontAttributeName: font, A.NSForegroundColorAttributeName: A.NSColor.whiteColor()}
+            attrs = {A.NSFontAttributeName: font, A.NSForegroundColorAttributeName: tint}
             text = F.NSString.stringWithString_(badge)
             bounds = text.sizeWithAttributes_(attrs)
             text.drawAtPoint_withAttributes_((box.origin.x + (diameter-bounds.width)/2, box.origin.y + (diameter-bounds.height)/2), attrs)
