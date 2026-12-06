@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from types import SimpleNamespace
+from typing import Callable
 from pathlib import Path
 
 import pytest
@@ -62,18 +63,21 @@ def test_inspect_codex_uses_only_disposable_home_and_records_help(tmp_path):
     assert not (tmp_path / "evidence" / "journal.jsonl").exists()
 
 
+SCAN_BUDGETS = ("SCAN_WINDOW_S", "CLEANUP_SCAN_BUDGET_S", "GROUP_SCAN_TIMEOUT_S")
+
+
 @pytest.fixture
 def generous_scan_budgets(monkeypatch):
-    """Keep a slow ``ps`` from turning a clean cancellation into ``interrupted``.
+    """Keep a slow ``ps`` from turning a clean outcome into ``interrupted``.
 
     The harness deliberately bounds every process-table scan (a quarter second
     for the checks around group cleanup) and reports ``interrupted`` when one
     cannot finish, because an unfinished scan could hide a detached helper.
-    That fail-closed choice is covered by its own tests. The tests below assert
-    the clean-cancellation path itself, so they widen the budgets: on a loaded
-    macOS CI runner ``ps -ax`` alone can take longer than the default window.
+    That fail-closed choice is covered by its own tests. Tests that assert a
+    clean outcome or complete tracking widen the budgets: on a loaded macOS runner
+    ``ps -ax`` alone can take longer than the default window.
     """
-    for name in ("SCAN_WINDOW_S", "CLEANUP_SCAN_BUDGET_S", "GROUP_SCAN_TIMEOUT_S"):
+    for name in SCAN_BUDGETS:
         monkeypatch.setattr(spike, name, 10.0)
 
 @pytest.mark.skipif(os.name != "posix", reason="process-group supervision is POSIX-only")
@@ -99,6 +103,13 @@ def test_timeout_terminates_fake_process_group_including_child(
     markers = tmp_path / "markers"
     markers.mkdir()
     monkeypatch.setenv("SPIKE_MARKERS", str(markers))
+
+    def child_ready():
+        child = markers / "child.pid"
+        text = child.read_text() if child.exists() else ""
+        return text.isdigit() and (markers / f"{text}.pid").exists()
+
+    _hold_scans_until(monkeypatch, child_ready, "started its child")
     result = supervise_fake_command(
         [str(fake)], state_dir=tmp_path / "state", timeout_s=2.0, grace_s=1.0,
         job_id="kill-group",
@@ -203,6 +214,7 @@ def test_timeout_kills_child_that_ignores_term_before_reporting_cancelled(
     markers = tmp_path / "markers"
     markers.mkdir()
     monkeypatch.setenv("SPIKE_MARKERS", str(markers))
+    _hold_scans_until(monkeypatch, (markers / "heartbeat").exists, "started its child")
     result = supervise_fake_command(
         [str(fake)], state_dir=tmp_path / "state", timeout_s=2.0, grace_s=0.2,
         job_id="kill-ignoring-child",
@@ -235,7 +247,7 @@ def test_successful_parent_with_live_child_is_interrupted_and_child_is_killed(tm
         "import os, pathlib, subprocess, sys, time\n"
         "root = pathlib.Path(os.environ['SPIKE_MARKERS'])\n"
         f"subprocess.Popen([sys.executable, {str(child_script)!r}])\n"
-        "deadline = time.monotonic() + 2\n"
+        "deadline = time.monotonic() + 10\n"
         "while not (root / 'heartbeat').exists() and time.monotonic() < deadline:\n"
         " time.sleep(0.01)\n"
         "raise SystemExit(0)\n",
@@ -243,8 +255,10 @@ def test_successful_parent_with_live_child_is_interrupted_and_child_is_killed(tm
     markers = tmp_path / "markers"
     markers.mkdir()
     monkeypatch.setenv("SPIKE_MARKERS", str(markers))
+    # The parent exits on its own once its child runs; the timeout only has
+    # to outlast two interpreter start-ups on a loaded host.
     result = supervise_fake_command(
-        [str(fake)], state_dir=tmp_path / "state", timeout_s=3, grace_s=0.15,
+        [str(fake)], state_dir=tmp_path / "state", timeout_s=20, grace_s=0.15,
         job_id="leader-exited",
     )
 
@@ -257,7 +271,7 @@ def test_successful_parent_with_live_child_is_interrupted_and_child_is_killed(tm
 
 
 @pytest.mark.skipif(os.name != "posix", reason="fake executable shebang test is POSIX-only")
-def test_invalid_utf8_output_is_safely_recorded_as_unstructured(tmp_path):
+def test_invalid_utf8_output_is_safely_recorded_as_unstructured(tmp_path, generous_scan_budgets):
     fake = _executable(
         tmp_path / "fake-invalid-output",
         "import sys\n"
@@ -274,7 +288,9 @@ def test_invalid_utf8_output_is_safely_recorded_as_unstructured(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="fake executable shebang test is POSIX-only")
-def test_json_parser_failures_are_recorded_and_reader_continues(tmp_path, monkeypatch):
+def test_json_parser_failures_are_recorded_and_reader_continues(
+    tmp_path, monkeypatch, generous_scan_budgets
+):
     original_loads = spike.json.loads
 
     def raise_for_deep_input(value, *args, **kwargs):
@@ -307,17 +323,20 @@ def test_json_parser_failures_are_recorded_and_reader_continues(tmp_path, monkey
 @pytest.mark.skipif(os.name != "posix", reason="process-group supervision is POSIX-only")
 @pytest.mark.xdist_group("spike_procs")
 def test_noisy_fake_output_is_bounded_and_cancellation_still_completes(
-    tmp_path, generous_scan_budgets
+    tmp_path, monkeypatch, generous_scan_budgets
 ):
+    flushed = tmp_path / "flushed"
     fake = _executable(
         tmp_path / "fake-noisy-provider",
-        "import json, sys, time\n"
+        "import json, pathlib, sys, time\n"
         f"sys.stdout.write('x' * ({spike.MAX_EVENT_LINE_CHARS} + 100_000) + '\\n')\n"
         "for i in range(10000):\n"
         " sys.stdout.write(json.dumps({'type': f'event_{i}'}) + '\\n')\n"
         "sys.stdout.flush()\n"
+        f"pathlib.Path({str(flushed)!r}).touch()\n"
         "time.sleep(60)\n",
     )
+    _hold_scans_until(monkeypatch, flushed.exists, "wrote its output")
 
     result = supervise_fake_command(
         [str(fake)], state_dir=tmp_path / "state", timeout_s=2, grace_s=0.2,
@@ -573,10 +592,13 @@ def test_probe_timeout_kills_term_ignoring_helper_group(tmp_path, monkeypatch, c
     real_run_probe = spike._run_probe
 
     def fast_probe(command, *, env, cwd, timeout_s):
-        # Long enough for a loaded runner to start the helper and record its pid.
         return real_run_probe(command, env=env, cwd=cwd, timeout_s=3.0)
 
     monkeypatch.setattr(spike, "_run_probe", fast_probe)
+    _hold_scans_until(
+        monkeypatch, lambda: marker.exists() and marker.with_suffix(".pid").exists(),
+        "started its helper",
+    )
     args = (["inspect", "--codex-bin", str(fake), "--evidence-dir", str(tmp_path / "evidence")]
             if probe == "inspect" else
             ["sandbox-probe", "--codex-bin", str(fake), "--evidence-dir", str(tmp_path / "evidence")])
@@ -618,14 +640,16 @@ def test_probe_normal_leader_exit_refuses_and_cleans_live_helper(tmp_path):
             f"helper=subprocess.Popen([sys.executable,{str(helper)!r}], "
             "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
             "marker.with_suffix('.pid').write_text(str(helper.pid))\n"
-            "deadline=__import__('time').monotonic()+1\n"
+            "deadline=__import__('time').monotonic()+10\n"
             "while not marker.exists() and __import__('time').monotonic()<deadline: __import__('time').sleep(0.01)\n"
         ),
     )
 
+    # The leader exits on its own once its helper runs; the timeout only has
+    # to outlast two interpreter start-ups on a loaded host.
     with pytest.raises(SpikeError, match="result was refused"):
         spike._run_probe(
-            [str(fake), "--version"], env={"PATH": os.defpath}, cwd=str(tmp_path), timeout_s=2
+            [str(fake), "--version"], env={"PATH": os.defpath}, cwd=str(tmp_path), timeout_s=20
         )
 
     assert marker.with_suffix(".pid").exists()
@@ -697,12 +721,14 @@ def test_probe_cleanup_waits_for_killed_group_members_to_leave(monkeypatch):
 
 @pytest.mark.skipif(os.name != "posix", reason="setsid/fork descendant tracking is POSIX-only")
 @pytest.mark.xdist_group("spike_procs")
-def test_probe_refuses_and_terminates_setsid_detached_helper(tmp_path):
+def test_probe_refuses_and_terminates_setsid_detached_helper(tmp_path, monkeypatch):
     pid_file = tmp_path / "detached.pid"
+    attributed = tmp_path / "attributed"
     fake = _executable(
         tmp_path / "fake-codex",
         "import os, pathlib, sys, time\n"
         f"pid_file = pathlib.Path({str(pid_file)!r})\n"
+        f"attributed = pathlib.Path({str(attributed)!r})\n"
         "if os.fork() == 0:\n"
         "    os.setsid()\n"
         "    devnull = os.open('/dev/null', os.O_RDWR)\n"
@@ -712,15 +738,17 @@ def test_probe_refuses_and_terminates_setsid_detached_helper(tmp_path):
         "    os._exit(0)\n"
         "deadline = time.monotonic() + 2\n"
         "while not pid_file.exists() and time.monotonic() < deadline: time.sleep(0.01)\n"
-        # Linger so the ppid link is visible to at least one snapshot.
-        "time.sleep(0.5)\n"
+        # Linger until a snapshot has seen the ppid link.
+        "deadline = time.monotonic() + 5\n"
+        "while not attributed.exists() and time.monotonic() < deadline: time.sleep(0.01)\n"
         "sys.stdout.write('codex-cli 1.2.3\\n')\n",
     )
+    _mark_when_attributed(monkeypatch, pid_file, attributed)
     detached_pid = None
     try:
         with pytest.raises(SpikeError, match="detached descendant"):
             spike._run_probe(
-                [str(fake), "--version"], env={"PATH": os.defpath}, cwd=str(tmp_path), timeout_s=5
+                [str(fake), "--version"], env={"PATH": os.defpath}, cwd=str(tmp_path), timeout_s=15
             )
         assert pid_file.exists(), "detached helper never reported its pid"
         detached_pid = int(pid_file.read_text())
@@ -813,6 +841,7 @@ def test_probe_timeout_without_a_periodic_scan_still_terminates_detached_helper(
     # A scan window longer than the timeout: no periodic scan ever runs, as
     # for a real probe timeout shorter than SCAN_WINDOW_S.
     monkeypatch.setattr(spike, "SCAN_WINDOW_S", 10.0)
+    _hold_scans_until(monkeypatch, pid_file.exists, "detached its helper")
     detached_pid = None
     try:
         with pytest.raises(subprocess.TimeoutExpired):
@@ -909,7 +938,7 @@ def test_probe_bounds_both_output_streams_and_cleans_owned_group(
         f"markers=pathlib.Path({str(markers)!r})\n"
         f"helper=subprocess.Popen([sys.executable,{str(helper)!r}], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
         "(markers/'helper.pid').write_text(str(helper.pid))\n"
-        "deadline=time.monotonic()+1\n"
+        "deadline=time.monotonic()+10\n"
         "while not (markers/'heartbeat').exists() and time.monotonic()<deadline: time.sleep(0.01)\n"
         "chunk=b'x'*8192\n"
         "while True:\n"
@@ -918,9 +947,11 @@ def test_probe_bounds_both_output_streams_and_cleans_owned_group(
     )
     monkeypatch.setattr(spike, "MAX_PROBE_OUTPUT_BYTES", 32 * 1024)
 
+    # The flood ends the run at the capture limit; the timeout only has to
+    # outlast two interpreter start-ups on a loaded host.
     with pytest.raises(SpikeError, match="bounded capture limit") as error:
         spike._run_probe(
-            [str(fake), "--version"], env={"PATH": os.defpath}, cwd=str(tmp_path), timeout_s=5
+            [str(fake), "--version"], env={"PATH": os.defpath}, cwd=str(tmp_path), timeout_s=20
         )
 
     assert "raw" not in str(error.value)
@@ -991,6 +1022,7 @@ def test_fake_supervisor_atomically_reserves_state_against_supervisor_and_recove
         tmp_path / "supervisor-driver",
         "import pathlib,sys\n"
         "import scripts.remote_agent_host_spike as spike\n"
+        f"for name in {SCAN_BUDGETS!r}: setattr(spike, name, 10.0)\n"
         "mode,state,command,job,entered,release=sys.argv[1:]\n"
         "if mode=='run' and entered!='-':\n"
         " original=spike._read_jsonl\n"
@@ -1030,7 +1062,7 @@ def test_fake_supervisor_atomically_reserves_state_against_supervisor_and_recove
     finally:
         release.touch()
         try:
-            leader_stdout, leader_stderr = leader.communicate(timeout=5)
+            leader_stdout, leader_stderr = leader.communicate(timeout=20)
         except subprocess.TimeoutExpired:
             leader.kill()
             leader_stdout, leader_stderr = leader.communicate(timeout=2)
@@ -1072,6 +1104,50 @@ def _wait_for_pid_exit(pid: int, timeout_s: float) -> bool:
     return False
 
 
+def _hold_scans_until(monkeypatch, ready: Callable[[], bool], what: str) -> None:
+    """Hold the harness's descendant scans until the fake has set itself up.
+
+    On a loaded host a fake's interpreter can take longer to start than a
+    short run's timeout. The harness always scans before it signals, so this
+    keeps cancellation from reaching a fake that has not yet started its
+    helper or installed its handler, without changing the run's timeout.
+    """
+    real_track = spike._track_descendants
+    gave_up = False
+
+    def track(*args, **kwargs):
+        nonlocal gave_up
+        deadline = time.monotonic() + 10
+        while not gave_up and not ready():
+            if time.monotonic() >= deadline:
+                # Cleanup scans after this failure must not wait again.
+                gave_up = True
+                raise AssertionError(f"fake never {what}")
+            time.sleep(0.01)
+        return real_track(*args, **kwargs)
+
+    monkeypatch.setattr(spike, "_track_descendants", track)
+
+
+def _mark_when_attributed(monkeypatch, pid_file: Path, marker: Path) -> None:
+    """Touch ``marker`` once a harness scan has attributed the helper in ``pid_file``.
+
+    The ppid link to a detached helper is visible only while its parent is
+    alive, so a fake that lingers waits for this marker rather than for a
+    fixed time a slow ``ps`` can outlast.
+    """
+    real_track = spike._track_descendants
+
+    def track(leader_pid, tracked, *args, **kwargs):
+        complete = real_track(leader_pid, tracked, *args, **kwargs)
+        text = pid_file.read_text() if pid_file.exists() else ""
+        if text.isdigit() and int(text) in tracked:
+            marker.touch()
+        return complete
+
+    monkeypatch.setattr(spike, "_track_descendants", track)
+
+
 def _read_rows(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text().splitlines()]
 
@@ -1105,6 +1181,7 @@ def test_timeout_terminates_tracked_detached_helper_before_journaling_cancellati
         real_append(path, record)
 
     monkeypatch.setattr(spike, "_append_jsonl", recording_append)
+    _hold_scans_until(monkeypatch, pid_file.exists, "detached its helper")
     detached_pid = None
     try:
         result = supervise_fake_command(
@@ -1145,12 +1222,16 @@ def test_unrecognised_journal_state_is_recovered_and_blocks_new_launches(tmp_pat
 
 @pytest.mark.skipif(os.name != "posix", reason="setsid/fork descendant tracking is POSIX-only")
 @pytest.mark.xdist_group("spike_procs")
-def test_setsid_detached_descendant_forces_interrupted_and_is_terminated(tmp_path):
+def test_setsid_detached_descendant_forces_interrupted_and_is_terminated(
+    tmp_path, monkeypatch, generous_scan_budgets
+):
     pid_file = tmp_path / "detached.pid"
+    attributed = tmp_path / "attributed"
     fake = _executable(
         tmp_path / "fake-detaching-provider",
         "import os, pathlib, time\n"
         f"pid_file = pathlib.Path({str(pid_file)!r})\n"
+        f"attributed = pathlib.Path({str(attributed)!r})\n"
         "if os.fork() == 0:\n"
         "    os.setsid()\n"
         "    devnull = os.open('/dev/null', os.O_RDWR)\n"
@@ -1160,16 +1241,19 @@ def test_setsid_detached_descendant_forces_interrupted_and_is_terminated(tmp_pat
         "    os._exit(0)\n"
         "deadline = time.monotonic() + 2\n"
         "while not pid_file.exists() and time.monotonic() < deadline: time.sleep(0.01)\n"
-        # The parent lingers briefly so the ppid link exists for at least one
-        # supervisor snapshot; the harness documents that an immediate exit
-        # after fork is the residual best-effort gap.
-        "time.sleep(0.5)\n"
+        # The parent lingers until a supervisor snapshot has seen the ppid link,
+        # not for a fixed time a slow `ps` can outlast; the harness documents
+        # that an immediate exit after fork is the residual best-effort gap.
+        "deadline = time.monotonic() + 5\n"
+        "while not attributed.exists() and time.monotonic() < deadline: time.sleep(0.01)\n"
         "raise SystemExit(0)\n",
     )
-
+    _mark_when_attributed(monkeypatch, pid_file, attributed)
     try:
+        # Periodic scans run only while SCAN_WINDOW_S of the run is left; the
+        # fake exits as soon as one has seen its helper.
         result = supervise_fake_command(
-            [str(fake)], state_dir=tmp_path / "state", timeout_s=5, grace_s=0.5,
+            [str(fake)], state_dir=tmp_path / "state", timeout_s=30, grace_s=0.5,
             job_id="detached",
         )
         assert pid_file.exists(), "detached child never reported its pid"
@@ -1242,7 +1326,9 @@ def test_cli_withholds_os_error_details_when_state_dir_cannot_be_created(tmp_pat
 
 @pytest.mark.skipif(os.name != "posix", reason="killpg liveness probes are POSIX-only")
 @pytest.mark.xdist_group("spike_procs")
-def test_unrecovered_running_job_blocks_start_and_recovery_records_group_liveness(tmp_path):
+def test_unrecovered_running_job_blocks_start_and_recovery_records_group_liveness(
+    tmp_path, generous_scan_budgets
+):
     sleeper = subprocess.Popen(
         ["/bin/sleep", "30"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL, start_new_session=True,
@@ -1553,7 +1639,7 @@ def test_symlinked_journal_is_refused_and_target_is_untouched(tmp_path, capsys):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="fake executable shebang test is POSIX-only")
-def test_fake_child_environment_is_allowlisted(tmp_path, monkeypatch):
+def test_fake_child_environment_is_allowlisted(tmp_path, monkeypatch, generous_scan_budgets):
     markers = tmp_path / "markers"
     markers.mkdir()
     monkeypatch.setenv("FAKE_SECRET_TOKEN", "abc")
@@ -1567,7 +1653,7 @@ def test_fake_child_environment_is_allowlisted(tmp_path, monkeypatch):
     )
     state = tmp_path / "state"
 
-    result = supervise_fake_command([str(fake)], state_dir=state, timeout_s=2, job_id="env")
+    result = supervise_fake_command([str(fake)], state_dir=state, timeout_s=10, job_id="env")
 
     assert result["state"] == "succeeded"
     assert result["event_names"] == ["env.clean"]
@@ -1585,7 +1671,7 @@ def test_fake_child_environment_is_allowlisted(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="fake executable shebang test is POSIX-only")
-def test_non_conforming_event_types_are_recorded_as_unknown_event(tmp_path):
+def test_non_conforming_event_types_are_recorded_as_unknown_event(tmp_path, generous_scan_budgets):
     fake = _executable(
         tmp_path / "fake-token-event",
         "import json, sys\n"
@@ -1598,7 +1684,7 @@ def test_non_conforming_event_types_are_recorded_as_unknown_event(tmp_path):
     )
 
     result = supervise_fake_command(
-        [str(fake)], state_dir=tmp_path / "state", timeout_s=2, job_id="token-event"
+        [str(fake)], state_dir=tmp_path / "state", timeout_s=10, job_id="token-event"
     )
 
     assert result["state"] == "succeeded"
@@ -1836,6 +1922,7 @@ def test_short_timeout_run_still_attributes_a_detached_helper(tmp_path, monkeypa
     # A scan window longer than the run: no periodic scan ever starts, as for
     # a run shorter than SCAN_WINDOW_S. Only the pre-signal scan can see it.
     monkeypatch.setattr(spike, "SCAN_WINDOW_S", 10.0)
+    _hold_scans_until(monkeypatch, pid_file.exists, "detached its helper")
     try:
         result = supervise_fake_command(
             [str(fake)], state_dir=tmp_path / "state", timeout_s=1.0, grace_s=0.2, job_id="short",
@@ -2076,6 +2163,7 @@ def test_timeout_kills_term_ignoring_provider_before_journaling_cancellation(
 
     monkeypatch.setattr(spike, "_append_jsonl", stalled_append)
     monkeypatch.setattr(spike, "_signal_group", recording_signal)
+    _hold_scans_until(monkeypatch, ready.exists, "installed its SIGTERM handler")
     result = supervise_fake_command(
         [str(fake)], state_dir=tmp_path / "state", timeout_s=1.5, grace_s=0.1, job_id="stubborn",
     )
@@ -2320,6 +2408,7 @@ def test_exception_after_detach_still_terminates_tracked_descendant(tmp_path, mo
         real_append(path, record)
 
     monkeypatch.setattr(spike, "_append_jsonl", failing_append)
+    _hold_scans_until(monkeypatch, pid_file.exists, "detached its helper")
     try:
         with pytest.raises(OSError, match="disk full"):
             supervise_fake_command(
