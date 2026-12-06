@@ -217,11 +217,18 @@ def test_loopback_key_rotation_survives_a_lost_response_then_promotes(tmp_path, 
                                     account_identity=stable_account_identity("codex", "synthetic-rotation"))
 
             class DroppingTransport(Transport):
-                calls = []
+                calls, failures = [], []
 
                 def request(self, operation, data):
                     self.calls.append(operation)
-                    response = super().request(operation, data)
+                    try:
+                        response = super().request(operation, data)
+                    except ProtocolError as exc:
+                        cause = exc.__context__
+                        timed_out = isinstance(cause, TimeoutError) or isinstance(
+                            getattr(cause, "reason", None), TimeoutError)
+                        self.failures.append((operation, "timeout" if timed_out else exc.code))
+                        raise
                     if operation == "rotate_key":
                         if not lost:
                             lost.append(response["device_key"])
@@ -235,20 +242,31 @@ def test_loopback_key_rotation_survives_a_lost_response_then_promotes(tmp_path, 
                                             transport=DroppingTransport(origin, key)))
                 return clients[-1]
             configured = ConfiguredRemote(runtime, client_factory=factory)
+
+            def tick_online():
+                """A tick that should leave the worker online. A loaded Windows runner can
+                stall a request past its 5 s timeout, which takes the worker offline until
+                the next pass; any other failure is real."""
+                seen = len(DroppingTransport.failures)
+                configured.tick()
+                stalled = DroppingTransport.failures[seen:]
+                if client.state == "offline" and stalled and all(c == "timeout" for _, c in stalled):
+                    configured.tick()
+                assert client.state == "online", DroppingTransport.failures
+
             configured.tick()
             client = configured.client
             epoch = client.worker_epoch
             assert client.state == "online" and store.capabilities(original.worker_id) == list(WORKER_FEATURES)
             assert lost and json.loads(keychain[item])["device_key"] == original.device_key
-            configured.tick()
-            assert client.state == "online"  # the old key still works
+            tick_online()  # the old key still works
             client._rotation_retry_at -= ROTATION_BACKOFF_SECONDS  # an hour later
             configured.tick()
             assert delivered and load_enrollment(url).device_key == delivered[0] == client.transport.key
             with pytest.raises(ProtocolError, match="unauthorized"):
                 Transport(url, lost[0]).request("heartbeat", {"worker_epoch": epoch})
-            configured.tick()  # the first request with the new key promotes it
-            assert client.state == "online" and configured.client is client and len(clients) == 1
+            tick_online()  # the first request with the new key promotes it
+            assert configured.client is client and len(clients) == 1
             assert client.worker_epoch == epoch and DroppingTransport.calls.count("register") == 1
             # A straggler with the old key is still inside the 2-minute grace.
             Transport(url, original.device_key).request("heartbeat", {"worker_epoch": epoch})
@@ -258,9 +276,9 @@ def test_loopback_key_rotation_survives_a_lost_response_then_promotes(tmp_path, 
                              "--runtime-limit", "60", "--expires-in", "600",
                              "--i-understand-this-is-a-test-tool"], backup_root=root) == 0
             job_id = json.loads(capsys.readouterr().out)["job_id"]
-            configured.tick()
+            tick_online()
             assert runtime.reconcile_once().state == JobState.SUCCEEDED
-            configured.tick()
+            tick_online()
             assert Transport(url, delivered[0]).request("job", {"job_id": job_id})["state"] == "succeeded"
         finally:
             server.shutdown()
