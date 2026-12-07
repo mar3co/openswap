@@ -167,8 +167,9 @@ class Transport:
             with exc:
                 try:
                     result = self._read(exc)
-                except ProtocolError:
-                    result = {}  # not the service's own answer (a proxy's page): its status still counts
+                except (ProtocolError, OSError, http.client.HTTPException):
+                    # Not the service's own answer (a proxy's page, a broken-off body): its status still counts.
+                    result = {}
             code = result.get("error", "service_unavailable")
             raise ProtocolError(code if code in SERVICE_ERRORS else "service_unavailable", exc.code) from None
         except (URLError, TimeoutError, OSError, http.client.HTTPException):
