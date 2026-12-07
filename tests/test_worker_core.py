@@ -899,13 +899,15 @@ def test_hung_provider_start_is_abandoned_as_uncertain_and_blocks_admission(
         target=lambda: results.setdefault("run", runtime.reconcile_once(shutdown_event=shutdown))
     )
 
+    # The abandon takes well under a second, but a loaded Windows runner can
+    # stall for seconds: the 20 s waits here bound a hang, not its latency.
     runner.start()
-    assert adapter.start_entered.wait(3)
+    assert adapter.start_entered.wait(20)
     if trigger == "stop":
         assert runtime.stop(job.job_id).accepted is True
     else:
         shutdown.set()
-    runner.join(3)
+    runner.join(20)
 
     # start() never returned a handle: nothing could be interrupted, so the
     # job is interrupted and the lease quarantined, not released.
@@ -922,7 +924,7 @@ def test_hung_provider_start_is_abandoned_as_uncertain_and_blocks_admission(
     )
 
     adapter.release_start.set()
-    deadline = time.monotonic() + 3
+    deadline = time.monotonic() + 20
     while (
         AccountLeaseStore(tmp_path).current().state != "released"
         and time.monotonic() < deadline
