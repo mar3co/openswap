@@ -2,11 +2,15 @@ from __future__ import annotations
 from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 import os
 import threading
 import time
+from types import SimpleNamespace
+from urllib.error import HTTPError
 
 import pytest
 
@@ -774,6 +778,22 @@ def test_live_transport_refuses_unsafe_responses(reply, expected):
         server.shutdown()
         server.server_close()
         thread.join(2)
+
+
+@pytest.mark.parametrize("failure", [TimeoutError("timed out"), http.client.IncompleteRead(b"{")])
+def test_live_transport_keeps_the_status_when_an_error_body_read_fails(failure):
+    class BrokenBody(io.BytesIO):
+        def read(self, *_):
+            raise failure
+
+    def open_(request, timeout):
+        raise HTTPError(request.full_url, 502, "Bad Gateway", {}, BrokenBody())
+
+    transport = Transport("http://127.0.0.1:9", "key")
+    transport.opener = SimpleNamespace(open=open_)
+    with pytest.raises(ProtocolError) as raised:
+        transport.request("register", {})
+    assert (raised.value.code, raised.value.status) == ("service_unavailable", 502)
 
 
 def test_reserved_approval_state_is_never_launched(remote_setup, monkeypatch):

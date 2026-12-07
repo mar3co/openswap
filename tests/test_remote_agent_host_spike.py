@@ -2400,17 +2400,22 @@ def test_exception_after_detach_still_terminates_tracked_descendant(tmp_path, mo
         "    os._exit(0)\n"
         "time.sleep(30)\n",
     )
-    real_append = spike._append_jsonl
+    real_terminate_group = spike._terminate_group
+    failed = False
 
-    def failing_append(path, record):
-        if record.get("state") == "cancel_requested":
-            raise OSError("disk full")
-        real_append(path, record)
+    def failing_once(*args, **kwargs):
+        # The timeout path's group kill fails before the escaped-descendant
+        # sweep runs, so only the abort cleanup can reach the helper.
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise OSError("signal failed")
+        return real_terminate_group(*args, **kwargs)
 
-    monkeypatch.setattr(spike, "_append_jsonl", failing_append)
+    monkeypatch.setattr(spike, "_terminate_group", failing_once)
     _hold_scans_until(monkeypatch, pid_file.exists, "detached its helper")
     try:
-        with pytest.raises(OSError, match="disk full"):
+        with pytest.raises(OSError, match="signal failed"):
             supervise_fake_command(
                 [str(fake)], state_dir=tmp_path / "state", timeout_s=1.5, grace_s=0.3,
                 job_id="detached-then-fail",
