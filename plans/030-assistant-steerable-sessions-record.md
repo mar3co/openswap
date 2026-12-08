@@ -522,6 +522,37 @@ Task 2 dispatched to Task 1's implementer, which holds the migration, the lock o
 database (184,706 tokens measured), on a new branch `claude/030-app-operations` from `36a5d51f`
 in the session's worktree.
 
+#### Task 5 (OpenSwap session items), implemented 2026-12-08
+
+Commit `0841b033` on `claude/030-session-items`, from `d6a38de1`: 12 files, +756/−115.
+- Full suite: 8,352 passed, 13 skipped. The sessions, remote and origin files passed five runs in
+  a row.
+- Each new rule was undone on a scratch copy and its test failed.
+- Implementer context: 274k tokens.
+
+C1–C8 and the resend after a connectivity gap are done. The resend triggers when the worker was
+offline before a successful heartbeat, or when more than 15 seconds of the service's clock passed
+between two heartbeats.
+
+Implementer's notes, ruled by the controller:
+1. Nothing refused `/` text before. Plan 029's sender note prefix already keeps an assistant's
+   message from starting with `/` in the owner's sessions. The refusal is added for hosted
+   sessions (spec decision 4). Adopted.
+2. `stale_epoch` on forwarded events after a superseded registration takes connectivity offline
+   until the next heartbeat, as for tasks today. Reachable only when the same process
+   re-registers. Ledgered, not reachable.
+3. Whether `claude -p` writes `sessions/{pid}.json` is unverified, and so is whether the owner's
+   OpenSwap hooks fire in the hosted process. Sent to the API-surface seat to verify.
+4. Notices off drops hosted items like every item, and prompts are denied at once (decision 3).
+   Adopted.
+5. The reference server takes `details_enabled` only after the acknowledgement (stricter than
+   OpenTag). Adopted.
+
+Review seats (Opus, diff only), five, because the diff is over 550 lines across two families:
+- items family: cold, silent-failure, and API-surface (including the hosted process versus the
+  owner's hooks);
+- protocol family: cold and silent-failure.
+
 ## Status
 
 - 2026-12-08: mar3co/opentag#524 filed; owner: "start building it".
@@ -558,3 +589,4 @@ in the session's worktree.
 - 2026-12-08: Task 1 settled at `36a5d51f` and pushed (validator `10d6a61b`, plugins `b1c5bb5`).
   mar3co/opentag#527 filed. K1–K6 carried into Task 2; its pre-dispatch check is running.
 - 2026-12-08: Task 2 brief amended (A1–A11) after its pre-dispatch check; Task 2 dispatched.
+- 2026-12-08: Task 5 implemented (`0841b033`); its five review seats dispatched.
