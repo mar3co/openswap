@@ -92,6 +92,34 @@ on installed builds too.
 
 Rejected: the Sessions list.
 
+### R8 (2026-12-08): a Mac that drops off keeps its session going
+
+Owner ruling, from spec review finding P2. When the Mac is unseen for more
+than 15 seconds (Wi-Fi blip, lid closed), the session keeps running and the
+assistant picks it back up after the Mac reconnects. Consequence stated in
+the question: OpenTag marks the job `interrupted` meanwhile, and changing
+that is extra protocol work; the spec does it (a session job returns to
+`running` when its Mac renews it).
+
+Rejected: ending the session.
+
+### R9 (2026-12-08): disconnecting the starting assistant ends its sessions
+
+Owner ruling, from finding M4. Disconnecting the assistant that started a
+session, or its removal from the workspace, ends the session at once, as its
+queued tasks are already cancelled.
+
+Rejected: keeping it running for the owner's other assistants.
+
+### R10 (2026-12-08): only follow-up messages count toward the reply budget
+
+Owner ruling, from finding O7. Allowing, denying or answering an
+assistant-started session's prompts doesn't count toward the connection's 30
+replies an hour; follow-up messages do (they start turns, the loop the
+budget bounds).
+
+Rejected: everything counting, as for other sessions.
+
 ### Stated to the owner (2026-12-08), no ruling needed
 
 - A worker restart or OpenSwap update ends an open session (`interrupted`).
@@ -110,6 +138,55 @@ Found in research (2026-12-08): `MIN_VERSION` is 2.1.7
 and then fails on an unknown option. Folded into Task 3 (the floor rises to
 what jobs and sessions need) rather than filed: same file, same task.
 
+## Spec review (2026-12-08)
+
+One cold seat (Opus) on the draft, given the spec and both codebases, no
+design context. No Critical; 17 Important, 6 Minor. The controller checked
+P1, P3, O6, O8, M1, T1 and T2 against the code before adopting (all hold).
+Dispositions, all reflected in the revised spec:
+
+- P1 (Important): a clean quit or update ends a job `cancelled`
+  (`worker_disabled`), not `interrupted` (`runtime.py:1583-1585`). Adopted:
+  decision 5 table.
+- P2 (Important): a Mac unseen 15 s leaves the job provisionally
+  `interrupted` while the session runs. Owner ruling R8; re-admission on
+  renew (Task 1).
+- P3 (Important): the report never carries **Send details**
+  (`protocol.py:455`). Adopted: `details_enabled` in the report (Tasks 1, 5).
+- P4 (Minor): `initialize` and session state frames. Adopted.
+- O1 (Important): background work starts turns without a message. Adopted:
+  waiting comes from state frames; the idle item closes `superseded`.
+- O2 (Important): concurrent prompts. Adopted: one item per prompt.
+- O3 (Important): ending at the deadline with a prompt pending. Adopted:
+  deny waiting prompts, interrupt, `succeeded` with the last finished answer.
+- O4 (Important): a turn ending in an error. Adopted: the session ends
+  `failed` with that diagnostic (decision 5, for the owner to confirm).
+- O5 (Important): all three switches gate a prompt. Adopted (decision 3).
+- O6 (Important, security): `allow` only when the whole call is shown
+  (`attention.py:2604-2610`). Adopted; the consequence is in decision 3.
+- O7 (Important): the reply budget throttles prompts. Owner ruling R10.
+- O8 (Important): a queued task expires after 2 hours
+  (`20261204090000:195-197`). Adopted: decision 6.
+- O9 (Minor): the runtime limit is the start's `runtime_limit_s`. Adopted.
+- M1 (Important): one bad item refuses the whole report (`20261203090000:684-686`).
+  Adopted: `job_id` accepted for a session job of the same Mac in any state.
+- M2 (Important): items of a Mac that never returns stay open. Adopted:
+  closed with the job's end, the Mac's removal, or 30 minutes unseen.
+- M3 (Important): a late reply. Adopted: `item_closed`, never extends.
+- M4 (Important): the starting assistant disconnected; the kill switch.
+  Owner ruling R9; the kill switch cancels too (decision 5, to confirm).
+- M5 (Important): sender naming and `/` commands. Adopted: plan 029's rules.
+- T1 (Important): the live check gates are shared (`live.py:46-54`).
+  Adopted: a separate session gate; `hosted_sessions` offered only with it
+  (decision 2).
+- T2 (Important): close pushes for never-notified items
+  (`20261130051014:134-136`). Adopted: excluded.
+- T3 (Minor): name the containment change. Adopted (Task 4 and its seat).
+- T4 (Minor): Task 1 too large. Adopted: split into Tasks 1 and 2
+  (migration rule each).
+- S1 (Minor): a frames-only writer. Adopted, with a test.
+- S2 (Minor): never report a hosted item without `job_id`. Adopted.
+
 ## Status
 
 - 2026-12-08: mar3co/opentag#524 filed; owner: "start building it".
@@ -118,3 +195,5 @@ what jobs and sessions need) rather than filed: same file, same task.
 - 2026-12-08: R2's and R4's open points settled by the owner.
 - 2026-12-08: research back (three Opus reports). R5–R7 recorded. Spec drafted:
   `plans/030-assistant-steerable-sessions.md`. Next: a cold spec review, then the owner's approval.
+- 2026-12-08: cold spec review; R8–R10 recorded; spec revised (five tasks). Next: the owner's
+  approval of the spec, its decisions to confirm and its copy.
