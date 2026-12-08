@@ -457,6 +457,8 @@ class RemoteClient:
         self._rotation_retry_at = None  # time.monotonic() before which no rotation is asked for
         self.runtime.remote_launch_guard = self.launch_allowed
         self.runtime.remote_account_ref = self.requested_account_ref
+        if getattr(self.runtime, "attention", None) is not None:
+            self.runtime.attention.sessions_acknowledged = self.sessions_acknowledged
 
     def _fence(self, claim):
         return {"job_id": claim.job_id, "epoch": claim.epoch, "worker_epoch": self.worker_epoch}
@@ -626,6 +628,13 @@ class RemoteClient:
         store = getattr(self.runtime, "attention", None)
         if store is not None:
             store.origin_acknowledged = self._attention_origin_epoch is not None
+
+    def sessions_acknowledged(self) -> bool:
+        """Whether this registration holds the service's acknowledgements of "attention",
+        "attention_origin" and "hosted_sessions", reachable now or not."""
+        epoch = self.worker_epoch
+        return (epoch is not None
+                and self._attention_epoch == self._attention_origin_epoch == self._hosted_sessions_epoch == epoch)
 
     def attention_origin_accepted(self) -> bool:
         """Whether this registration advertised "attention_origin" and the service accepted it."""
@@ -1011,9 +1020,10 @@ class RemoteClient:
                     or not all(isinstance(i, str) and 0 < len(i) <= 200 for i in cancel_ids)):
                 raise ProtocolError("invalid_response")
             with self._lock:
-                # Back after a gap (offline, or asleep: the monotonic clock stops then), the service
-                # may have closed this Mac's items as unknown: the next report goes whole.
-                if (self.state != "online" or self.last_seen_at is None
+                # Back after a gap the service could read as this Mac unseen (heartbeats failing, or
+                # asleep: the monotonic clock stops then), it may have closed this Mac's items as
+                # unknown: the next report goes whole.
+                if (self.last_seen_at is None
                         or seen - self.last_seen_at > timedelta(seconds=HEARTBEAT_SECONDS * MISSED_HEARTBEATS)):
                     self._attention_sent = None
                 self.last_seen_at = seen

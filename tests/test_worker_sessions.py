@@ -769,6 +769,8 @@ class Steered:
         self.store = AttentionStore(self.root, clock=lambda: NOW, switches=lambda: load_attention_settings(self.root),
                                     idle_seconds=lambda: 0.0, owns_console=lambda: True)  # the owner is at this Mac
         self.store.origin_acknowledged = True
+        self.acknowledged = True  # the registration's "attention", "attention_origin" and "hosted_sessions"
+        self.store.sessions_acknowledged = lambda: self.acknowledged
         self.hub = SessionHub()
         self.store.host_sessions(self.hub)
         self.session, self.now, self.reader = _hosted(tmp_path, hub=self.hub)
@@ -792,9 +794,11 @@ class Steered:
         _state(self.session, "idle")
         return self.store._items[-1]
 
-    def reply(self, item, action, sender=None, **extra):
-        """The outcome of a reply to ``item`` from the owner's app (``sender`` None) or an assistant."""
-        self.store.acknowledge([], self.report()["items"])
+    def reply(self, item, action, sender=None, offer=True, **extra):
+        """The outcome of a reply to ``item`` from the owner's app (``sender`` None) or an
+        assistant, the service having taken the report as it stands now (unless not ``offer``)."""
+        if offer:
+            self.store.acknowledge([], self.report()["items"])
         origin = {"kind": "app"} if sender is None else {"kind": "assistant", "label": sender}
         reply_id = secrets.token_hex(4)
         self.store.queue_replies([{"id": reply_id, "item_id": item if isinstance(item, (list, dict)) else item.id,
@@ -851,10 +855,12 @@ def test_a_sessions_items_close_when_claude_code_moves_on_or_the_session_ends(st
     assert steered.closes() == ["superseded", "superseded", "session_ended"]
 
 
-@pytest.mark.parametrize("switch", ["notices", "details", "assistant_replies", "unreadable"])
-def test_a_prompt_no_one_could_answer_is_denied_at_once_and_opens_no_item(steered, switch):
+@pytest.mark.parametrize("switch", ["notices", "details", "assistant_replies", "unreadable", "acknowledgements"])
+def test_a_prompt_no_assistant_could_answer_is_denied_at_once_and_opens_no_item(steered, switch):
     if switch == "unreadable":
         settings_path(steered.root).write_text("{")
+    elif switch == "acknowledgements":
+        steered.acknowledged = False
     else:
         write_attention_settings(steered.root, **{switch: False})
     _ask(steered.session, "r1")
@@ -862,19 +868,51 @@ def test_a_prompt_no_one_could_answer_is_denied_at_once_and_opens_no_item(steere
     assert _written(steered.reader)[0]["response"]["response"]["behavior"] == "deny"
 
 
+@pytest.mark.parametrize("opened", ["prompt", "idle", "idle_while_off"])
+def test_a_sessions_items_wait_while_notices_are_off_and_come_back_with_them(steered, opened):
+    _ask(steered.session, "r0")
+    steered.session.handle({"type": "control_cancel_request", "request_id": "r0"})  # a close not yet reported
+    if opened == "prompt":
+        _ask(steered.session, "r1")
+    elif opened == "idle":
+        steered.turn()
+    write_attention_settings(steered.root, notices=False)
+    if opened == "idle_while_off":
+        steered.turn()
+    steered.store.clear()  # as the attention thread does on each pass while notices are off
+    steered.store.tick()
+    item = steered.store._items[0]
+    action, extra = ("allow", {}) if opened == "prompt" else ("message", {"text": "Go on"})
+    assert steered.report()["items"] == [] and steered.reply(item, action, **extra) == "refused"
+    write_attention_settings(steered.root, notices=True)
+    assert steered.actions() == [["allow", "deny"] if opened == "prompt" else ["message"]]
+    assert steered.reply(item, action, **extra) == "applied"
+    assert len(_written(steered.reader)) == 1  # only the reply: nothing was denied meanwhile
+
+
+@pytest.mark.parametrize("tool, action, extra", [
+    ("Bash", "allow", {}), ("AskUserQuestion", "answer", {"answers": [{"question": 0, "option": 1}]}),
+], ids=["allow", "answer"])
+def test_with_details_turned_off_an_allow_or_answer_already_offered_is_refused(steered, tool, action, extra):
+    _ask(steered.session, "r1", tool)
+    item = steered.store._items[0]
+    steered.store.acknowledge([], steered.report()["items"])  # offered while details were on
+    write_attention_settings(steered.root, details=False)
+    assert steered.reply(item, action, offer=False, **extra) == "refused"
+    assert steered.reply(item, "deny", offer=False) == "applied"
+
+
 @pytest.mark.parametrize("tool, tool_input, switches, actions", [
     ("Bash", LS, {}, ["allow", "deny"]),
     ("Bash", {"command": LONG}, {}, ["deny"]),
     ("Bash", CREDENTIAL, {}, ["deny"]),
     ("AskUserQuestion", {"questions": [{**QUESTION[0], "question": "Pick" + " " * 20 + "one"}]}, {}, ["deny"]),
-    ("Bash", LS, {"details": False}, ["deny"]),
-    ("AskUserQuestion", None, {"details": False}, ["deny"]),
     ("Bash", LS, {"replies": False}, ["allow", "deny"]),
     ("Bash", LS, {"replies": False, "assistant_replies": False}, []),
     (None, None, {"details": False}, ["message"]),
     (None, None, {"replies": False, "assistant_replies": False}, []),
-], ids=["whole", "long", "credential", "question_not_whole", "details_off", "question_details_off",
-        "assistants_only", "no_replies", "idle_details_off", "idle_no_replies"])
+], ids=["whole", "long", "credential", "question_not_whole", "assistants_only", "no_replies", "idle_details_off",
+        "idle_no_replies"])
 def test_allow_or_an_answer_needs_details_and_the_whole_prompt_shown(steered, tool, tool_input, switches, actions):
     if tool is None:
         steered.turn()
@@ -1167,6 +1205,7 @@ def reporting(tmp_path, monkeypatch):
     remote, runtime, _, service, ticks, paired, transport, root = _setup(tmp_path)
     write_attention_settings(root, notices=True, details=True, replies=True, assistant_replies=True)
     runtime.attention = AttentionStore(root, switches=lambda: load_attention_settings(root))
+    runtime.attention.sessions_acknowledged = remote.sessions_acknowledged  # as a client made after the store does
     hub = SessionHub()
     runtime.attention.host_sessions(hub)
     job = JobSubmission("s1", "codex", "Look", "research", "research",
@@ -1179,25 +1218,36 @@ def reporting(tmp_path, monkeypatch):
     _state(session, "running")
     _ask(session, "r1")
     yield SimpleNamespace(remote=remote, service=service, worker=paired["worker_id"], transport=transport,
-                          ticks=ticks, job_id=binding["remote_id"], available=available)
+                          ticks=ticks, job_id=binding["remote_id"], available=available, session=session,
+                          reader=reader)
     os.close(reader)
 
 
 def test_a_sessions_items_go_with_its_job_while_hosted_sessions_are_acknowledged(reporting):
-    reporting.remote.sync_attention()
+    remote = reporting.remote
+    remote.sync_attention()
     report = reporting.service.attention(reporting.worker)
     assert report["details_enabled"] is True
     assert [(i["kind"], i["job_id"], i["actions"]) for i in report["items"]] == [
         ("permission", reporting.job_id, ["allow", "deny"])]
-    reporting.available[0] = False
-    reporting.remote.tick()
-    reporting.remote.sync_attention()
+    reporting.available[0] = False  # a re-pin, say
+    remote.tick()
+    remote.sync_attention()
     report = reporting.service.attention(reporting.worker)
     assert report["items"] == [] and "details_enabled" not in report
+    _written(reporting.reader)
+    _ask(reporting.session, "r2")  # denied at once: no assistant would see it
+    assert _written(reporting.reader)[0]["response"]["response"]["behavior"] == "deny"
+    reporting.available[0] = True  # r1 still waits, and comes back
+    remote.tick()
+    remote.sync_attention()
+    report = reporting.service.attention(reporting.worker)
+    assert [(i["kind"], i["job_id"]) for i in report["items"]] == [("permission", reporting.job_id)]
 
 
-@pytest.mark.parametrize("gap", ["asleep", "offline"])
-def test_back_after_a_gap_the_worker_reports_its_items_again(reporting, gap):
+@pytest.mark.parametrize("gap, again", [("asleep", True), ("unreachable", True), ("sync_failed", False)])
+def test_back_after_a_gap_the_service_could_read_as_unseen_the_worker_reports_its_items_again(reporting, gap,
+                                                                                               again):
     remote, transport = reporting.remote, reporting.transport
 
     def reports():
@@ -1207,13 +1257,53 @@ def test_back_after_a_gap_the_worker_reports_its_items_again(reporting, gap):
     assert reports() == 1 and reports() == 1  # the same report goes once
     if gap == "asleep":
         reporting.ticks[0] += 1800  # its monotonic clock stood still meanwhile
-    else:
+    elif gap == "unreachable":
         transport.unreachable = True
-        remote.heartbeat_tick()
+        for _ in range(4):
+            reporting.ticks[0] += 5
+            remote.heartbeat_tick()
         transport.unreachable = False
+    else:
+        transport.reject["job"] = ProtocolError("service_unavailable", 503)
+        remote.sync_tick()  # its heartbeats go on
+        assert remote.state == "offline"
+        reporting.ticks[0] += 5
     assert remote.heartbeat_tick() is True
-    assert reports() == 2 and reports() == 2
+    assert reports() == 1 + again and reports() == 1 + again
     assert reporting.service.attention(reporting.worker)["items"][0]["job_id"] == reporting.job_id
+
+
+def test_a_prompt_after_an_unpair_is_denied_at_once(reporting, tmp_path):
+    from openswap.worker.pairing import Enrollment
+    from openswap.worker.remote_state import ConfiguredRemote
+
+    remote = reporting.remote
+
+    def made(*_a, **_k):
+        remote.runtime.attention.sessions_acknowledged = remote.sessions_acknowledged  # as a new client does
+        return remote
+
+    enrollment = Enrollment(reporting.worker, reporting.transport.key, datetime.now(timezone.utc) + timedelta(days=30))
+    configured = ConfiguredRemote(remote.runtime, client_factory=made, enrollment_loader=lambda _url: enrollment)
+    configured.tick()
+    _ask(reporting.session, "r2")
+    assert len(remote.runtime.attention._items) == 2
+    configure_worker_service(tmp_path / "local", None)  # unpaired, the client not yet dropped
+    _written(reporting.reader)
+    _ask(reporting.session, "r3")
+    assert _written(reporting.reader)[0]["response"]["response"]["behavior"] == "deny"
+    assert len(remote.runtime.attention._items) == 2
+
+
+def test_a_prompt_while_the_service_is_unreachable_opens_an_item_reported_on_reconnect(reporting):
+    reporting.transport.unreachable = True
+    reporting.remote.heartbeat_tick()
+    assert reporting.remote.state == "offline"
+    _ask(reporting.session, "r2")
+    reporting.transport.unreachable = False
+    assert reporting.remote.heartbeat_tick() is True
+    reporting.remote.sync_attention()
+    assert [i["job_id"] for i in reporting.service.attention(reporting.worker)["items"]] == [reporting.job_id] * 2
 
 
 @pytest.mark.parametrize("path", ["renewal", "synchronization"])

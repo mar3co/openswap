@@ -33,9 +33,12 @@ Codex item ends with the Codex process that ran its hooks (the shared
 app-server, ``codex exec`` or the desktop app's), and after 24 hours at most.
 
 A session the worker hosts itself for an assistant (plan 030) gets its items
-from its own events (``session_event``), never from hooks or session files,
-and its replies go to it through its inputs: it is never one of the owner's
-own sessions.
+from its own events (``session_event``), and its replies go to it through its
+inputs: it is never one of the owner's own sessions. Its profile's
+``settings.json`` carries OpenSwap's hooks too; only the sandbox rule
+``(deny network-outbound (remote unix-socket))`` in ``claude_exec.py`` keeps
+them from reaching the worker, so relaxing that rule would report it a second
+time, as one of the owner's.
 """
 
 from __future__ import annotations
@@ -929,6 +932,10 @@ class AttentionStore:
         # Whether the last registration whose capabilities the service accepted took
         # "attention_origin" (set by the remote client): only then can an assistant's reply come.
         self.origin_acknowledged = False
+        # Whether the current registration holds the service's acknowledgements of "attention",
+        # "attention_origin" and "hosted_sessions" (set by the remote client): only then does a
+        # hosted session's prompt open an item.
+        self.sessions_acknowledged = lambda: False
         self._read_codex_answers = codex_answers
         self._codex_seen: dict[str, float] = {}  # Codex log rows already applied, with their times
         self._records: dict[str, list[SessionRecord]] = {}  # by session ID: its live processes' records
@@ -1975,14 +1982,19 @@ class AttentionStore:
         self._settle()
 
     def clear(self) -> None:
-        """Notices were turned off: drop every item without reporting closes."""
+        """Notices were turned off: drop every item of the owner's own sessions,
+        and every close, without reporting them. A hosted session's items stay,
+        unreported: its prompts still wait (it ends at its deadline), and they
+        are reported again once notices are back on."""
         with self._lock:
-            if self._items or self._closed or self._last_message or self._prompted:
-                self._items, self._closed, self._last_message, self._due = [], [], {}, {}
+            hosted = [i for i in self._items if i.job]
+            if len(self._items) > len(hosted) or self._closed or self._last_message or self._prompted:
+                self._items, self._closed, self._last_message, self._due = hosted, [], {}, {}
                 # Hooks are dropped while off: what is known of a turn goes stale.
                 self._prompted, self._local_prompted, self._stopped, self._stop_launch = {}, {}, {}, {}
                 self._due_exit = {}
-                self._attached, self._sent, self._requests = {}, {}, []
+                self._attached, self._requests = {}, []
+                self._sent = {key: sent for key, sent in self._sent.items() if any(i.id == key for i in hosted)}
                 # A reply whose hand-over is unknown stays "sent"; one in hand-over settles there.
                 self._inflight = {r: i for r, i in self._inflight.items() if i not in self._unknown}
                 self._unknown = set()
@@ -2047,16 +2059,21 @@ class AttentionStore:
             self._commit()
 
     def _hosted_prompt(self, event) -> None:
-        """A hosted session's prompt: an item, or denied at once while notices,
-        details or assistant replies are off (or unreadable), as no one could answer it."""
+        """A hosted session's prompt opens an item only while notices, details and
+        assistant replies are on and the current registration holds the
+        service's acknowledgements of "attention", "attention_origin" and
+        "hosted_sessions" (``sessions_acknowledged``), whether or not the service
+        can be reached now. Otherwise it is denied at once and opens no item,
+        even while the owner's own replies are on. Once open, it waits whatever
+        goes off later, until it is answered or the session ends."""
         from openswap.redact import holds_credential
 
         session = self.hosted.get(event.job_id) if self.hosted is not None else None
         if session is None:
             return  # it ends, denying what waits
         switches = self.switches()
-        if not (self._ensure_ready() and switches.readable and switches.notices and switches.details
-                and switches.assistant_replies):
+        if not (self.sessions_acknowledged() and self._ensure_ready() and switches.readable and switches.notices
+                and switches.details and switches.assistant_replies):
             session.deny(event.request_id)
             return
         tool_input = event.tool_input

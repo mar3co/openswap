@@ -122,7 +122,13 @@ returns `lease_lost` while the worker's active claim has an expired lease
 rather than granting another job. Only `heartbeat` counts as liveness; `poll`
 from a worker without a heartbeat in the last 15 seconds returns
 `offline_worker`. All uploads carry the original job epoch; old worker/job
-epochs return `stale_epoch`. A worker whose `heartbeat` or `poll` returns
+epochs return `stale_epoch`. A later registration of the same worker still
+reports `events`, `upload` and `reconcile` for a job an earlier registration
+claimed, with its own worker epoch and the job's epoch. `renew` of such a job
+answers `lease_lost` for a task; for a [hosted
+session](#optional-hosted-sessions-v1-extension) it answers `stale_epoch` until
+the worker reconciled the job, and after that either (OpenTag keeps
+`stale_epoch`, the reference service `lease_lost`). A worker whose `heartbeat` or `poll` returns
 `stale_epoch` has been superseded by a newer registration; it must report
 `offline` and register again before any further mutation. Leases govern
 admission, **not termination of a running job**.
@@ -767,10 +773,10 @@ full items past the 1,500,000-byte body limit, so the worker leaves out the
 The worker sends the report after each registration whose `capabilities` the
 backend accepted with `"attention"`, at once whenever an item opens, is
 published or closes, and within 5 seconds of a switch changing (by local
-fingerprint, like `readiness`). Back after a gap the backend could not see it
-through (offline, or asleep: more than 15 seconds between the `last_seen_at`
-of two heartbeats), it sends the next report even unchanged, so items a
-backend closed meanwhile come back. It runs on a thread of its own, so it never delays heartbeats,
+fingerprint, like `readiness`). Back after a gap the backend could read as
+the Mac unseen (heartbeats failing, or asleep: more than 15 seconds between
+the `last_seen_at` of two heartbeats), it sends the next report even
+unchanged, so items a backend closed meanwhile come back. It runs on a thread of its own, so it never delays heartbeats,
 claims or results. A 404 `unsupported_version` (or 404 `not_found`, from
 reference servers predating this extension) stops it until the next
 registration; other failures are retried every 5 seconds, and logged at
@@ -989,11 +995,13 @@ registration whose `capabilities` the backend acknowledged with it.
   `renew` answering `lease_lost`, until a heartbeat comes. While another job
   holds the Mac's one admission, `renew` answers `lease_lost` and the session
   is not re-admitted. A session job interrupted by a new registration answers
-  `stale_epoch`, which the worker takes as a lost lease for good: it stops
-  that session, and its connection state stays as it was. A revoked Mac's
-  `renew` is refused at authentication (403 `revoked`), like its other calls. A
-  task keeps the rule above (`lease_lost`), and so does a session job once the
-  worker reconciled it.
+  `stale_epoch` until the worker reconciled it, and after that either
+  `stale_epoch` or `lease_lost` (see the fence rule above); the worker takes
+  `stale_epoch` as a lost lease for good: it stops that session, and its
+  connection state stays as it was, since the new registration still reports
+  that job's `events`, `upload` and `reconcile`. A revoked Mac's `renew` is
+  refused at authentication (403 `revoked`), like its other calls. A task keeps
+  the rule above (`lease_lost`).
 - **Report.** The `attention` request gains `details_enabled` (boolean, the
   Mac's **Send details** switch), and an item of a hosted session carries
   `job_id`, the remote job's ID. A backend accepts `job_id` for a session job
@@ -1006,8 +1014,14 @@ registration whose `capabilities` the backend acknowledged with it.
   with `origin`, as before. An `idle` item offers `message`; a prompt offers
   `deny`, and `allow` (a permission) or `answer` (a question) only while
   details are on and the item shows the whole call or every question exactly.
-  A prompt that arrives while the Mac's notices, details or assistant replies
-  are off is denied at once and opens no item. A `message` whose text starts
+  A prompt opens an item only while the Mac's notices, details and assistant
+  replies are on and its registration holds the backend's acknowledgements of
+  `"attention"`, `"attention_origin"` and `"hosted_sessions"`, reachable or
+  not; otherwise it is denied at once and opens no item. Once open, it waits
+  whatever goes off later: with notices off a session's open items go
+  unreported and take no reply, and they are reported again, with the actions
+  the switches allow then, once notices are back on (a turn that ends
+  meanwhile keeps its `idle` item for then). A `message` whose text starts
   with `/` (after any spaces) is refused. A reply that reaches the Mac after
   its session ended, or once it is about to end, is acknowledged
   `item_closed` and never extends it. `superseded` closes a prompt Claude
