@@ -402,6 +402,20 @@ Mechanisms:
 
 Review: cold and concurrency seats (Opus, diff only).
 
+OpenTag lane location (2026-12-08). Task 1's fix round stopped at its first edit. A PreToolUse
+hook refuses writes from this session to any other worktree of the OpenTag repository; adding
+folders doesn't lift it. The OpenSwap lane, another repository, was not affected. OpenTag's tasks
+are a chain (1 → 2 → 3), so they all run in this session's own worktree (`sharp-turing-92f493`):
+- `claude/030-sessions-start` is checked out there;
+- the old lane worktree is detached (branch and commits kept);
+- the Task 2 and Task 3 briefs are updated to create their branches there.
+
+No shell-edit workaround is used. Task 1's fix round resumed (223,688 tokens measured).
+
+Item 5's choice (Task 1): while heartbeats fail and renews succeed, a re-admitted session stays
+interrupted until a heartbeat comes. OpenSwap's reference server keeps it running instead. To
+align in Task 4's next round, or the cleanup wave.
+
 ## Status
 
 - 2026-12-08: mar3co/opentag#524 filed; owner: "start building it".
@@ -431,3 +445,5 @@ Review: cold and concurrency seats (Opus, diff only).
 - 2026-12-08: Task 4 reviewed (five seats, no Critical); mar3co/openswap#272 filed. Task 1 notes amended
   by the pre-dispatch check. Fix round 1 dispatched for Tasks 1 and 4.
 - 2026-12-08: Task 4 fix round 1 done (`d6a38de1`); its two review seats dispatched.
+- 2026-12-08: OpenTag lanes moved into the session's own worktree (sibling-worktree hook); Task 1
+  fix round resumed there.
