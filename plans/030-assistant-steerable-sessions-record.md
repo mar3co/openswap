@@ -636,6 +636,28 @@ Review seats (Opus), the full set for a migration's first review:
 - silent-failure and concurrency;
 - API-surface (the docs Task 3 is written against).
 
+Pre-dispatch check (one Opus pass on `task2-fold-fence.md` and `task5-fix1-notes.md`): three
+Important and two Minor findings. All were adopted, and no re-pass was needed because no ruling
+touches money or entitlement.
+1. A later registration's reconcile confirms only with stop or unlaunched proof. `interrupted`
+   without proof stays unconfirmed, and the job stays claimed under its earlier registration. My
+   first wording ("is confirmed") would have let a reconcile without proof take a still-running
+   session out of K3's reach.
+2. A session item that OpenTag reopens (reported again after notices off, a withdrawn
+   acknowledgement or 30 minutes unseen) wakes the subscribed assistants, as a new item does.
+   Today a reopen wakes no one, so the steering assistant would never learn it can answer
+   again. Lands on OpenTag, as Task 2's second folded item.
+3. The opening rule ignores connectivity: under the same registration, a prompt that arrives
+   while the Mac is offline opens an item that is reported on reconnect (R8).
+4. Minor: a session's `renew` after the later registration reconciled it may answer either
+   `stale_epoch` or `lease_lost`; the doc says so.
+5. Minor: notices off applies no reply; Stop and the deadline still end the session.
+
+Dispatched:
+- Task 2's second commit (both folded items) to its implementer, resumed at 210,838 tokens. It
+  builds its gate database under a new name while the seats read `b613900a`.
+- Task 5's fix round 1 to its implementer, resumed at 271,890 tokens.
+
 ## Status
 
 - 2026-12-08: mar3co/opentag#524 filed; owner: "start building it".
@@ -676,3 +698,4 @@ Review seats (Opus), the full set for a migration's first review:
 - 2026-12-08: Task 5 reviewed (five seats, no Critical); mar3co/openswap#273 and #274 filed. The OpenTag
   fence fix folded into Task 2. Fix round 1 notes written; pre-dispatch check running.
 - 2026-12-08: Task 2 implemented (`b613900a`); its three review seats dispatched.
+- 2026-12-08: pre-dispatch check amended both notes; Task 2's folded items and Task 5's fix round 1 dispatched.
