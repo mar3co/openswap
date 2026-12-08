@@ -463,6 +463,34 @@ Mechanism:
 Review: cold and silent-failure/concurrency (Opus), with the fix diff, the per-function diff and
 the plugins diff.
 
+Task 1 fix round 1 review (cold and concurrency, Opus). No Critical. Findings:
+- **Important, reachable (rare): disconnect and the kill switch skip a session the Mac reconciled
+  as interrupted without stop proof** (OpenSwap's `_abandon` after `cursor_conflict`). It is
+  still running and is left uncancelled (concurrency 1). The cause is the controller's amended
+  "live" set from the pre-dispatch check, which keyed on `interrupted_unseen`.
+- Kill switch versus the iPhone's `approval_start` (`approval_get` locks the Mac before the
+  settings): a deadlock in milliseconds, introduced by round 1's lock-order change (cold 1).
+- A session already stopping is cancelled and audited again by grant end or kill (cold 2; audit
+  and `updated_at` only).
+- Purge versus `tasks_list` lock order: an older deadlock, reproduced, and widened by plan 030
+  (concurrency 2). Recorded in mar3co/opentag#525's body.
+- The re-admission sighting lets a heartbeat-failing Mac's poll claim a task: not reachable with
+  the current OpenSwap client (it polls only after a heartbeat). Filed as mar3co/opentag#527.
+- Minors:
+  - the fenced pgTAP cases miss the epoch check;
+  - a suspension assertion can't fail;
+  - a comment at migration :682 overclaims (to the cleanup wave);
+  - formatting in `contacts.test.ts`.
+
+Convergence ruling: every finding is in code round 1 added, or older, so there is no Task 1
+round 2. Task 1 is settled at `36a5d51f`, validator `10d6a61b`, plugins `b1c5bb5`, all pushed.
+The items are cheap, and Task 2's migration replaces the functions involved (`attention_app_call`
+is Task 2's), so they ride in Task 2's brief as K1–K6 with required outcomes. The migration
+:682 comment goes to the cleanup wave. A pre-dispatch check runs on Task 2's brief, because K3
+changes which sessions are cancelled.
+
+The reviewer's scratch database `opentag_rev_t1` was dropped after the review.
+
 ## Status
 
 - 2026-12-08: mar3co/opentag#524 filed; owner: "start building it".
@@ -496,3 +524,5 @@ the plugins diff.
   fix round resumed there.
 - 2026-12-08: Task 4 settled at `d6a38de1` and pushed (`claude/030-session-host`). Task 5 dispatched.
 - 2026-12-08: Task 1 fix round 1 done (`36a5d51f`, plugins `b1c5bb5`); its two review seats dispatched.
+- 2026-12-08: Task 1 settled at `36a5d51f` and pushed (validator `10d6a61b`, plugins `b1c5bb5`).
+  mar3co/opentag#527 filed. K1–K6 carried into Task 2; its pre-dispatch check is running.
