@@ -658,6 +658,57 @@ Dispatched:
   builds its gate database under a new name while the seats read `b613900a`.
 - Task 5's fix round 1 to its implementer, resumed at 271,890 tokens.
 
+Task 2 review (three Opus seats on `b613900a`). No Critical. The seats confirmed:
+- ownership;
+- the lock order (60 kill/unkill cycles, 120 Tasks-list calls, 240 Stops and 360 heartbeats ran
+  together without a deadlock);
+- Stop;
+- the notice exclusions;
+- the reply budget;
+- holding back replies after a Stop;
+- the state derivation across 13 states.
+
+Dispositions (`task2-fix1-notes.md`):
+1. **`last_answer.text` can be null** (API) and **`last_answer` skips the 24-hour detail rule**
+   (silent-failure). Important, both reachable: Send details turned off mid-session, or an item
+   open over 24 hours. Fix: `last_answer` is null whenever the item's own detail isn't shown.
+2. **Assistants told to read a reason `sessions_get` doesn't show after a Stop** (API; the cold
+   seat's Minor 1). Important: every Stop reaches it. Fix: the refusal says the session is
+   stopping or has ended, and the descriptions name that reason.
+3. **Stop racing the Mac's deletion answers 403 `unauthorized`** (silent-failure). The app reads
+   that as a sign-in that can't be renewed. A narrow race, but the fix is cheap and the round
+   runs anyway. Fix: `not_found`, and a missing job or Mac reads as ended everywhere (the
+   `attention_reply` fail-open Minor rides with it).
+4. **An unseen session reads `working` past its runtime limit** (API I3; the silent-failure
+   observation). Refuted: the Mac enforces the limit with `time.monotonic`, which stops while the
+   Mac sleeps. A Mac asleep past the limit has paused its session, and R8 keeps it going. A
+   switched-off Mac re-registers on boot, which ends the session.
+5. **A session ended by an expired key reads `running` after the Mac reconnects** (cold I1).
+   Refuted as a defect: the session really is still running on the Mac. The reach is also
+   narrow, since rotation keeps an online Mac's key fresh. Doc wording only (M1).
+6. **Minors, riding in the round:** the removed Mac's `close_reason`, the errors table, `job_id`
+   in the list example, the interrupted-then-stopped label, and two tests that can't fail or
+   rest on a fake row.
+7. **`task_detail` reads the Mac unlocked** (silent-failure Minor). No change: one response can
+   be stale, and the next read corrects it.
+
+Pre-dispatch check skipped for this round: no ruling on money or entitlement, the rulings are
+small, and the round's seats verify them. The round went by message to the Task 2 implementer
+(fold rule), while it was finishing the folded items.
+
+Task 2's folded items: commit `230abeeb` (fence and reopen wakes). pgTAP 3,496 assertions, 0
+failed. Mutation checks fail their assertions. The implementer asked a question:
+- **Question:** a reopen wake reuses the item ID as its `webhook-id`, which receivers dedupe on.
+- **Controller ruling (fix notes item 5):** the first wake keeps the item ID as shipped; each
+  reopen wake gets its own ID, stable across retries. The docs tell receivers to "Deduplicate on
+  `webhook-id`", so the same ID would get the reopen dropped. Reopen wakes are new in this
+  branch.
+- The implementer's context measured 335,383 tokens after `230abeeb`. Fix round 1 and item 5 go
+  to it now; any later round goes to a fresh agent.
+
+Task 5 fix round 1: commit `b3f3b0d4`, +192/−49. Full suite 8,359 passed. Review: cold (diff
+only) and silent-failure seats, because items 1–2 touch state shared between threads.
+
 ## Status
 
 - 2026-12-08: mar3co/opentag#524 filed; owner: "start building it".
@@ -699,3 +750,4 @@ Dispatched:
   fence fix folded into Task 2. Fix round 1 notes written; pre-dispatch check running.
 - 2026-12-08: Task 2 implemented (`b613900a`); its three review seats dispatched.
 - 2026-12-08: pre-dispatch check amended both notes; Task 2's folded items and Task 5's fix round 1 dispatched.
+- 2026-12-08: Task 2 reviewed (three seats, no Critical); folded items in `230abeeb`; fix round 1 running. Task 5 fix round 1 done (`b3f3b0d4`); its two seats dispatched.
