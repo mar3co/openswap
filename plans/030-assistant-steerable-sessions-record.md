@@ -709,6 +709,41 @@ failed. Mutation checks fail their assertions. The implementer asked a question:
 Task 5 fix round 1: commit `b3f3b0d4`, +192/−49. Full suite 8,359 passed. Review: cold (diff
 only) and silent-failure seats, because items 1–2 touch state shared between threads.
 
+Task 5 fix-round review (two Opus seats). No Critical. The seats confirmed:
+- no allow without the sender's switch;
+- items kept through notices off, and closed on restart;
+- the acknowledgement check read across threads (a half-updated read can only deny);
+- unpair and re-pair;
+- the heartbeat-gap resend (no needed resend lost);
+- the renew docs against both servers.
+
+Findings:
+1. **A removed Mac still counts as acknowledged** (both seats). The same holds for an attention
+   404 epoch and a CLI re-pair while the old session runs. A new prompt opens an item no report
+   will carry and waits out the 30-minute limit instead of being denied at once. Fails safe (it
+   can never be allowed). A removed Mac can't take other work anyway, and the re-pair is
+   deliberate.
+   **Convergence ruling:** the finding sits in the check this round added, and its effect is a
+   delayed deny on a Mac nobody can steer. Task 5 settles; the fix goes to the cleanup wave:
+   the check also requires a state that isn't final, an epoch whose attention isn't
+   unsupported, and a binding for the session's job.
+2. **Minors, to the cleanup wave:**
+   - `docs/worker-protocol.md:765-767` still says an item that leaves `items` without a close
+     "ended without an answer". Hosted items now come back when notices return.
+   - Pin the reported actions (deny only) of a prompt whose details went off after it opened.
+   - `_attention_sent` can be overwritten by a request in flight across a sleep. This predates
+     plan 030 and isn't realistically reachable; a generation guard is cheap.
+3. **Observation, no change:** an assistant's allow queued at the service in the seconds before
+   a notices-off report lands is applied if notices return within the reply's 10-minute life.
+   This is consistent with the docs and with plan 029's reply life.
+
+Task 5 settled at `b3f3b0d4`, pushed (`claude/030-session-items`).
+
+Cleanup wave, ledger so far:
+- the OpenTag migration's comment at :682 overclaims;
+- the Task 4 and Task 1 Minors already ledgered;
+- Task 5 items 1–2 above.
+
 ## Status
 
 - 2026-12-08: mar3co/opentag#524 filed; owner: "start building it".
@@ -751,3 +786,4 @@ only) and silent-failure seats, because items 1–2 touch state shared between t
 - 2026-12-08: Task 2 implemented (`b613900a`); its three review seats dispatched.
 - 2026-12-08: pre-dispatch check amended both notes; Task 2's folded items and Task 5's fix round 1 dispatched.
 - 2026-12-08: Task 2 reviewed (three seats, no Critical); folded items in `230abeeb`; fix round 1 running. Task 5 fix round 1 done (`b3f3b0d4`); its two seats dispatched.
+- 2026-12-08: Task 5 settled at `b3f3b0d4` and pushed; its two last findings go to the cleanup wave.
