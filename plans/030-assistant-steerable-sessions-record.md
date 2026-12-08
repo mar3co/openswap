@@ -240,3 +240,8 @@ step.
   at once with a switch off, whole-call rule; follow-ups 1,000 characters, named, no `/`; the
   endings table incl. the kill switch and error turns; queued tasks expiring behind a session;
   Claude Code only) and its copy.
+- 2026-12-08: Task 1 (OpenTag, `claude/030-protocol-validator` then `claude/030-sessions-start`
+  from main 27309b26; plugins `claude/030-sessions-start` from 4bbb641) and Task 4 (OpenSwap
+  `claude/030-session-host` from main b9f8b896) dispatched to fresh Opus implementers (briefs
+  `task1-brief.md`, `task4-brief.md` in the session scratchpad). Pre-dispatch ruling check skipped:
+  the briefs transcribe the accepted spec and add no ruling.
