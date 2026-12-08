@@ -267,6 +267,66 @@ Review seats (Opus, diff only): SQL family — cold and silent-failure, given a 
 against each previous definition (`fndiff.py`); portal and plugins family — cold; whole task —
 API-surface lens.
 
+Review (2026-12-08; four Opus seats: SQL cold (CS), SQL silent-failure (SF), portal and plugins
+cold (CT), API-surface (AS)). No Critical. Dispositions:
+- AS1/CT2, assistant can't stop its own session without `jobs:cancel`: Important; owner ruling R11.
+- AS2/CT1, existing `jobs:start` grants gain `sessions_start` without the new copy: not reachable,
+  because production has no live grant with `jobs:start` (read-only query, 2026-12-08). Re-check
+  before the migration merges.
+- CS1/SF1 (kill or suspend trigger versus poll claim and cancels), SF2/CS3 (deadlock with
+  `worker_dispatch_call`), AS3/CS2/SF3 (suspension racing a start): races in milliseconds, but
+  the effects are a Mac whose admission nothing releases and a session in a suspended workspace.
+  The fix is cheap and in code this task added, so they fold into fix round 1 as required
+  outcomes (item 2).
+- SF5, grant end locks Macs for sessions that can never run again: folded (item 3). The older
+  heartbeat behavior behind it is filed as mar3co/opentag#525.
+- CS5/SF4, `attention` acknowledgement not required: folded (item 4).
+- CS4b, re-admission flapping when renew comes before the heartbeat: Important, reachable on wake;
+  folded (item 5). CS4a (claimed or starting re-admitted as `running`): no change (spec).
+- CT3, guidance contradicts the steering flow on hosts without the skill: Important, folded
+  (item 6).
+- CT4, ChatGPT review case: moot under the controller ruling above (item 7).
+- Minors, riding in round 1: AS4 (empty scope list), AS5/CT5 (`switches` doc), AS6 (`job_id` in
+  the `session.attention` event), CT6 (audit doc), SF6 (`OR` operand order), CS6 (tests that
+  can't fail for the reason they claim). AS7 (consent copy over-promises in the harmless
+  direction): no change.
+- Fix round 1 notes: `task1-fix1-notes.md`. A pre-dispatch ruling check (Opus) runs first, because
+  the notes carry R11 (entitlement) and state and error decisions.
+
+#### Task 4 (OpenSwap hosting), implemented 2026-12-08
+
+Commit `b89c7103` on `claude/030-session-host`: 25 files, +1,732/−162 (new `claude_session.py`
+394, `tests/test_worker_sessions.py` 790). Gates per the report: full suite 8,309 passed,
+13 skipped; sessions 28; containment 97; CI runs no lint. Implementer context at hand-back:
+152k tokens.
+
+Interface for Task 5: `runtime.adapters["claude"].sessions` is a `SessionHub` (`subscribe`,
+`get`).
+- Events: `Idle(job_id, last_message)`, `TurnStarted`, `PromptAsked(job_id, request_id,
+  tool_name, tool_input, question)`, `PromptWithdrawn`, `Ended`.
+- `HostedSession` inputs: `message`, `allow`, `deny`, `answer(request_id, positions)`, `stop`.
+
+Implementer's judgment calls, ruled by the controller:
+1. 30 minutes waiting with no finished turn ends `failed` `job_expired`: adopted. There is no
+   answer for `result.md`, and the code is on the closed list.
+2. `requires_action` counts as waiting, but output while in it restarts the clock: adopted.
+3. Each Claude live check's session result decides `sessions`, so a later failing check turns
+   sessions off while tasks keep running: adopted (fails safe).
+4. The reference server's re-admission flips back to interrupted when a renew comes before the
+   heartbeat: it must mirror OpenTag's re-admission once Task 1's fix round 1 settles it (item 5).
+   That goes into Task 4's fix round.
+5. Evidence detail key `account_mode_honoured` renamed `account_mode_honored`: adopted (nothing
+   reads it).
+
+`capabilities` re-sent mid-registration: OpenTag replaces the stored set on every call (checked
+in `worker_protocol_call`), so this works.
+
+Review seats (Opus, diff only), five, because the diff is over 550 lines across two families:
+- host family (`claude_session.py`, launch, containment, lifecycle): cold, silent-failure and
+  concurrency, and containment;
+- protocol family (capabilities, reference server, live check, floor, docs): cold and
+  silent-failure.
+
 ## Status
 
 - 2026-12-08: mar3co/opentag#524 filed; owner: "start building it".
@@ -291,3 +351,5 @@ API-surface lens.
   seats dispatched.
 - 2026-12-08: R11 recorded (starting a session also needs `jobs:cancel`); spec decision 1 and
   the Starting table amended to cite it.
+- 2026-12-08: Task 1 reviewed (four seats, no Critical); fix round 1 notes written; mar3co/opentag#525
+  filed. Task 4 implemented (`b89c7103`); its five review seats dispatched.
