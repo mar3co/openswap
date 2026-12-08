@@ -388,6 +388,20 @@ Dispatched to the same implementer (149,315 tokens measured).
 One review seat wrote throwaway experiment files into Task 4's worktree and deleted them. The
 worktree was checked clean at `b89c7103`.
 
+Task 4 fix round 1: `d6a38de1` (11 files, +339/−104).
+- Full suite: 8,317 passed, 13 skipped.
+- The 12 new or changed tests fail on `b89c7103`.
+- The Edit tool worked in the lane worktree, so the owner's folder access is in place.
+
+Mechanisms:
+- Events go through a per-session outbox with one publisher at a time; `Ended` is queued under
+  the lock that ends the session. `end()` may return before `Ended` is delivered.
+- An unproven stop in the session gate fails the live check, as other gates do.
+- The reference server keeps a re-admitted session running while renews succeed and heartbeats
+  fail. To reconcile with Task 1's choice when the lanes merge.
+
+Review: cold and concurrency seats (Opus, diff only).
+
 ## Status
 
 - 2026-12-08: mar3co/opentag#524 filed; owner: "start building it".
@@ -416,3 +430,4 @@ worktree was checked clean at `b89c7103`.
   filed. Task 4 implemented (`b89c7103`); its five review seats dispatched.
 - 2026-12-08: Task 4 reviewed (five seats, no Critical); mar3co/openswap#272 filed. Task 1 notes amended
   by the pre-dispatch check. Fix round 1 dispatched for Tasks 1 and 4.
+- 2026-12-08: Task 4 fix round 1 done (`d6a38de1`); its two review seats dispatched.
