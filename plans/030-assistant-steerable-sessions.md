@@ -1,7 +1,7 @@
 # OpenSwap feature plan: sessions an assistant starts and steers
 
-Status: DRAFT 2026-12-08, revised after its cold review, for the owner's
-approval. Rulings R1–R10, review dispositions and progress:
+Status: ACCEPTED 2026-12-08 by the owner, with its decisions to confirm and
+its copy. Rulings R1–R10, review dispositions and progress:
 [030-assistant-steerable-sessions-record.md](030-assistant-steerable-sessions-record.md).
 Tracking issue: mar3co/opentag#524. Extends plan 029 (assistant session
 control) and plan 017 (remote tasks); their rules hold except where R1–R10

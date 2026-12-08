@@ -58,8 +58,8 @@ Rejected: notices like the owner's own sessions.
 
 Settled 2026-12-08 (owner: "yes to both, and I can stop it from the app"):
 from the app the owner can stop an assistant-started session and answer its
-prompts in the assistant's place. Read as covering both; to be confirmed with
-the owner in the spec's approval.
+prompts in the assistant's place. Read as covering both; confirmed when the
+owner approved the spec.
 
 ### R5 (2026-12-08): a session ends after 30 minutes waiting
 
@@ -197,3 +197,8 @@ Dispositions, all reflected in the revised spec:
   `plans/030-assistant-steerable-sessions.md`. Next: a cold spec review, then the owner's approval.
 - 2026-12-08: cold spec review; R8–R10 recorded; spec revised (five tasks). Next: the owner's
   approval of the spec, its decisions to confirm and its copy.
+- 2026-12-08: owner: "Approve the spec". Spec ACCEPTED with its seven decisions to confirm (starting
+  needs the three scopes and three switches; a one-time session live check per Mac; prompts denied
+  at once with a switch off, whole-call rule; follow-ups 1,000 characters, named, no `/`; the
+  endings table incl. the kill switch and error turns; queued tasks expiring behind a session;
+  Claude Code only) and its copy.
