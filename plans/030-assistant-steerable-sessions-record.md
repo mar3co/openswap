@@ -491,6 +491,37 @@ changes which sessions are cancelled.
 
 The reviewer's scratch database `opentag_rev_t1` was dropped after the review.
 
+Task 2 pre-dispatch check (Opus, one pass). K1–K6 hold, with two refinements: K1's order is grant
+→ settings → Mac, and K3 lets the Mac prove its own end state. Twelve findings on the brief's
+own items, ruled by the controller (no owner-visible copy changes; each follows an existing
+ruling or existing copy):
+- **A1.** `tasks_list` carries each session row's state, because R7's row shows a state.
+- **A2.** A state table over job facts and open items. Before a session starts and while it
+  stops, the state is null, so the app shows the task's existing labels ("Queued", "Starting",
+  "Stopping"; already shipped copy). `working`, `waiting`, `needs_answer` and `ended` apply once
+  it runs. A job that can never confirm is `ended`.
+- **A3.** The last answer is shown in `waiting` (the open idle item, with Read more) and after
+  `succeeded` (`result.md`); otherwise null. Item detail isn't kept after close (today's privacy
+  rule).
+- **A4.** After Stop, a grant end or any end: replies refused `item_closed`, pending replies never
+  handed out, no actions. This upholds "<assistant> can't continue it".
+- **A5.** Open items are shaped as `item` returns them.
+- **A6.** R10 restated: verdicts on session items are neither counted nor refused.
+- **A7.** Wakes still enqueued (pinned).
+- **A8.** The 30-minute close shows by the next minute.
+- **A9.** `task_stop` accepts sessions only, needs `attention:approvals`, and a repeat is a no-op.
+- **A10.** Session items left out of the portal's `attention_owner_list`, by analogy with R7 (the
+  owner monitors them in the app's Tasks tab).
+- **A11.** Job items don't count in the owner's close-push decision.
+- **Mac side (to Task 5).** After any connectivity gap the worker re-sends its full report, so
+  items closed `unknown` after 30 minutes unseen reopen (R8).
+
+No re-pass: no ruling on money or entitlement changed (A6 restates R10).
+
+Task 2 dispatched to Task 1's implementer, which holds the migration, the lock order and the lane
+database (184,706 tokens measured), on a new branch `claude/030-app-operations` from `36a5d51f`
+in the session's worktree.
+
 ## Status
 
 - 2026-12-08: mar3co/opentag#524 filed; owner: "start building it".
@@ -526,3 +557,4 @@ The reviewer's scratch database `opentag_rev_t1` was dropped after the review.
 - 2026-12-08: Task 1 fix round 1 done (`36a5d51f`, plugins `b1c5bb5`); its two review seats dispatched.
 - 2026-12-08: Task 1 settled at `36a5d51f` and pushed (validator `10d6a61b`, plugins `b1c5bb5`).
   mar3co/opentag#527 filed. K1–K6 carried into Task 2; its pre-dispatch check is running.
+- 2026-12-08: Task 2 brief amended (A1–A11) after its pre-dispatch check; Task 2 dispatched.
