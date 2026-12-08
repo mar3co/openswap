@@ -225,6 +225,35 @@ step.
 
 ### Dispatches
 
+#### Task 1 (OpenTag protocol and start), implemented 2026-12-08
+
+Commits: validator `10d6a61b` (`claude/030-protocol-validator`); migration
+`20261208090000_assistant_sessions_start.sql` and portal `19cce79f` (`claude/030-sessions-start`);
+plugins `cca8e54` (`claude/030-sessions-start`). Diff 1,415 lines (migration 893, about 120
+changed lines against the functions it copies; tests 335). Gates per the report: typecheck, lint
+(0 errors), core 1209, agent 1524, portal 729, scripts 22, pgTAP 57 files / 3,294 assertions
+(new file 133), DB types diff empty, plugins validate and CI shape checks pass. Implementer
+context at hand-back: 353k tokens (under 400k).
+
+Implementer's flagged choices, ruled by the controller:
+- Disconnect copy keeps the existing sentence about approved tasks before the two approved
+  sentences, which appear verbatim: adopted (it adds no claim the copy didn't already make).
+- `attention_item_json` always carries `job_id` (null for the owner's own sessions): adopted;
+  Task 2 and Task 3 consume it, and the Swift decoder ignores unknown keys.
+- ChatGPT review cases: the new `sessions_start` case replaced the `workers_list` one. **Not
+  adopted:** restore `workers_list` and add no session-start case. `jobs_start` (#516) shipped
+  without one, and a start case would make OpenAI's review depend on a Mac that passed the session
+  live check and spend its Claude usage on every reviewer run. It has no behavior effect, so it
+  rides in Task 1's fix round if one runs, otherwise the cleanup wave.
+- Kill or suspend trigger versus the owner's approve path, a possible deadlock that Postgres
+  aborts: sent to the silent-failure seat for a verdict.
+- Re-admission always to `running` (or `cancel_requested`): adopted, as the spec says.
+- `sessions_start` guidance in its tool description, not in the server instructions: adopted.
+
+Review seats (Opus, diff only): SQL family — cold and silent-failure, given a per-function diff
+against each previous definition (`fndiff.py`); portal and plugins family — cold; whole task —
+API-surface lens.
+
 ## Status
 
 - 2026-12-08: mar3co/opentag#524 filed; owner: "start building it".
@@ -245,3 +274,5 @@ step.
   `claude/030-session-host` from main b9f8b896) dispatched to fresh Opus implementers (briefs
   `task1-brief.md`, `task4-brief.md` in the session scratchpad). Pre-dispatch ruling check skipped:
   the briefs transcribe the accepted spec and add no ruling.
+- 2026-12-08: Task 1 implemented (`10d6a61b`, `19cce79f`, plugins `cca8e54`); its four review
+  seats dispatched.
