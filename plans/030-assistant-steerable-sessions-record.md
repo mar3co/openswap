@@ -416,6 +416,32 @@ Item 5's choice (Task 1): while heartbeats fail and renews succeed, a re-admitte
 interrupted until a heartbeat comes. OpenSwap's reference server keeps it running instead. To
 align in Task 4's next round, or the cleanup wave.
 
+Task 4 fix round 1 review (cold and concurrency, Opus). No Critical. Outbox ordering confirmed
+under 300 randomized stress rounds. Findings, all in code round 1 added:
+- Idle after an empty-answer turn repeats the earlier answer (concurrency 3). Important,
+  reachable. It reverses the controller's own round-1 item 5 ruling: `Idle` reports the turn that
+  just finished (None when it had no answer); `result.md` keeps the last non-empty answer.
+- The live check prints "sessions here" when the Mac won't offer them (cold 1). Important,
+  reachable.
+- Not reachable on production:
+  - the reference server's renew for never-launched claims (cold 2);
+  - `stale_epoch` on renew read as offline (cold 3);
+  - a `BaseException` in a listener sticks the outbox (concurrency 1);
+  - the deadline refusal isn't latched (concurrency 2, a millisecond race).
+- Minors: a doc on revocation and a comment.
+
+Convergence ruling: every finding is in code the previous round added, so there is no Task 4
+round 2. Task 4 is settled at `d6a38de1` (pushed). The items are cheap and in files Task 5 builds
+on, so they ride in Task 5's brief as C1–C8 with required outcomes, plus C3 (the reference server
+mirrors Task 1's re-admission choice). Task 5's review seats cover them, and no issues are filed.
+
+Task 5 dispatched (fresh Opus implementer) from `d6a38de1`, worktree `030-session-items`, with
+the Task 4 review's items for Task 5 (whole-call rule and `questions_whole`, request ID types, the
+1,000-character bound, no `details_enabled` before relaying, withheld items without the
+acknowledgement) and C1–C8. Pre-dispatch check skipped: the brief transcribes the spec, and the
+added items carry no ruling on money or entitlement. C1 changes an event's meaning toward what
+the spec already says (the last answer).
+
 ## Status
 
 - 2026-12-08: mar3co/opentag#524 filed; owner: "start building it".
@@ -447,3 +473,4 @@ align in Task 4's next round, or the cleanup wave.
 - 2026-12-08: Task 4 fix round 1 done (`d6a38de1`); its two review seats dispatched.
 - 2026-12-08: OpenTag lanes moved into the session's own worktree (sibling-worktree hook); Task 1
   fix round resumed there.
+- 2026-12-08: Task 4 settled at `d6a38de1` and pushed (`claude/030-session-host`). Task 5 dispatched.
