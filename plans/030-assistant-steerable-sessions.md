@@ -103,7 +103,7 @@ These follow from R1–R10 but change what a refusal means or what the owner
 sees:
 
 1. **Starting needs what steering needs.** `sessions_start` needs
-   `jobs:start`, `sessions:read` and `sessions:reply`, and a Mac with **Tell
+   `jobs:start`, `jobs:cancel` (R11), `sessions:read` and `sessions:reply`, and a Mac with **Tell
    me when a session needs me**, **Send details** and **Replies from
    assistants** on. A session nobody could steer isn't started; `jobs_start`
    stays the way to run a one-shot task. **Only when I'm away from this Mac**
@@ -310,7 +310,7 @@ process as an interactive session on that profile).
 
 | State | `sessions_start` answer |
 | --- | --- |
-| Grant lacks `jobs:start`, `sessions:read` or `sessions:reply` | not listed; a call is `insufficient_scope` |
+| Grant lacks `jobs:start`, `jobs:cancel`, `sessions:read` or `sessions:reply` (R11) | not listed; a call is `insufficient_scope` |
 | Mac acknowledged `origin`, `attention_origin` and `hosted_sessions`; folder offered; switches on | `submitted` with `job_id` |
 | Mac lacks `hosted_sessions` (older OpenSwap, or no session gate for its pin) | `mac_needs_update`, nothing created |
 | Mac registered within 30 seconds, no `capabilities` yet | `offline_worker` (as `jobs_start`) |

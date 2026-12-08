@@ -120,6 +120,19 @@ budget bounds).
 
 Rejected: everything counting, as for other sessions.
 
+### R11 (2026-12-08): starting a session also needs "Stop tasks it asked for"
+
+Owner ruling, from Task 1's review (API-surface and cold seats): a connection could
+hold `jobs:start`, `sessions:read` and `sessions:reply` without `jobs:cancel`, start a
+session, and then be unable to end it; the session would hold the Mac's one admission
+until it had waited 30 minutes (or its runtime limit). Owner: "Must be able to stop".
+`sessions_start` now needs `jobs:cancel` too: four scopes, in the listing, the SQL check,
+the docs and the skill. Supersedes decision 1's three-scope list (the spec is amended to
+cite R11). The consent copy stays as approved.
+
+Rejected: letting the starting assistant stop its own sessions without `jobs:cancel`;
+leaving the gap (the 30-minute end and the app's Stop cover it).
+
 ### Stated to the owner (2026-12-08), no ruling needed
 
 - A worker restart or OpenSwap update ends an open session (`interrupted`).
@@ -276,3 +289,5 @@ API-surface lens.
   the briefs transcribe the accepted spec and add no ruling.
 - 2026-12-08: Task 1 implemented (`10d6a61b`, `19cce79f`, plugins `cca8e54`); its four review
   seats dispatched.
+- 2026-12-08: R11 recorded (starting a session also needs `jobs:cancel`); spec decision 1 and
+  the Starting table amended to cite it.
