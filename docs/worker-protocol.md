@@ -943,9 +943,9 @@ message, and the session then waits for follow-up messages and relays its
 permission prompts as [session attention](#optional-session-attention-v1-extension)
 items, which [replies](#replies) answer.
 
-A worker advertises `"hosted_sessions"` in `capabilities` only while live
-execution for Claude is on from a live check whose session round trip passed
-on the Claude Code pinned now (see [Running jobs live
+A worker advertises `"hosted_sessions"` in `capabilities` only while a Claude
+account is pinned and live execution for Claude is on from a live check whose
+session round trip passed on the Claude Code pinned now (see [Running jobs live
 (Claude)](#running-jobs-live-claude)), and sends `capabilities` again without
 it once that no longer holds. It uses everything below only after a
 registration whose `capabilities` the backend acknowledged with it.
@@ -966,18 +966,25 @@ registration whose `capabilities` the backend acknowledged with it.
   denies its waiting prompts, interrupts it and stops it, so nothing runs after
   that.
 - **Endings.** 30 minutes waiting: `succeeded`, `result.md` being the last
-  finished turn's answer (`failed` `job_expired` when no turn finished). A turn
+  answer a turn finished with (`failed` `job_expired` when none did; an empty
+  answer is none). A turn
   that ends in an error (a usage limit, an API error, output over the stream
   cap): `failed` with that turn's diagnostic. Cancel: `cancelled`. The runtime
   limit: `failed` `runtime_limit_reached`. The worker quitting or updating:
   `cancelled` `worker_disabled`. A crash: `interrupted`. No new diagnostic.
 - **Renew.** A session job that the backend marked `interrupted` only because
-  its worker went unseen (no heartbeat for 15 seconds) returns to the state it
-  had (`cancel_requested` if a cancel arrived meanwhile) when that worker
-  renews it, even with its lease expired: the session kept running. `renew`
-  then answers with that state and a new lease. A task keeps the rule above
-  (`lease_lost`), and so does a session job interrupted by a new registration
-  or a revocation, or once the worker reconciled it.
+  its worker went unseen (no heartbeat for 15 seconds) is re-admitted when the
+  same registration renews it, even with its lease expired: the session kept
+  running. `renew` answers `running` (`cancel_requested` if a cancel arrived
+  meanwhile) with a new lease, and the worker's later calls don't interrupt it
+  again. While another job holds the Mac's one admission, `renew` answers
+  `lease_lost` and the session is not re-admitted. A session job interrupted by
+  a new registration answers `stale_epoch`. A task keeps the rule above
+  (`lease_lost`), and so does a session job interrupted by a revocation or
+  once the worker reconciled it. Whether a re-admitted session whose
+  heartbeats still fail stays `running` while its renews succeed, or stays
+  `interrupted` until heartbeats resume, is the backend's choice; the
+  reference service keeps it `running`.
 - **Report.** The `attention` request gains `details_enabled` (boolean, the
   Mac's **Send details** switch), and an item of a hosted session carries
   `job_id`, the remote job's ID. A backend accepts `job_id` for a session job
@@ -992,8 +999,8 @@ registration whose `capabilities` the backend acknowledged with it.
   message; `session_ended` closes what is open when the job ends.
 
 The reference service accepts `"hosted_sessions"`, stores `mode`, offers a
-session job only to a registration that acknowledged it, and resumes a session
-job on renew as above.
+session job only to a registration that acknowledged it, and re-admits a
+session job on renew as above.
 
 ## Errors, persistence, and operating the reference service
 
@@ -1689,10 +1696,10 @@ job runs in `bypassPermissions` with the shell. Its evidence file is
 `live-check-claude-<UTC>.json`.
 
 **Sessions** ([hosted sessions](#optional-hosted-sessions-v1-extension)) run
-the same way, with two differences in the argv: `--input-format stream-json
+the same way, with two differences: in the argv, `--input-format stream-json
 --permission-prompt-tool stdio` instead of `--permission-prompts none`, so the
-prompts the account's settings would ask about come to the worker, and
-`CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1`, so Claude Code reports when it is
+prompts the account's settings would ask about come to the worker, and in the
+environment, `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1`, so Claude Code reports when it is
 idle, running or waiting for an answer. The job's stdin is a FIFO in its run
 folder (unreachable from the sandbox, like the rest of the backup root) that
 the worker holds open for the session's life; the wrapper starts Claude Code
@@ -1708,8 +1715,10 @@ every gate passed, the Claude live check runs a session round trip in
 `default` mode (its Write prompt is relayed and allowed, then a follow-up
 message is answered) and records it beside the gates as `sessions`. It is not
 one of them: it turns on sessions only, so a Claude Code update that changes
-the session protocol fails it at the next check and leaves tasks running.
-`openswap worker live status --provider claude` says whether sessions are on.
+the session protocol fails it at the next check and leaves tasks running. Only
+a round trip whose stop is unproven fails the whole check, as it does for any
+gate: the account's lease stays held. `openswap worker live status --provider
+claude` says whether the worker offers sessions now.
 
 ### Permissions: the account's own settings
 

@@ -673,8 +673,13 @@ class ClaudeLiveCheck(LiveCheck):
             self.out("… session round trip")
             try:
                 gate.update(self._gate_session(evidence["account"]["identity"]))
-            except Exception as error:  # the session gate never fails the check itself
+            except Exception as error:  # its failure alone leaves tasks on
                 gate["error"] = f"{type(error).__name__}: {str(error)[:200]}"
+            lease = self.leases.read_current()
+            if lease is not None and lease.state != "released":
+                # Its stop is unproven and the account stays held: the check fails, as for any gate.
+                evidence["passed"] = False
+                evidence["errors"]["session round trip"] = "execution_uncertain"
         evidence[SESSION_GATE] = gate
         return evidence
 

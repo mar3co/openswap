@@ -702,7 +702,7 @@ def test_the_wrapper_uses_no_path_lookup_before_release(tmp_path):
 
 def test_an_unknown_in_the_previous_scan_prevents_a_freeze(tmp_path):
     containment, procs, launchd = make(tmp_path)
-    handle = launch(containment, private_dir(tmp_path))
+    launch(containment, private_dir(tmp_path))
     procs.live_unreadable = {66666}
     calls = {"n": 0}
     original = procs.pids

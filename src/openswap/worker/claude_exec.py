@@ -576,7 +576,9 @@ class ClaudeCodeAdapter(CodexExecAdapter):
             if isinstance(usage, dict):
                 state.usage = {k: v for k, v in usage.items() if isinstance(k, str) and type(v) is int}
             answer = answer_of(record)
-            if answer is not None:
+            if answer == "" and state.session is not None:
+                pass  # a session turn without an answer: the previous one stands
+            elif answer is not None:
                 data = answer.encode("utf-8")[:MAX_RESULT_BYTES]
                 try:
                     write_private(state.run_dir / LAST_MESSAGE_FILE, data)

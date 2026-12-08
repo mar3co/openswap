@@ -145,11 +145,11 @@ _HOST_CACHE: dict = {}
 
 
 def sessions_available(backup_root: Path) -> bool:
-    """Whether this Mac may host assistant-steered sessions: Claude live mode is on,
-    from a check whose session gate passed on the Claude Code pinned now."""
+    """Whether this Mac may host assistant-steered sessions: a Claude account is pinned, and
+    Claude live mode is on from a check whose session gate passed on the Claude Code pinned now."""
     from openswap.worker import claude_cli
 
-    if execution_mode(backup_root, "claude") != LIVE:
+    if pinned_provider(backup_root) != "claude" or execution_mode(backup_root, "claude") != LIVE:
         return False
     live = load_live_execution(Path(backup_root), "claude")
     return live.sessions and live.codex_sha256 == claude_cli.pinned_sha256(backup_root)
@@ -325,7 +325,8 @@ def live_status(backup_root: Path, provider: str = "codex") -> dict:
         "codex_sha256": live.codex_sha256,
         "enabled_at": live.enabled_at,
         "checked_accounts": list(live.accounts),
-        "sessions": live.sessions,
+        # Whether the worker offers sessions now (pinned account, binary and check), not the stored opt-in.
+        "sessions": provider == "claude" and sessions_available(backup_root),
         # Opted in from a check that measured older job permissions: off
         # until a new check passes.
         "recheck_needed": live.enabled and live.policy_version != LIVE_POLICY_VERSION,

@@ -942,7 +942,8 @@ def _live_command(root: Path, args) -> int:
         human = f"{printer.mark(True if live else None)} Live tasks ({name}): {'on' if live else 'off'}"
         if live and provider == "claude":
             human += (f"\n{printer.mark(True if status['sessions'] else None)} Sessions an assistant starts: "
-                      + ("on" if status["sessions"] else "off (the live check's session round trip turns them on)"))
+                      + ("on" if status["sessions"] else "off (they need a Claude account pinned and a live check "
+                                                         "whose session round trip passed on the Claude Code pinned now)"))
         if not live:
             human += "\n" + printer.next_step(f"`openswap worker live-check{flag}` to turn them on.")
         _emit(status, args.json, human)

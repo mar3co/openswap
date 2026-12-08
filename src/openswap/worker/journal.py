@@ -683,7 +683,7 @@ class LocalJobStore:
             provider_session_id=row["provider_session_id"], worker_epoch=row["worker_epoch"],
             generation=row["generation"], diagnostic_code=row["diagnostic_code"],
             event_cursor=row["event_cursor"], origin=_origin(row),
-            mode=row["mode"] if "mode" in row.keys() and row["mode"] == SESSION_MODE else None,
+            mode=SESSION_MODE if row["mode"] == SESSION_MODE else None,
         )
 
 

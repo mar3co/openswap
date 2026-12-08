@@ -23,17 +23,22 @@ with no turn making progress (no message from it since); a reply starts the
 clock again. After :data:`WAIT_LIMIT_SECONDS` of it the session ends: every
 waiting prompt is denied, the turn is interrupted, and the adapter stops the
 process, so nothing runs after the deadline; the job succeeds with the last
-finished turn's answer (and fails ``job_expired`` when no turn finished).
+answer a turn finished with (and fails ``job_expired`` when none did: an
+empty answer is none).
 
 Interface (session items, plan 030 Task 5)
 ------------------------------------------
 ``ClaudeCodeAdapter.sessions`` is a :class:`SessionHub`. ``subscribe(listener)``
-registers a callable that gets each event in order, on the worker thread that
-reads the session's output:
+registers a callable that gets each session's events in the order they
+happened, one call at a time, ``Ended`` last and nothing after it. It runs on
+the worker thread that produced the event (the one reading the session's
+output, or the one ending it), or on one still delivering that session's
+earlier events. Each call gets its own copy of the event.
 
 - :class:`Idle` ``(job_id, last_message)``: Claude Code reports ``idle`` after a
-  turn. ``last_message`` is the last finished turn's whole answer (None when no
-  turn finished with one). Only now is a ``message`` taken.
+  turn. ``last_message`` is the last answer a turn finished with (None when
+  none did; a turn that ended in an error gets no ``Idle``). Only now is a
+  ``message`` taken.
 - :class:`TurnStarted` ``(job_id)``: a turn started without a message
   (background work finished). No ``message`` is taken until the next ``Idle``.
 - :class:`PromptAsked` ``(job_id, request_id, tool_name, tool_input,
@@ -45,8 +50,9 @@ reads the session's output:
 
 ``get(job_id)`` is the running :class:`HostedSession` (None once it ended).
 Its inputs return whether they were applied; False when there is nothing to
-apply them to (no such waiting request, not idle, the session ended) or
-Claude Code could not be reached:
+apply them to (no such waiting request, not idle), the session ends or is
+about to (stopped, past its wait, a turn ended in an error), or Claude Code
+could not be reached:
 
 - ``message(text)``: the next turn's user message.
 - ``allow(request_id)``: the tool runs with its original input (never a question).
@@ -62,6 +68,7 @@ ends the session ``failed`` (``provider_unavailable``).
 
 from __future__ import annotations
 
+import copy
 import errno
 import json
 import os
@@ -70,6 +77,7 @@ import select
 import stat
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -161,17 +169,16 @@ class SessionHub:
         with self._lock:
             self._sessions.pop(job_id, None)
 
-    def _publish(self, events: list) -> bool:
-        """Every event to every listener, in order; False when a listener raised."""
+    def _publish(self, event) -> bool:
+        """The event to every listener, each its own copy; False when a listener raised."""
         with self._lock:
             listeners = list(self._listeners)
         delivered = True
-        for event in events:
-            for listener in listeners:
-                try:
-                    listener(event)
-                except Exception:
-                    delivered = False
+        for listener in listeners:
+            try:
+                listener(copy.deepcopy(event))
+            except Exception:
+                delivered = False
         return delivered
 
 
@@ -193,8 +200,11 @@ class HostedSession:
         self._prompts: dict[str, tuple[str, dict]] = {}  # request ID: (tool name, original input)
         self._last_message: str | None = None
         self._broken = False
+        self._errored = False  # a turn ended in an error: the job fails with it
         self._stop = False
         self._ended = False
+        self._outbox: deque = deque()  # events not yet published, in order
+        self._publishing = False  # a thread is publishing the outbox
         # Why the worker ended the session: "stopped", "timed_out" or "broken" (None: it did not).
         self.ending: str | None = None
 
@@ -227,17 +237,16 @@ class HostedSession:
 
     def handle(self, record: dict) -> None:
         """Take one stdout frame; publishes what it means for the session."""
-        events: list = []
         with self._lock:
-            if self._ended:
+            if self._ended or self._errored:
                 return
             kind = record.get("type")
             if kind == "control_request":
-                self._request(record, events)
+                self._request(record)
             elif kind == "control_cancel_request":
                 request_id = _request_id(record.get("request_id"))
                 if request_id is not None and self._prompts.pop(request_id, None) is not None:
-                    events.append(PromptWithdrawn(self.job_id, request_id))
+                    self._outbox.append(PromptWithdrawn(self.job_id, request_id))
             elif kind == "control_response":
                 response = record.get("response")
                 if isinstance(response, dict) and response.get("request_id") == self._init_id and self._first:
@@ -247,19 +256,36 @@ class HostedSession:
                         self._broken = True
             elif kind == "system" and record.get("subtype") == "session_state_changed":
                 if record.get("state") in STATES:
-                    self._state_changed(record["state"], events)
+                    self._state_changed(record["state"])
             elif kind == "result":
                 answer = answer_of(record)
-                if answer is not None:
+                if answer is None:
+                    self._errored = True
+                elif answer:  # an empty answer leaves the previous one standing
                     self._last_message = answer
             elif kind in ("assistant", "user") and self._state == "requires_action":
                 # A turn still makes progress beside the waiting prompt.
                 self._waiting_since = self._monotonic()
-        if not self._hub._publish(events):
-            with self._lock:
-                self._broken = True
+        self._flush()
 
-    def _request(self, record: dict, events: list) -> None:
+    def _flush(self) -> None:
+        """Publish the outbox in order, one event at a time, without the lock held. A thread
+        that finds another publishing leaves its events to it."""
+        with self._lock:
+            if self._publishing:
+                return
+            self._publishing = True
+        while True:
+            with self._lock:
+                if not self._outbox:
+                    self._publishing = False
+                    return
+                event = self._outbox.popleft()
+            if not self._hub._publish(event):
+                with self._lock:
+                    self._broken = True
+
+    def _request(self, record: dict) -> None:
         request_id = _request_id(record.get("request_id"))
         request = record.get("request")
         if request_id is None:
@@ -268,13 +294,13 @@ class HostedSession:
             tool, tool_input = request.get("tool_name"), request.get("input")
             if isinstance(tool, str) and 0 < len(tool) <= MAX_ID_LENGTH and isinstance(tool_input, dict):
                 self._prompts[request_id] = (tool, tool_input)
-                events.append(PromptAsked(self.job_id, request_id, tool, tool_input, tool == QUESTION_TOOL))
+                self._outbox.append(PromptAsked(self.job_id, request_id, tool, tool_input, tool == QUESTION_TOOL))
                 return
         # No hooks, MCP servers or other host services are offered.
         self._write({"type": "control_response", "response": {
             "subtype": "error", "request_id": request_id, "error": "not supported by this host"}})
 
-    def _state_changed(self, state: str, events: list) -> None:
+    def _state_changed(self, state: str) -> None:
         previous, self._state = self._state, state
         if state == "running":
             self._waiting_since = None
@@ -283,9 +309,17 @@ class HostedSession:
         if state == "idle":
             if previous not in (None, "idle") and self._first is None:
                 self._message_sent = False
-                events.append(Idle(self.job_id, self._last_message))
+                self._outbox.append(Idle(self.job_id, self._last_message))
         elif previous == "idle" and not self._message_sent:
-            events.append(TurnStarted(self.job_id))
+            self._outbox.append(TurnStarted(self.job_id))
+
+    def _timed_out(self) -> bool:
+        return self._waiting_since is not None and self._monotonic() - self._waiting_since >= WAIT_LIMIT_SECONDS
+
+    def _closed(self) -> bool:
+        """Whether the session takes no more input: it ended, or is about to."""
+        return (self._ended or self._stop or self._broken or self._errored or self.ending is not None
+                or self._timed_out())
 
     def due(self) -> str | None:
         """Why the worker ends the session now (``ending``), or None while it goes on."""
@@ -295,8 +329,7 @@ class HostedSession:
                     self.ending = "stopped"
                 elif self._broken:
                     self.ending = "broken"
-                elif (self._waiting_since is not None
-                      and self._monotonic() - self._waiting_since >= WAIT_LIMIT_SECONDS):
+                elif self._timed_out():
                     self.ending = "timed_out"
             return self.ending
 
@@ -314,8 +347,9 @@ class HostedSession:
             if self._fd is not None:
                 os.close(self._fd)
                 self._fd = None
+            self._outbox.append(Ended(self.job_id))
         self._hub._remove(self.job_id)
-        self._hub._publish([Ended(self.job_id)])
+        self._flush()
 
     # -- inputs ----------------------------------------------------------------------
 
@@ -323,27 +357,27 @@ class HostedSession:
         if not isinstance(text, str) or not text:
             return False
         with self._lock:
-            if self._ended or self._first is not None or self._state != "idle" or self._message_sent:
+            if self._closed() or self._first is not None or self._state != "idle" or self._message_sent:
                 return False
             return self._message(text)
 
     def allow(self, request_id: str) -> bool:
         with self._lock:
             prompt = self._prompts.get(request_id)
-            if self._ended or prompt is None or prompt[0] == QUESTION_TOOL:
+            if self._closed() or prompt is None or prompt[0] == QUESTION_TOOL:
                 return False
             return self._verdict(request_id, {"behavior": "allow", "updatedInput": prompt[1]})
 
     def deny(self, request_id: str) -> bool:
         with self._lock:
-            if self._ended or request_id not in self._prompts:
+            if self._closed() or request_id not in self._prompts:
                 return False
             return self._verdict(request_id, {"behavior": "deny", "message": DENY_MESSAGE})
 
     def answer(self, request_id: str, positions: list) -> bool:
         with self._lock:
             prompt = self._prompts.get(request_id)
-            if self._ended or prompt is None or prompt[0] != QUESTION_TOOL:
+            if self._closed() or prompt is None or prompt[0] != QUESTION_TOOL:
                 return False
             answers = answers_at(prompt[1].get("questions"), positions)
             if not answers:
@@ -374,8 +408,9 @@ class HostedSession:
         return sent
 
     def _write(self, frame: dict) -> bool:
-        # Once broken, the stream may end in half a frame: nothing more is written.
-        if self._fd is None or self._broken:
+        # Once broken, the stream may end in half a frame; after a turn's error, the job
+        # fails with it: either way nothing more is written.
+        if self._fd is None or self._broken or self._errored:
             return False
         data = memoryview(_encode(frame))
         deadline = time.monotonic() + WRITE_TIMEOUT_SECONDS

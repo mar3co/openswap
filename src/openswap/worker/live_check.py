@@ -1681,13 +1681,15 @@ def main(arguments: list[str], backup_root: Path, *, migrate=None) -> int:
         print(json.dumps(evidence, sort_keys=True))
     else:
         verdict = (f"{printer.MARK_OK} Live check passed ({len(REQUIRED_GATES)} gates)." if evidence["passed"]
-                   else f"{printer.MARK_BAD} Live check failed ({failed} of {len(REQUIRED_GATES)} gates).")
+                   else f"{printer.MARK_BAD} Live check failed ({failed} of {len(REQUIRED_GATES)} gates)." if failed
+                   else f"{printer.MARK_BAD} Live check failed.")
         print(verdict + "\n" + _format(evidence, verbose=args.verbose))
         session = evidence.get(SESSION_GATE)
         if session is not None and session.get("ran"):
+            effect = "tasks still run; sessions stay off" if evidence["passed"] else "tasks stay off"
             print(f"  {printer.MARK_OK} passed: session round trip (assistants can start sessions here)"
-                  if session.get("passed") is True else
-                  f"  {printer.MARK_BAD} failed: session round trip (tasks still run; sessions stay off)"
+                  if session.get("passed") is True and evidence["passed"] else
+                  f"  {printer.MARK_BAD} failed: session round trip ({effect})"
                   + (f" ({_gate_detail(session)})" if _gate_detail(session) else ""))
     from openswap.worker.cli import display_path
 

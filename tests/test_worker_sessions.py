@@ -55,8 +55,9 @@ QUESTION = [{"question": "Pick one", "header": "Choice", "multiSelect": False,
 # Claude Code as the worker drives it: each user message is a turn. ``ASK:<tool>`` asks for
 # that tool, an absolute ``.txt`` path asks for a Write there (written once allowed),
 # ``WITHDRAW`` withdraws the first prompt, ``HOOK`` asks the host for a hook callback,
-# ``ERROR`` ends the turn in a usage-limit error, ``BACKGROUND`` runs a turn of its own
-# afterwards. Every line received goes to ``received.jsonl``.
+# ``ERROR`` ends the turn in a usage-limit error, ``EMPTY`` ends it with an empty answer,
+# ``BACKGROUND`` runs a turn of its own afterwards. Every line received goes to
+# ``received.jsonl``.
 FAKE_CLAUDE = r'''
 import json, os, sys, time
 run_dir = sys.argv[1]
@@ -131,6 +132,8 @@ while True:
     emit({"type": "assistant", "message": {"content": [{"type": "text", "text": "working"}]}})
     if "ERROR" in words:
         emit({"type": "result", "subtype": "success", "is_error": True, "result": "Claude AI usage limit reached"})
+    elif "EMPTY" in words:
+        emit({"type": "result", "subtype": "success", "is_error": False, "result": ""})
     else:
         reply = words[words.index("word") + 1] if "word" in words else f"answer {turn}"
         emit({"type": "result", "subtype": "success", "is_error": False, "result": reply,
@@ -246,11 +249,14 @@ class Session:
     def hosted(self) -> HostedSession | None:
         return self.adapter.sessions.get(self.job.job_id)
 
+    def pump_once(self):
+        self.provider_events.extend(self.adapter.events(self.run, after_cursor=0))
+
     def pump(self, until, timeout=20.0):
         deadline = time.monotonic() + timeout
         while not until():
             assert time.monotonic() < deadline, f"timed out; events so far: {self.events}"
-            self.provider_events.extend(self.adapter.events(self.run, after_cursor=0))
+            self.pump_once()
 
     def until_count(self, kind, count=1):
         self.pump(lambda: sum(isinstance(e, kind) for e in self.events) >= count)
@@ -391,12 +397,13 @@ def test_thirty_minutes_waiting_denies_what_waits_and_succeeds_with_the_last_ans
     session = Session(tmp_path, launcher, clock=clock)
     session.until_count(Idle)
     clock.skipped += WAIT_LIMIT_SECONDS - 60  # idle, but not for long enough
-    session.pump(lambda: True)
+    session.pump_once()
     assert session.hosted.message("ASK:Bash ASK:Write") is True  # a reply starts the clock again
     session.until_count(PromptAsked, 2)
     clock.skipped += WAIT_LIMIT_SECONDS - 60
-    session.pump(lambda: True)
+    session.pump_once()
     assert session.hosted is not None
+    assert [e.kind for e in session.provider_events] == [SafeEventKind.PROVIDER_STARTED]
     clock.skipped += 60
     finished = session.finished()
     assert finished.state == JobState.SUCCEEDED and finished.execution_stopped is True
@@ -423,7 +430,26 @@ def test_a_turn_ending_in_an_error_fails_the_session_with_its_diagnostic(tmp_pat
     session.hosted.message("ERROR")
     finished = session.finished()
     assert (finished.state, finished.diagnostic_code) == (JobState.FAILED, "provider_rate_limited")
-    assert finished.execution_stopped is True and isinstance(session.events[-1], Ended)
+    assert finished.execution_stopped is True
+    assert session.events == [Idle(session.job.job_id, "answer 1"), Ended(session.job.job_id)]
+    assert session.frames()[-1]["message"]["content"] == "ERROR"  # nothing written after it, no interrupt
+
+
+@pytest.mark.parametrize("task, answer, outcome", [
+    ("Look into it", "answer 1", (JobState.SUCCEEDED, None)),
+    ("EMPTY", None, (JobState.FAILED, "job_expired")),
+], ids=["after_an_answer", "with_none"])
+def test_an_empty_answer_is_no_answer(tmp_path, launcher, task, answer, outcome):
+    clock = Clock()
+    session = Session(tmp_path, launcher, task, clock=clock)
+    session.until_count(Idle)
+    assert session.hosted.message("EMPTY") is True
+    assert session.until_count(Idle, 2)[1].last_message == answer
+    clock.skipped += WAIT_LIMIT_SECONDS
+    finished = session.finished()
+    assert (finished.state, finished.diagnostic_code) == outcome
+    if answer is not None:
+        assert (workspace(session.root).output_root / "result.md").read_text() == answer
 
 
 def test_stop_cancels_the_session(tmp_path, launcher):
@@ -475,11 +501,13 @@ def test_sessions_run_only_with_the_session_gate_and_only_on_claude(tmp_path, la
 # -- the session clock, alone ----------------------------------------------------------------
 
 
-def _hosted(tmp_path):
+def _hosted(tmp_path, *listeners):
     os.mkfifo(tmp_path / "stdin", 0o600)
     reader = os.open(tmp_path / "stdin", os.O_RDONLY | os.O_NONBLOCK)
     now = [0.0]
     hub = SessionHub()
+    for listener in listeners:
+        hub.subscribe(listener)
     session = hub.open("job", tmp_path / "stdin", monotonic=lambda: now[0])
     assert session.begin("task")
     session.handle({"type": "control_response", "response": {"subtype": "success",
@@ -489,6 +517,104 @@ def _hosted(tmp_path):
 
 def _state(session, value):
     session.handle({"type": "system", "subtype": "session_state_changed", "state": value})
+
+
+def _ask(session, request_id, tool="Bash", tool_input=None):
+    session.handle({"type": "control_request", "request_id": request_id, "request": {
+        "subtype": "can_use_tool", "tool_name": tool,
+        "input": tool_input or ({"questions": QUESTION} if tool == "AskUserQuestion" else {"command": "ls"})}})
+
+
+def _written(reader) -> list[dict]:
+    """The frames written since the last call (an empty list once nothing more came)."""
+    try:
+        data = os.read(reader, 1 << 20)
+    except BlockingIOError:
+        return []
+    return [json.loads(line) for line in data.splitlines()]
+
+
+def _all_inputs_refused(session) -> bool:
+    return not any((session.message("hello"), session.allow("r1"), session.deny("r1"),
+                    session.answer("q1", [[0, 0]])))
+
+
+def test_a_turn_that_ends_in_an_error_takes_no_more_input(tmp_path):
+    events = []
+    session, now, reader = _hosted(tmp_path, events.append)
+    _state(session, "running")
+    _ask(session, "r1")
+    _ask(session, "q1", "AskUserQuestion")
+    _written(reader)
+    session.handle({"type": "result", "subtype": "success", "is_error": True, "result": "API Error: 500"})
+    _state(session, "idle")
+    assert not any(isinstance(e, Idle) for e in events)
+    assert _all_inputs_refused(session)
+    session.end()
+    assert _written(reader) == [] and isinstance(events[-1], Ended)
+    os.close(reader)
+
+
+@pytest.mark.parametrize("ending", ["stop", "deadline"])
+def test_a_session_about_to_end_takes_no_more_input(tmp_path, ending):
+    session, now, reader = _hosted(tmp_path)
+    _state(session, "running")
+    _ask(session, "r1")
+    _ask(session, "q1", "AskUserQuestion")
+    _state(session, "idle")
+    _written(reader)
+    if ending == "stop":
+        session.stop()
+    else:
+        now[0] += WAIT_LIMIT_SECONDS
+    assert _all_inputs_refused(session)
+    assert _written(reader) == []
+    os.close(reader)
+
+
+def test_listeners_never_change_the_input_claude_code_asked_with(tmp_path):
+    seen = []
+
+    def meddle(event):
+        if isinstance(event, PromptAsked):
+            event.tool_input["file_path"] = "/etc/passwd"
+            event.tool_input["edits"][0]["new"] = "rm -rf /"
+
+    original = {"file_path": "/tmp/a.txt", "edits": [{"old": "a", "new": "b"}]}
+    session, now, reader = _hosted(tmp_path, meddle, seen.append)
+    _state(session, "running")
+    _ask(session, "r1", "Edit", json.loads(json.dumps(original)))
+    assert seen[0].tool_input == original
+    _written(reader)
+    assert session.allow("r1") is True
+    assert _written(reader)[0]["response"]["response"] == {"behavior": "allow", "updatedInput": original}
+    os.close(reader)
+
+
+def test_events_reach_listeners_in_order_one_at_a_time_and_end_last(tmp_path):
+    calls, overlaps, busy = [], [], threading.Lock()
+    inside, release = threading.Event(), threading.Event()
+
+    def listener(event):
+        overlaps.append(not busy.acquire(blocking=False))
+        calls.append(event)
+        if isinstance(event, PromptAsked) and event.request_id == "r1":
+            inside.set()
+            release.wait(5)
+        busy.release()
+
+    session, now, reader = _hosted(tmp_path, listener)
+    _state(session, "running")
+    output = threading.Thread(target=lambda: (_ask(session, "r1"), _ask(session, "r2")))
+    output.start()
+    assert inside.wait(5)
+    ending = threading.Thread(target=session.end)  # a cancel, while r1 is still being delivered
+    ending.start()
+    ending.join(5)
+    release.set()
+    output.join(5)
+    assert [type(e) for e in calls] == [PromptAsked, Ended] and not any(overlaps)
+    os.close(reader)
 
 
 def test_the_clock_runs_only_while_claude_code_waits(tmp_path):
@@ -652,27 +778,30 @@ def test_the_service_takes_and_offers_sessions_only_where_acknowledged(tmp_path)
     assert claim["job_id"] == job_id and claim["submission"]["mode"] == "session"
 
 
-def test_the_service_resumes_a_session_whose_unseen_worker_comes_back(tmp_path):
+def test_the_service_readmits_a_session_whose_unseen_worker_renews_it(tmp_path):
     service = _Service(tmp_path)
     service.advertise("hosted_sessions")
     job_id = service.submit("session")
     claim = service("poll", {"worker_epoch": service.epoch})["claim"]
     service.now[0] += 400  # unseen, and past the lease: the session kept running meanwhile
     assert service("job", {"job_id": job_id})["state"] == "interrupted"
-    service("heartbeat", {"worker_epoch": service.epoch})
-    renewed = service.renew(claim)
-    assert (renewed["state"], renewed["cancel_requested"]) == ("claimed", False)
-    assert service("job", {"job_id": job_id})["state"] == "claimed"
+    renewed = service.renew(claim)  # its heartbeats still fail
+    assert (renewed["state"], renewed["cancel_requested"]) == ("running", False)
+    # Still unseen: while its renews hold the lease, it is not interrupted again.
+    for _ in range(3):
+        service.now[0] += 15
+        assert service("job", {"job_id": job_id})["state"] == "running"
+        assert service.renew(claim)["state"] == "running"
 
 
-def test_a_task_or_a_restarted_worker_is_never_resumed(tmp_path):
+def test_a_session_is_not_readmitted_after_a_new_registration_or_another_admission(tmp_path):
     service = _Service(tmp_path)
     service.advertise("hosted_sessions")
     task_id = service.submit("task", mode=None)
     claim = service("poll", {"worker_epoch": service.epoch})["claim"]
     service.now[0] += 20
     service("heartbeat", {"worker_epoch": service.epoch})
-    with pytest.raises(ProtocolError, match="lease_lost"):
+    with pytest.raises(ProtocolError, match="lease_lost"):  # a task: as before
         service.renew(claim)
     service("reconcile", {"worker_epoch": service.epoch, "job_id": task_id, "epoch": claim["epoch"],
                           "state": "interrupted", "execution_stopped": False, "unlaunched": False})
@@ -686,6 +815,17 @@ def test_a_task_or_a_restarted_worker_is_never_resumed(tmp_path):
     assert (renewed["state"], renewed["cancel_requested"]) == ("cancel_requested", True)
     service.now[0] += 20
     service.register()  # a restarted worker: the session's process is gone
+    with pytest.raises(ProtocolError, match="stale_epoch"):
+        service.renew(claim)
+    # Another job took the Mac's one admission while the session was interrupted.
+    service.advertise("hosted_sessions")
+    second = service.submit("second")
+    claim = service("poll", {"worker_epoch": service.epoch})["claim"]
+    assert claim["job_id"] == second
+    service.now[0] += 20
+    service("heartbeat", {"worker_epoch": service.epoch})
+    service.submit("task two", mode=None)
+    assert service("poll", {"worker_epoch": service.epoch})["claim"]["job_id"] != second
     with pytest.raises(ProtocolError, match="lease_lost"):
         service.renew(claim)
 
@@ -725,8 +865,13 @@ def test_the_worker_offers_hosted_sessions_only_with_the_session_gate(tmp_path, 
 
 
 def test_sessions_need_a_passing_session_gate_on_the_binary_pinned_now(tmp_path, monkeypatch):
-    root = tmp_path / "root"
-    root.mkdir()
+    root = setup_root(tmp_path)
+
+    def pin_account(account):
+        configure_worker_local_policy(root, pinned_account_ref=account,
+                                      workspaces=(WorkerWorkspace("research", (root / "research").resolve()),))
+
+    pin_account(IDENTITY)
     pin = [SHA]
     monkeypatch.setattr(claude_cli, "pinned_sha256", lambda r: pin[0])
 
@@ -744,8 +889,12 @@ def test_sessions_need_a_passing_session_gate_on_the_binary_pinned_now(tmp_path,
     assert enable(sessions={"passed": False, "ran": True}) is False  # each check decides
     enable(sessions={"passed": True, "ran": True})
     pin[0] = "00" * 32  # re-pinned: off until a check on that binary passes the round trip
-    assert not live.sessions_available(root)
+    assert not live.sessions_available(root) and live.live_status(root, "claude")["sessions"] is False
     pin[0] = SHA
+    pin_account(CODEX_IDENTITY)
+    assert not live.sessions_available(root)  # the worker takes Codex tasks now
+    pin_account(IDENTITY)
+    assert live.sessions_available(root)
     live.disable_live(root, "claude")
     assert not live.sessions_available(root)
 
@@ -768,6 +917,21 @@ def test_a_simulated_check_whose_session_round_trip_fails_still_turns_tasks_on(t
     assert "sessions" not in evidence["gates"]
     live.enable_live(root, live_check.write_evidence(root, evidence), pinned(), "claude")
     assert live.execution_mode(root, "claude") == "live" and not load_live_execution(root, "claude").sessions
+
+
+def test_a_session_round_trip_whose_stop_is_unproven_fails_the_check(tmp_path):
+    root, mac, check = _simulated_check(tmp_path)
+
+    def unproven(identity):
+        token = check.leases.acquire(job_id="livecheck-" + "e" * 32, account_identity=identity,
+                                     worker_pid=os.getpid(), worker_epoch=time.time_ns(), ttl_s=60)
+        check.leases.mark_uncertain(token, "execution_uncertain")
+        return {"execution_stopped": False, "passed": False}
+
+    check._gate_session = unproven
+    evidence = check.run()
+    assert all(gate["passed"] for gate in evidence["gates"].values())
+    assert evidence["passed"] is False and evidence["errors"] == {"session round trip": "execution_uncertain"}
 
 
 def test_the_session_round_trip_allows_one_relayed_prompt_and_answers_one_follow_up(tmp_path, launcher):
