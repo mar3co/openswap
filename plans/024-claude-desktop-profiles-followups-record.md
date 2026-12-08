@@ -10,6 +10,10 @@ Follow-up to #144 (merged as 0b4fd90). This covers issues #145, #146, #148 and #
 - 2026-10-28, controller: for #146, the refresh goes only through `engine.consume_backup_grant`, never `freshen_backup` or a direct refresh. A transient failure ends in the existing needs-attention state, with no automatic retry. A token that proves to be another account ends in "mismatch", and the slot is never overwritten.
 - 2026-10-28, controller: for #145, detection and notice only. After a loss, no automatic claim happens until the user chooses Reconnect sign-in.
 
+- 2026-12-08, user: when Claude takes `claude://` back after OpenSwap held it, OpenSwap asks macOS for it again once per Claude version, which means one consent prompt per Claude update. A declined prompt, or a second takeover on the same Claude version, pauses with a notice as before. Why: the logs showed Claude taking the handler at its Dec 3 14:33 update relaunch, while ordinary launches on Nov 29 and Dec 1 left it held. Under the never-claim-again rule, routing stayed off from Dec 3 to Dec 8, and an Exa connector callback started in one profile reached another. For takeovers on a new Claude version, this supersedes the two #145 rulings here and below ("no automatic claim until Reconnect sign-in").
+- 2026-12-08, user: while sign-in is paused, OpenSwap explains the pause again when a second Claude profile opens, not just once per run. This extends #150 (a persisted pause is silent after a restart).
+- 2026-12-08, controller: "after a Claude update" means the version differs from the one recorded at OpenSwap's last successful claim. If no version is recorded (OpenSwap has held the links since before this change, or the version can't be read), the takeover is reported, not asked back. "A second profile opens" means fewer than two of the Claude processes seen at the last check are still among those open now. So reopening profiles one by one, choosing an open profile, or a second check for the same launch does not repeat the alert.
+
 - 2026-10-28, user: #145 early takeover. If Claude takes the handler back before the 2 s check, after OpenSwap held it in this run, OpenSwap behaves as for a late takeover: one notice, then a pause, and no automatic claim or consent prompt until Reconnect sign-in. A first claim in a run still happens. This supersedes the behavior pinned by `test_new_claude_instance_registering_again_reconnects_after_startup`.
 
 ## Pre-dispatch ruling check
@@ -233,3 +237,16 @@ Required outcomes:
 - Codex review on #152, P1 (Important): W1 made a held handler that reads as missing claim again, which can show the consent prompt with no user action. Fixed in a52f5b0: it now waits, and the ownership check keeps checking until the owner resolves. Cold seat: no Critical. The remaining "wait has no bound" finding is added to #151.
 - The changelog entry was added at the user's request (aa97ef4, c11ee12). A cold seat corrected two overclaims: browser sign-in for new accounts, and asking for the profile on non-Google links.
 - 2026-10-28, user: the leftover helper branches (lane-a..d, worktree-agent-*) and their worktrees were deleted, after confirming their commits are on main or this branch.
+
+## 2026-12-08: ask for links back after a Claude update
+
+Review dispositions (cold and silent-failure seats on Opus, first round):
+- Cold, Important: the first loss after install asked for the links back with no Claude update (no version was recorded yet, and the test fixture hid that). Fixed: the version is recorded on every successful claim. A missing version is reported.
+- Cold and silent, Important: the paused-while-shared alert repeated when an open profile was chosen from the menu, and could show twice for one launch. Fixed by remembering the open Claude processes.
+- Silent, Important (product): reopening N profiles after an update showed N−1 alerts. Fixed to match the user's wording, "when a second profile opens" (controller ruling above).
+- Silent, Minor: a failed Claude version read was not logged. Fixed (`claude_version_unavailable`).
+- Cold, Minor: `claim_step` rows with inputs that can't reach it, and duplicated coverage. Rows dropped and tests merged.
+- Re-review (one cold seat on the fix round, Opus), Important, ruled by design: a declined or failed claim with two or more Claude instances open shows PAUSED, and the wrong-profile alert does not follow for those same instances. The user is told at the moment of the decline, and the agreed rule is "when a second profile opens".
+- Re-review, Minor: the version mark in `_lost` was pinned by no test. Kept, because it is the once-per-version bound when the handler comes back without a claim. Now pinned by a test.
+- Re-review, Minor: a `claim_step` test name claimed update coverage. Renamed back. No further seat, since this round's changes were Minors only and the review loop converged.
+- Cold, related, not adopted: a reclaim does not check that the new owner is Claude.app. Since versions are recorded at claim time, a takeover by another router or OpenSwap build on the same Claude version is reported. Only a takeover after a Claude update asks back, once per version, and the user can decline.

@@ -6,7 +6,8 @@ from unittest.mock import Mock, call
 import pytest
 
 from openswap.claude_desktop_links import (
-    DesktopSignInLinks, MAX_AGE, OWNERSHIP_CHECK, OWNERSHIP_LOST, PAUSED, RECHECK, SETUP_FAILED, RESTORE_TIMEOUT, claim_step, link_route, ordinary_link, ownership_lost)
+    DesktopSignInLinks, MAX_AGE, OWNERSHIP_CHECK, OWNERSHIP_LOST, PAUSED, RECHECK, SETUP_FAILED, SHARED_PAUSED, RESTORE_TIMEOUT,
+    claim_step, link_route, ordinary_link, ownership_lost)
 from tests.test_claude_desktop_signin import GOOGLE, MAGIC, SSO
 
 
@@ -19,6 +20,9 @@ class Native:
         self.denied = False
         self.requests = []
         self.forward = Mock()
+        self.version = '1'
+        self.claimed = None
+        self.running = {1}
 
     def current(self): return self.owner
     def previous(self): return self.saved
@@ -26,6 +30,10 @@ class Native:
     def paused(self): return self.denied
     def pause(self, value): self.denied = value
     def set_handler(self, path, callback): self.requests.append((path, callback))
+    def claude_version(self): return self.version
+    def claimed_version(self): return self.claimed
+    def mark_claimed(self, version): self.claimed = version
+    def instances(self): return frozenset(self.running)
     def respond(self, ok):
         path, callback = self.requests[-1]
         if ok: self.owner = path
@@ -104,7 +112,7 @@ def test_denied_permission_stays_paused_until_explicit_retry(env):
     assert e.error.call_count == 1
 
 
-def test_new_claude_instance_registering_again_is_reported_not_reclaimed_to_avoid_repeated_prompts(env):
+def test_claude_taking_the_handler_again_on_the_same_version_is_reported_not_reclaimed(env):
     e = env
     claim(e)
     e.native.owner = e.native.saved
@@ -831,25 +839,28 @@ def test_ownership_is_lost_only_when_a_held_handler_is_taken_while_needed(held, 
                           current=current, application=OPENSWAP) is lost
 
 
-@pytest.mark.parametrize('current, held, reconnecting, paused, noticed, step', [
-    (OPENSWAP, None, False, False, False, 'held'),
-    (OPENSWAP, True, True, False, False, 'held'),
-    (OPENSWAP, None, False, True, False, 'held'),
-    (CLAUDE, None, False, False, False, 'claim'),
-    (CLAUDE, False, False, False, False, 'claim'),
-    (CLAUDE, True, True, False, False, 'claim'),
-    (None, True, True, False, False, 'claim'),
-    (CLAUDE, True, False, False, False, 'lost'),
-    (None, True, False, False, False, 'wait'),
-    (None, None, False, False, False, 'claim'),
-    (CLAUDE, None, False, True, False, 'notice'),
-    (None, None, False, True, False, 'notice'),
-    (CLAUDE, True, True, True, False, 'notice'),
-    (CLAUDE, None, False, True, True, 'paused'),
-    (CLAUDE, True, True, True, True, 'paused')])
-def test_only_reconnect_claims_a_handler_taken_after_it_was_held(current, held, reconnecting, paused, noticed, step):
+@pytest.mark.parametrize('current, held, reconnecting, paused, noticed, shared, step', [
+    (OPENSWAP, None, False, False, False, False, 'held'),
+    (OPENSWAP, True, True, False, False, False, 'held'),
+    (OPENSWAP, None, False, True, False, False, 'held'),
+    (OPENSWAP, None, False, True, True, True, 'held'),
+    (CLAUDE, None, False, False, False, False, 'claim'),
+    (CLAUDE, False, False, False, False, False, 'claim'),
+    (CLAUDE, True, True, False, False, False, 'claim'),
+    (None, True, True, False, False, False, 'claim'),
+    (CLAUDE, True, False, False, False, False, 'lost'),
+    (None, True, False, False, False, False, 'wait'),
+    (None, None, False, False, False, False, 'claim'),
+    (CLAUDE, None, False, True, False, False, 'notice'),
+    (None, None, False, True, False, False, 'notice'),
+    (CLAUDE, True, True, True, False, False, 'notice'),
+    (CLAUDE, None, False, True, True, False, 'paused'),
+    (CLAUDE, True, True, True, True, False, 'paused'),
+    (CLAUDE, None, False, True, True, True, 'notice'),
+    (None, True, True, True, True, True, 'notice')])
+def test_only_reconnect_claims_a_handler_taken_after_it_was_held(current, held, reconnecting, paused, noticed, shared, step):
     assert claim_step(current=current, application=OPENSWAP, held=held, reconnecting=reconnecting,
-                      paused=paused, noticed=noticed) == step
+                      paused=paused, noticed=noticed, shared=shared) == step
 
 
 def take_over(e):
@@ -1058,6 +1069,129 @@ def test_a_pause_from_an_earlier_run_is_explained_once_and_never_claims(env, sta
         relaunch(e)
     assert e.native.requests == []
     assert e.error.call_args_list == ([((PAUSED,),)] if notice else [])
+
+
+@pytest.mark.parametrize('takeover', ['at_launch', 'later'])
+def test_a_claude_update_that_takes_the_handler_is_asked_back_once_per_version(env, takeover):
+    e = env
+    claim(e)
+    e.native.version = '2'
+    e.native.owner = e.native.saved
+    if takeover == 'at_launch':
+        e.native.launched()
+        e.now[0] += 3
+        e.router.poll()
+    else:
+        e.now[0] += OWNERSHIP_CHECK
+        e.router.poll()
+    e.now[0] += 3
+    e.router.poll()
+    assert [path for path, _ in e.native.requests] == [e.native.application] * 2
+    e.native.respond(True)
+    e.router.poll()
+    assert e.native.claimed == '2'
+    assert not e.native.paused()
+    e.error.assert_not_called()
+    take_over(e)
+    for _ in range(3):
+        relaunch(e)
+    assert len(e.native.requests) == 2
+    e.error.assert_called_once_with(OWNERSHIP_LOST)
+    assert e.native.paused()
+
+
+def test_a_handler_returned_before_the_update_prompt_still_counts_as_asked_for_that_version(env):
+    e = env
+    claim(e)
+    e.native.version = '2'
+    take_over(e)
+    e.native.owner = e.native.application
+    e.now[0] += 3
+    e.router.poll()
+    take_over(e)
+    e.now[0] += 3
+    e.router.poll()
+    assert len(e.native.requests) == 1
+    e.error.assert_called_once_with(OWNERSHIP_LOST)
+
+
+def test_a_declined_prompt_after_a_claude_update_pauses_until_reconnect(env):
+    e = env
+    claim(e)
+    e.native.version = '2'
+    take_over(e)
+    e.now[0] += 3
+    e.router.poll()
+    e.native.respond(False)
+    e.router.poll()
+    e.error.assert_called_once_with(PAUSED)
+    assert e.native.paused()
+    for _ in range(3):
+        relaunch(e)
+    e.native.version = '3'
+    relaunch(e)
+    assert len(e.native.requests) == 2
+    e.error.assert_called_once()
+
+
+@pytest.mark.parametrize('unknown', ['current_version', 'claimed_version'])
+def test_a_takeover_is_reported_not_reclaimed_when_versions_cannot_be_compared(env, unknown):
+    e = env
+    if unknown == 'current_version':
+        claim(e)
+        e.native.version = None
+    else:
+        # Held since before this run, so no claim recorded a version.
+        e.native.owner = e.native.application
+        e.router.prepare()
+        e.now[0] += 3
+        e.router.poll()
+        e.native.version = '2'
+    requests = len(e.native.requests)
+    take_over(e)
+    e.now[0] += 3
+    e.router.poll()
+    assert len(e.native.requests) == requests
+    e.error.assert_called_once_with(OWNERSHIP_LOST)
+
+
+@pytest.mark.parametrize('start', [{1}, {1, 2}])
+def test_a_pause_is_explained_again_only_when_a_second_claude_opens(env, start):
+    e = env
+    e.native.pause(True)
+    e.native.running = start
+    e.router.prepare()
+    e.now[0] += 3
+    e.router.poll()
+    e.native.running = {1, 2}
+    relaunch(e)
+    # Choosing an open profile, a second check for the same launch, more
+    # profiles reopening one by one, and one of them closing.
+    for running in ({1, 2}, {1, 2}, {1, 2, 4}, {1, 2, 4, 5}, {1, 4, 5}):
+        e.native.running = running
+        e.router.prepare()
+        e.now[0] += 3
+        e.router.poll()
+    # Back to one Claude, then a second opens.
+    e.native.running = {1, 3}
+    relaunch(e)
+    assert e.native.requests == []
+    first = [PAUSED, SHARED_PAUSED] if len(start) == 1 else [SHARED_PAUSED]
+    assert [args[0] for args, _ in e.error.call_args_list] == first + [SHARED_PAUSED]
+
+
+def test_a_takeover_noticed_at_a_launch_is_not_explained_again_for_the_same_instances(env):
+    e = env
+    e.native.running = {1, 2}
+    claim(e)
+    e.native.owner = e.native.saved
+    e.native.launched()
+    e.now[0] += 3
+    e.router.poll()
+    e.router.prepare()
+    e.now[0] += 3
+    e.router.poll()
+    e.error.assert_called_once_with(OWNERSHIP_LOST)
 
 
 @pytest.mark.parametrize(("link", "route"), [
