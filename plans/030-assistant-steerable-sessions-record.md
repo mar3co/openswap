@@ -553,6 +553,59 @@ Review seats (Opus, diff only), five, because the diff is over 550 lines across 
   owner's hooks);
 - protocol family: cold and silent-failure.
 
+Task 5 review (five Opus seats). No Critical. The seats confirmed:
+- the whole-call rule;
+- the sender note;
+- duplicate, malformed and late replies;
+- restart;
+- that no hosted item is ever reported without its `job_id`;
+- that the hosted process never counts as one of the owner's sessions. `claude -p` writes no
+  `sessions/{pid}.json`. The profile's own hooks do run in the hosted process, but the Seatbelt
+  rule denying Unix-socket connections keeps them from reaching the worker; a seat tested this.
+
+Dispositions (fix round 1 notes: `task5-fix1-notes.md`):
+1. **Notices off drops hosted items for good** (cold items, silent-failure items, API-surface).
+   Important: the session can't be steered even after notices return. Fix. Ruling: the prompts
+   wait, items are withheld while notices are off and reported again when they return. This is
+   by analogy with the spec's Running row for a reply switch turning off. It reverses my adoption
+   of the implementer's note 4.
+2. **The opening check reads only local switches** (all three items seats). An item can open
+   that no report carries (`hosted_sessions` withdrawn mid-session, `attention_origin` not
+   acknowledged). Important; fix. Ruling: one opening rule, the three switches plus this
+   registration's acknowledgements of `attention`, `attention_origin` and `hosted_sessions`.
+3. **A switch going off while a prompt waits** (silent-failure items, API-surface: "deny it").
+   Refuted. The spec's Running row decides it: the prompt waits, or the session ends at 30
+   minutes. The reverse mismatch (the owner's replies on, the assistants' off, denied at once) is
+   decision 3; only the docstring is wrong. Minor, fixed in the round.
+4. **A restarted Mac's binding never settles on OpenTag** (cold protocol, silent-failure
+   protocol). OpenTag has refused `events`, `upload` and `reconcile` from a new registration for
+   a job an earlier registration claimed since #137. The reference server and the client expect
+   them accepted. The binding stays pending, the Mac reads offline every pass, and it never
+   claims again. It predates plan 030, but every worker start registers anew, so any update or
+   reboot mid-job hits it. Long sessions make that likely. This reverses my ruling on the
+   implementer's note 2 ("same process only, not reachable"): that premise was wrong.
+   Production has had one remote job, which is why it has never shown up there. Important. Fixed
+   on OpenTag's side, folded into Task 2 (`task2-fold-fence.md`). OpenTag accepts those three,
+   and `renew` answers `stale_epoch` for a session and `lease_lost` for a task, as the reference
+   server does. Task 5 documents it.
+5. **The `/` refusal** (cold items). The sender note always comes first and the session runs with
+   `--disable-slash-commands`, so the refusal protects nothing and refuses messages starting with
+   a path. It was owner-confirmed (decision 4), so it goes to the owner as a revisit with a
+   recommendation to drop it for hosted sessions. Unchanged until the owner rules.
+6. **A reply recorded `applied` for a request Claude Code withdrew in the same milliseconds**
+   (silent-failure items). Not reachable by the reach test (a millisecond race). Filed as
+   mar3co/openswap#273.
+7. **A report refused for `job_id` strips the owner's items** (silent-failure protocol,
+   API-surface 4). Needs a lost response, or a race of one response time, after an owner action.
+   Filed as mar3co/openswap#274.
+8. **The full report resends after any failed sync call, not only a heartbeat gap** (cold
+   protocol). Minor: it only adds load. Rides in the round.
+9. **Minors:** the `details_off` test cases can't fail (cold items); the module docstring names
+   the Seatbelt rule (API-surface 5).
+
+Pre-dispatch ruling check: one Opus pass on both notes files, because items 2 and 4 change a deny
+decision and a protocol error answer.
+
 ## Status
 
 - 2026-12-08: mar3co/opentag#524 filed; owner: "start building it".
@@ -590,3 +643,5 @@ Review seats (Opus, diff only), five, because the diff is over 550 lines across 
   mar3co/opentag#527 filed. K1–K6 carried into Task 2; its pre-dispatch check is running.
 - 2026-12-08: Task 2 brief amended (A1–A11) after its pre-dispatch check; Task 2 dispatched.
 - 2026-12-08: Task 5 implemented (`0841b033`); its five review seats dispatched.
+- 2026-12-08: Task 5 reviewed (five seats, no Critical); mar3co/openswap#273 and #274 filed. The OpenTag
+  fence fix folded into Task 2. Fix round 1 notes written; pre-dispatch check running.
