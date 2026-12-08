@@ -327,6 +327,67 @@ Review seats (Opus, diff only), five, because the diff is over 550 lines across 
 - protocol family (capabilities, reference server, live check, floor, docs): cold and
   silent-failure.
 
+Task 1 pre-dispatch ruling check (Opus, one pass). It amended items 2–6 and M3 before dispatch:
+- one "live session" set, by current facts, for the kill switch, suspension and grant end;
+- per-state end states, replacing "exactly as `jobs_cancel`" (which needs maintenance under
+  Mac locks, the reverse lock order);
+- suspension protected like the kill switch;
+- the `attention` and `offline_worker` rows split;
+- re-admission rows that can be met (`register` and `reconcile` excluded; one re-admission per
+  return; heartbeats failing while renews succeed; tasks and connectivity on today's rule);
+- **security:** a session another connection started is treated like the owner's own (answer
+  only when the owner asks). An assistant's own sessions are the `job_id`s its own start or
+  `jobs_get` shows, never any non-null `job_id`. The carve-out lives only in the four-scope
+  guidance; the allow and start rules are in the instructions; the skill's Ground rules bullet
+  is named;
+- M3 becomes a behavior item: `job_id` is in the event's published `payloadSchema` too.
+
+No re-pass: no ruling on money or entitlement changed (6a changes guidance, not what the server
+allows).
+
+Task 1 fix round 1 dispatched to the same implementer (349,737 tokens measured, under 400k).
+
+Task 4 review (five Opus seats). No Critical. The containment seat confirmed:
+- every launch property still holds;
+- outside text can't become a frame;
+- an allow can't widen beyond one call;
+- no mode or flag skips asking.
+
+Dispositions:
+- Important, fixed in round 1 (`task4-fix1-notes.md`):
+  - an error turn still publishes `Idle` and accepts a message it loses (host cold);
+  - `Ended` before other events, on two threads (host cold, host silent);
+  - inputs apply after `stop()` or the deadline (both);
+  - listeners can change the allowed input (host silent; containment Minor);
+  - an empty answer replaces the last one and turns a timed-out success into
+    `provider_unavailable` (host silent);
+  - `hosted_sessions` offered with a Codex account pinned (protocol cold);
+  - `live status` shows the stored opt-in (protocol cold, protocol silent);
+  - the session gate's unproven stop leaves the lease held while the check passes (protocol
+    silent);
+  - the reference server and doc renew answers mirror OpenTag (judgment call 4, protocol Minors).
+- Not reachable: `hosted_sessions` offered before Task 5 relays items (Tasks 4 and 5 ship in one
+  release).
+- Pre-existing, filed: a sandboxed job can signal any process of the user, including the worker
+  (containment): mar3co/openswap#272. Sessions widen its reach; it needs its own live-check
+  verification, so it is not folded.
+- To Task 5's notes:
+  - verdicts not tied to what was shown (whole-call rule, `questions_whole`);
+  - request IDs of an unhashable type;
+  - the 1,000-character message bound;
+  - no `details_enabled` before items are relayed.
+- Not reachable, no change: a timed-out write applied at EOF; `SandboxNetworkAccess` (Claude
+  Code's own sandbox can't run inside this profile).
+- Minors riding in round 1: the test pump that runs no iteration, the dead journal guard, the
+  doc's env var listed as argv, an unused test variable.
+
+Task 4 fix round 1: pre-dispatch check skipped. The notes follow the spec's endings table and
+judgment call 1, and carry no ruling on money, entitlement or a success answer's meaning.
+Dispatched to the same implementer (149,315 tokens measured).
+
+One review seat wrote throwaway experiment files into Task 4's worktree and deleted them. The
+worktree was checked clean at `b89c7103`.
+
 ## Status
 
 - 2026-12-08: mar3co/opentag#524 filed; owner: "start building it".
@@ -353,3 +414,5 @@ Review seats (Opus, diff only), five, because the diff is over 550 lines across 
   the Starting table amended to cite it.
 - 2026-12-08: Task 1 reviewed (four seats, no Critical); fix round 1 notes written; mar3co/opentag#525
   filed. Task 4 implemented (`b89c7103`); its five review seats dispatched.
+- 2026-12-08: Task 4 reviewed (five seats, no Critical); mar3co/openswap#272 filed. Task 1 notes amended
+  by the pre-dispatch check. Fix round 1 dispatched for Tasks 1 and 4.
