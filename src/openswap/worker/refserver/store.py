@@ -77,8 +77,8 @@ class ControlStore:
                     id TEXT PRIMARY KEY, device TEXT NOT NULL, idem TEXT NOT NULL, payload TEXT NOT NULL,
                     state TEXT NOT NULL, expiry REAL NOT NULL, epoch INTEGER NOT NULL DEFAULT 0,
                     lease REAL, cursor INTEGER NOT NULL DEFAULT 0, cancel INTEGER NOT NULL DEFAULT 0,
-                    confirmed INTEGER NOT NULL DEFAULT 0, interrupted_by TEXT,
-                    readmitted INTEGER NOT NULL DEFAULT 0, UNIQUE(device,idem));
+                    confirmed INTEGER NOT NULL DEFAULT 0, interrupted_by TEXT, readmitted_at REAL,
+                    UNIQUE(device,idem));
                 CREATE TABLE IF NOT EXISTS events (
                     job TEXT NOT NULL, cursor INTEGER NOT NULL, payload TEXT NOT NULL,
                     PRIMARY KEY(job,cursor));
@@ -110,11 +110,11 @@ class ControlStore:
             if "confirmed" not in columns:
                 db.execute("ALTER TABLE jobs ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0")
             # Hosted sessions extension: why a running job was interrupted ('unseen' or
-            # 'registration'), and whether a renew re-admitted it.
+            # 'registration'), and when a renew last re-admitted it.
             if "interrupted_by" not in columns:
                 db.execute("ALTER TABLE jobs ADD COLUMN interrupted_by TEXT")
-            if "readmitted" not in columns:
-                db.execute("ALTER TABLE jobs ADD COLUMN readmitted INTEGER NOT NULL DEFAULT 0")
+            if "readmitted_at" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN readmitted_at REAL")
             if "device" not in {r[1] for r in db.execute("PRAGMA table_info(codes)")}:
                 db.execute("ALTER TABLE codes ADD COLUMN device TEXT")
             # Key rotation extension: one pending key (current once first used), and the
@@ -125,9 +125,12 @@ class ControlStore:
                 if column not in columns:
                     db.execute(f"ALTER TABLE devices ADD COLUMN {column} {kind}")
             # Attention origin extension: the assistants' switch (NULL: a report without it) and
-            # each reply's origin (NULL: the owner's app).
-            if "assistant_replies" not in {r[1] for r in db.execute("PRAGMA table_info(attention)")}:
+            # each reply's origin (NULL: the owner's app). Hosted sessions: the details switch.
+            columns = {r[1] for r in db.execute("PRAGMA table_info(attention)")}
+            if "assistant_replies" not in columns:
                 db.execute("ALTER TABLE attention ADD COLUMN assistant_replies INTEGER")
+            if "details" not in columns:
+                db.execute("ALTER TABLE attention ADD COLUMN details INTEGER")
             if "origin" not in {r[1] for r in db.execute("PRAGMA table_info(attention_replies)")}:
                 db.execute("ALTER TABLE attention_replies ADD COLUMN origin TEXT")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS devices_pending_hash ON devices(pending_hash)")
@@ -186,7 +189,7 @@ class ControlStore:
         switches, and the close reasons it reported for items it had listed),
         or None when it has never reported (for the operator and tests)."""
         with closing(self.connect()) as db:
-            row = db.execute("SELECT notices,replies,items,assistant_replies FROM attention WHERE device=?",
+            row = db.execute("SELECT notices,replies,items,assistant_replies,details FROM attention WHERE device=?",
                              (worker_id,)).fetchone()
             closed = db.execute("SELECT id,reason FROM attention_closed WHERE device=? ORDER BY rowid",
                                 (worker_id,)).fetchall()
@@ -200,6 +203,8 @@ class ControlStore:
                               for r in replies]}
         if row[3] is not None:
             report["assistant_replies_enabled"] = bool(row[3])
+        if row[4] is not None:
+            report["details_enabled"] = bool(row[4])
         return report
 
     def attention_reply(self, worker_id: str, item_id: str, action: str, *, answers=None, text_value=None,
@@ -280,12 +285,11 @@ class ControlStore:
 
     def _sweep(self, db, now):
         db.execute("UPDATE jobs SET state='expired' WHERE state='queued' AND expiry<=?", (now,))
-        # A session job its worker renews comes back (renew, below), and once re-admitted it
-        # stays running while its renews hold its lease, whether or not heartbeats arrive.
+        # A session job its worker renews comes back (renew, below).
         db.execute("UPDATE jobs SET state='interrupted',interrupted_by='unseen' WHERE state IN "
-                   "('claimed','starting','running','cancel_requested') AND NOT (readmitted AND lease>?) "
+                   "('claimed','starting','running','cancel_requested') "
                    "AND device IN (SELECT id FROM devices WHERE seen IS NULL OR seen<=?)",
-                   (now, now - HEARTBEAT_SECONDS * MISSED_HEARTBEATS))
+                   (now - HEARTBEAT_SECONDS * MISSED_HEARTBEATS,))
 
     @classmethod
     def _device(cls, db, key, now):
@@ -545,14 +549,22 @@ class ControlStore:
             # Optional session attention extension: atomically replace the open items
             # and record each close once, with its reason.
             origins = self._advertised(db, device, "attention_origin")
-            data = attention_report(value, origin=origins)
+            data = attention_report(value, origin=origins, sessions=self._advertised(db, device, "hosted_sessions"))
             self._epoch(data, device)
             if not self._advertised(db, device, "attention"):
                 raise ProtocolError("invalid_request")
-            db.execute("INSERT OR REPLACE INTO attention (device,notices,replies,items,assistant_replies) "
-                       "VALUES (?,?,?,?,?)",
+            # A hosted session's item names a session job of this worker, in any state.
+            for item in data["items"]:
+                if "job_id" in item and db.execute(
+                        "SELECT 1 FROM jobs WHERE id=? AND device=? AND json_extract(payload,'$.mode')=?",
+                        (item["job_id"], device["id"], SESSION_MODE)).fetchone() is None:
+                    raise ProtocolError("invalid_request")
+            details = data.get("details_enabled")
+            db.execute("INSERT OR REPLACE INTO attention (device,notices,replies,items,assistant_replies,details) "
+                       "VALUES (?,?,?,?,?,?)",
                        (device["id"], int(data["notices_enabled"]), int(data["replies_enabled"]),
-                        json.dumps(data["items"]), int(data["assistant_replies_enabled"]) if origins else None))
+                        json.dumps(data["items"]), int(data["assistant_replies_enabled"]) if origins else None,
+                        None if details is None else int(details)))
             # A close is kept for any item this service listed since the worker
             # paired (a close can arrive reports after the item left the list);
             # one for an item it never listed is ignored.
@@ -640,12 +652,15 @@ class ControlStore:
         if op == "renew":
             # Hosted sessions extension: a session keeps running while its Mac is unseen, so one
             # interrupted only for that is re-admitted (cancel_requested after a cancel), unless
-            # another job took the Mac's one admission meanwhile. One interrupted for a new
+            # another job took the Mac's one admission meanwhile. That renew counts as a sighting
+            # of the Mac. Once re-admitted, it comes back only after a heartbeat: while heartbeats
+            # fail and renews get through, it stays interrupted. One interrupted for a new
             # registration ran on a worker that is gone.
             session = json.loads(job["payload"]).get("mode") == SESSION_MODE
             if session and job["interrupted_by"] == "registration":
                 raise ProtocolError("stale_epoch", 409)
-            readmit = session and job["state"] == "interrupted" and job["interrupted_by"] == "unseen"
+            readmit = (session and job["state"] == "interrupted" and job["interrupted_by"] == "unseen"
+                       and (job["readmitted_at"] is None or (device["seen"] or 0) > job["readmitted_at"]))
             if readmit and db.execute(
                     "SELECT 1 FROM jobs WHERE device=? AND id<>? AND epoch>0 AND state NOT IN "
                     "('succeeded','failed','cancelled','interrupted','expired')",
@@ -654,8 +669,10 @@ class ControlStore:
             if not readmit and (job["lease"] is None or job["lease"] <= now or job["state"] in TERMINAL):
                 raise ProtocolError("lease_lost", 409)
             state = ("cancel_requested" if job["cancel"] else "running") if readmit else job["state"]
-            db.execute("UPDATE jobs SET state=?,interrupted_by=NULL,readmitted=max(readmitted,?),lease=? WHERE id=?",
-                       (state, int(readmit), now + LEASE_SECONDS, job["id"]))
+            db.execute("UPDATE jobs SET state=?,interrupted_by=NULL,readmitted_at=?,lease=? WHERE id=?",
+                       (state, now if readmit else job["readmitted_at"], now + LEASE_SECONDS, job["id"]))
+            if readmit:
+                db.execute("UPDATE devices SET seen=? WHERE id=?", (now, device["id"]))
             return {"lease_until": stamp(now + LEASE_SECONDS), "state": state,
                     "cancel_requested": bool(job["cancel"])}
         if op == "reconcile":
@@ -697,16 +714,14 @@ class ControlStore:
                     db.execute("INSERT INTO events VALUES (?,?,?)", (job["id"], event.cursor, payload))
                     cursor = event.cursor
                     # Only state_changed moves the service-side job; other kinds merely record a state.
+                    # An unconfirmed job takes it, never reviving an interrupted one or erasing a
+                    # requested cancel (whose flag the event can still set).
                     if (event.kind == SafeEventKind.STATE_CHANGED and event.state is not None
                             and event.state.value in {"starting", "running", "cancel_requested"}):
-                        order = {"claimed": 0, "starting": 1, "running": 2, "cancel_requested": 3}
-                        current = self._job(db, job["id"], device)["state"]
-                        if event.state.value == "cancel_requested" and current == "interrupted":
-                            # The state is not moved back, but the persistent flag still records the request.
-                            db.execute("UPDATE jobs SET cancel=1 WHERE id=? AND confirmed=0", (job["id"],))
-                        if current in order and order[event.state.value] >= order[current]:
-                            db.execute("UPDATE jobs SET state=?,cancel=max(cancel,?) WHERE id=?",
-                                       (event.state.value, int(event.state.value == "cancel_requested"), job["id"]))
+                        cancel = int(event.state.value == "cancel_requested")
+                        db.execute("UPDATE jobs SET cancel=max(cancel,?),state=CASE WHEN state='interrupted' THEN "
+                                   "state WHEN cancel OR ? THEN 'cancel_requested' ELSE ? END "
+                                   "WHERE id=? AND confirmed=0", (cancel, cancel, event.state.value, job["id"]))
                 db.execute("UPDATE jobs SET cursor=? WHERE id=?", (cursor, job["id"]))
             rows = db.execute("SELECT payload,cursor FROM events WHERE job=? AND cursor>? ORDER BY cursor LIMIT 200", (job["id"], after)).fetchall()
             return {"events": [json.loads(r[0]) for r in rows], "next_cursor": rows[-1][1] if rows else after}

@@ -36,9 +36,9 @@ output, or the one ending it), or on one still delivering that session's
 earlier events. Each call gets its own copy of the event.
 
 - :class:`Idle` ``(job_id, last_message)``: Claude Code reports ``idle`` after a
-  turn. ``last_message`` is the last answer a turn finished with (None when
-  none did; a turn that ended in an error gets no ``Idle``). Only now is a
-  ``message`` taken.
+  turn. ``last_message`` is the answer that turn finished with (None when it
+  finished with none: an empty answer is none; a turn that ended in an error
+  gets no ``Idle``). Only now is a ``message`` taken.
 - :class:`TurnStarted` ``(job_id)``: a turn started without a message
   (background work finished). No ``message`` is taken until the next ``Idle``.
 - :class:`PromptAsked` ``(job_id, request_id, tool_name, tool_input,
@@ -48,11 +48,11 @@ earlier events. Each call gets its own copy of the event.
   request.
 - :class:`Ended` ``(job_id)``: the session ended, however it ended.
 
-``get(job_id)`` is the running :class:`HostedSession` (None once it ended).
-Its inputs return whether they were applied; False when there is nothing to
-apply them to (no such waiting request, not idle), the session ends or is
-about to (stopped, past its wait, a turn ended in an error), or Claude Code
-could not be reached:
+``get(job_id)`` is the running :class:`HostedSession` (None once it ended),
+whose ``cwd`` is the folder it runs in. Its inputs return whether they were
+applied; False when there is nothing to apply them to (no such waiting
+request, not idle), the session ends or is about to (stopped, past its wait,
+a turn ended in an error), or Claude Code could not be reached:
 
 - ``message(text)``: the next turn's user message.
 - ``allow(request_id)``: the tool runs with its original input (never a question).
@@ -159,8 +159,8 @@ class SessionHub:
         with self._lock:
             return self._sessions.get(job_id)
 
-    def open(self, job_id: str, stdin_path: Path, *, monotonic=time.monotonic) -> HostedSession:
-        session = HostedSession(self, job_id, Path(stdin_path), monotonic=monotonic)
+    def open(self, job_id: str, stdin_path: Path, *, cwd: str = "", monotonic=time.monotonic) -> HostedSession:
+        session = HostedSession(self, job_id, Path(stdin_path), cwd=cwd, monotonic=monotonic)
         with self._lock:
             self._sessions[job_id] = session
         return session
@@ -185,8 +185,9 @@ class SessionHub:
 class HostedSession:
     """One session's control channel: the writer of its stdin and the state its frames report."""
 
-    def __init__(self, hub: SessionHub, job_id: str, stdin_path: Path, *, monotonic=time.monotonic):
+    def __init__(self, hub: SessionHub, job_id: str, stdin_path: Path, *, cwd: str = "", monotonic=time.monotonic):
         self.job_id = job_id
+        self.cwd = cwd
         self._hub = hub
         self._path = stdin_path
         self._monotonic = monotonic
@@ -261,8 +262,8 @@ class HostedSession:
                 answer = answer_of(record)
                 if answer is None:
                     self._errored = True
-                elif answer:  # an empty answer leaves the previous one standing
-                    self._last_message = answer
+                else:
+                    self._last_message = answer or None
             elif kind in ("assistant", "user") and self._state == "requires_action":
                 # A turn still makes progress beside the waiting prompt.
                 self._waiting_since = self._monotonic()
@@ -281,7 +282,14 @@ class HostedSession:
                     self._publishing = False
                     return
                 event = self._outbox.popleft()
-            if not self._hub._publish(event):
+            try:
+                delivered = self._hub._publish(event)
+            except BaseException:
+                # An interrupt in a listener: the session ends, and a later flush publishes the rest.
+                with self._lock:
+                    self._broken, self._publishing = True, False
+                raise
+            if not delivered:
                 with self._lock:
                     self._broken = True
 
@@ -310,6 +318,7 @@ class HostedSession:
             if previous not in (None, "idle") and self._first is None:
                 self._message_sent = False
                 self._outbox.append(Idle(self.job_id, self._last_message))
+                self._last_message = None
         elif previous == "idle" and not self._message_sent:
             self._outbox.append(TurnStarted(self.job_id))
 
@@ -317,9 +326,11 @@ class HostedSession:
         return self._waiting_since is not None and self._monotonic() - self._waiting_since >= WAIT_LIMIT_SECONDS
 
     def _closed(self) -> bool:
-        """Whether the session takes no more input: it ended, or is about to."""
-        return (self._ended or self._stop or self._broken or self._errored or self.ending is not None
-                or self._timed_out())
+        """Whether the session takes no more input: it ended, or is about to. An input
+        refused for the deadline ends it, whatever frame resets the clock next."""
+        if self.ending is None and not (self._stop or self._broken) and self._timed_out():
+            self.ending = "timed_out"
+        return self._ended or self._stop or self._broken or self._errored or self.ending is not None
 
     def due(self) -> str | None:
         """Why the worker ends the session now (``ending``), or None while it goes on."""

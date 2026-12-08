@@ -23,10 +23,10 @@ from openswap.settings import load_worker_settings
 from openswap.worker.attention import log_limited
 from openswap.worker.journal import AdmissionError, JournalError
 from openswap.worker.live import sessions_available
-from openswap.worker.models import JobState, RemoteAuthorization, SafeEventKind
+from openswap.worker.models import SESSION_MODE, JobState, RemoteAuthorization, SafeEventKind
 from openswap.worker.protocol import (
     AdvertisedAccount, Artifact, Claim, HEARTBEAT_SECONDS, MAX_ARTIFACT, MAX_BODY, MAX_REPORTED_FOLDERS,
-    ProtocolError, ROTATE_BEFORE_SECONDS,
+    MISSED_HEARTBEATS, ProtocolError, ROTATE_BEFORE_SECONDS,
     ReportedFolder, TERMINAL, capability_features, fields, integer, text, timestamp, validate_url,
 )
 
@@ -862,7 +862,7 @@ class RemoteClient:
                                    if self.attention_origin_accepted() else None),
                 folder_label=lambda cwd: approved_folder_label(workspaces, cwd),
                 budget=shape.budget, plain=frozenset(shape.plain - {shape.trying}), bare=frozenset(shape.bare),
-                closes_only=shape.closes_only)
+                closes_only=shape.closes_only, job_ids=self._remote_job if self.hosted_sessions_accepted() else None)
             if self._message_epoch != epoch:
                 for entry in body["items"]:
                     entry.get("detail", {}).pop("message_ref", None)
@@ -897,6 +897,10 @@ class RemoteClient:
             log_limited("attention_sync", "Session notices could not be reported: %s", exc)
             return True
         return True
+
+    def _remote_job(self, local_id: str) -> str | None:
+        binding = self.journal.binding(local_id)
+        return binding["remote_id"] if binding is not None else None
 
     def send_message_block(self, store) -> None:
         with self._lock:
@@ -1007,6 +1011,11 @@ class RemoteClient:
                     or not all(isinstance(i, str) and 0 < len(i) <= 200 for i in cancel_ids)):
                 raise ProtocolError("invalid_response")
             with self._lock:
+                # Back after a gap (offline, or asleep: the monotonic clock stops then), the service
+                # may have closed this Mac's items as unknown: the next report goes whole.
+                if (self.state != "online" or self.last_seen_at is None
+                        or seen - self.last_seen_at > timedelta(seconds=HEARTBEAT_SECONDS * MISSED_HEARTBEATS)):
+                    self._attention_sent = None
                 self.last_seen_at = seen
                 # Measured against the send time, the offset can only overstate the
                 # service clock by the round trip: deadlines err early, never late.
@@ -1038,7 +1047,8 @@ class RemoteClient:
         The lease governs admission only, and a lost lease cannot be revived, so a
         pass blocked in event pages or artifact uploads must not let a claim that
         is waiting for its launch fence expire. ``lease_lost`` ends the renewals;
-        the synchronization thread still reconciles that job's outcome.
+        the synchronization thread still reconciles that job's outcome. A
+        session's ``stale_epoch`` loses its lease too, for good: it stops.
         """
         claim = self._admitted
         if claim is None or self.worker_epoch is None:
@@ -1046,10 +1056,14 @@ class RemoteClient:
         try:
             remote = self._job_response("renew", claim)
         except ProtocolError as exc:
-            if exc.code != "lease_lost":
+            stale = self._session_superseded(claim, exc)
+            if exc.code != "lease_lost" and not stale:
                 raise
             if self._admitted is claim:
                 self._admitted = None
+            if stale:
+                with self._lock:
+                    self._cancels.add(claim.job_id)
             return
         if remote["cancel_requested"]:
             with self._lock:
@@ -1202,8 +1216,13 @@ class RemoteClient:
             self.runtime.cancel(local_id)
             local = self.runtime.get(local_id)
         if local.state.value not in TERMINAL:
-            self._job_response("renew", claim)
-            self._admitted = claim
+            try:
+                self._job_response("renew", claim)
+                self._admitted = claim
+            except ProtocolError as exc:
+                if not self._session_superseded(claim, exc):
+                    raise
+                self.runtime.cancel(local_id)
         if not self._forward_events(claim, local_id, binding["cursor"]):
             if self._admitted is claim:
                 self._admitted = None  # the binding ended; nothing is left to renew
@@ -1220,6 +1239,12 @@ class RemoteClient:
             if state == "interrupted" and not (stopped or unlaunched) and self._proof_pending(local):
                 return  # provisional: stay pending so later stop proof is still reconciled
             self.journal.update(claim.job_id, done=1)
+
+    @staticmethod
+    def _session_superseded(claim, exc: ProtocolError) -> bool:
+        """Whether a renew's ``exc`` says a session's registration was superseded: it never
+        comes back, so it is a lost lease and the session stops, not a connection failure."""
+        return exc.code == "stale_epoch" and claim.submission.mode == SESSION_MODE
 
     def _reconcile(self, claim, state, *, stopped, unlaunched):
         """Report an outcome; only an acknowledgement for exactly this job and state counts,

@@ -31,6 +31,11 @@ Codex's own log database (``logs_*.sqlite``: an ``exec_approval`` or other
 answer operation on the thread), and Esc fires its ``Interrupt`` hook. A
 Codex item ends with the Codex process that ran its hooks (the shared
 app-server, ``codex exec`` or the desktop app's), and after 24 hours at most.
+
+A session the worker hosts itself for an assistant (plan 030) gets its items
+from its own events (``session_event``), never from hooks or session files,
+and its replies go to it through its inputs: it is never one of the owner's
+own sessions.
 """
 
 from __future__ import annotations
@@ -54,7 +59,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from openswap.attention import WAKE_NOTE, assistant_label, wake_note
+from openswap.attention import WAKE_NOTE, assistant_label, input_preview, wake_note
 from openswap.redact import MASK_MARGIN, PREVIEW_WITHHELD, REDACTED, mask_shapes
 from openswap.worker.protocol import (
     ACK_OUTCOMES, DETAIL_CAPS, MAX_ATTENTION_ACKS, MAX_ATTENTION_CLOSED, MAX_ATTENTION_ITEMS, MAX_BODY,
@@ -510,13 +515,17 @@ class Item:
     preview_key: str = ""  # digest of the call as a channel would preview it; "" when that is not exact
     started: str = ""  # when ``pid``'s process began (``ps`` lstart): a reused PID differs; "" when unknown
     stopless: bool = False  # an idle item opened with no Stop of its turn seen (``_open_stopless``)
+    # A session the worker hosts (plan 030): its local job ID, also its ``session``; its
+    # prompt's ``tool_key`` is Claude Code's request ID. "" for the owner's own sessions.
+    job: str = ""
+    whole: bool = False  # a hosted session's prompt shown whole (its call exactly, its questions)
 
     @classmethod
     def from_dict(cls, data: object) -> Item:
         if isinstance(data, dict):
             # Saved by an earlier build: without the newer fields, or with ``answerable``
             # (a question's wholeness now comes from its waiting hook alone).
-            data = {"preview_key": "", "started": "", "stopless": False,
+            data = {"preview_key": "", "started": "", "stopless": False, "job": "", "whole": False,
                     **{k: v for k, v in data.items() if k != "answerable"}}
         if not isinstance(data, dict) or set(data) != {f for f in cls.__dataclass_fields__}:
             raise ValueError("invalid item")
@@ -528,7 +537,8 @@ class Item:
                 or not isinstance(item.tool_key, str) or not isinstance(item.detail, dict)
                 or type(item.pid) is not int or not isinstance(item.entrypoint, str)
                 or not isinstance(item.agent, str) or not isinstance(item.preview_key, str)
-                or not isinstance(item.started, str) or type(item.stopless) is not bool):
+                or not isinstance(item.started, str) or type(item.stopless) is not bool
+                or not isinstance(item.job, str) or type(item.whole) is not bool):
             raise ValueError("invalid item")
         return item
 
@@ -915,6 +925,7 @@ class AttentionStore:
         self._read_records = records
         # Codex's log: ``codex_answers(threads)`` as ``read_codex_answers``.
         self.codex = None  # optional app-server connection, driven by the attention thread
+        self.hosted = None  # the SessionHub of the sessions the worker hosts (``host_sessions``)
         # Whether the last registration whose capabilities the service accepted took
         # "attention_origin" (set by the remote client): only then can an assistant's reply come.
         self.origin_acknowledged = False
@@ -1915,9 +1926,10 @@ class AttentionStore:
 
     def tick(self) -> None:
         """Close the answers whose grace has passed; end the Codex items whose
-        process ended, expire old ones, and decide (``_settle``) those still
-        open after their wait along with those already held. Notices, or both
-        reply switches, turned off release every waiting hook, without a reply."""
+        process ended, and a hosted session's items once it is gone (a restart
+        ends it), expire old ones, and decide (``_settle``) those still open
+        after their wait along with those already held. Notices, or both reply
+        switches, turned off release every waiting hook, without a reply."""
         if self.codex is not None:
             self._poll_codex()
         with self._lock:
@@ -1947,6 +1959,7 @@ class AttentionStore:
                 changed = self._stop_again(item) or changed
             codex = [i for i in self._items if i.provider == "codex"]
             ended = [i for i in codex if i.pid and not self._alive(i.pid, i.started)]
+            ended += [i for i in self._items if i.job and (self.hosted is None or self.hosted.get(i.job) is None)]
             changed = self._close(ended, "session_ended") or changed
             expired = [i for i in codex if i not in ended and now - i.created_at >= CODEX_ITEM_SECONDS]
             changed = self._close(expired, "expired") or changed
@@ -1978,6 +1991,93 @@ class AttentionStore:
                 self._unread.clear()
                 self._suppressed.clear()
                 self._commit()
+
+    # --- sessions the worker hosts (plan 030) ----------------------------------
+
+    def host_sessions(self, hub) -> None:
+        """Take the events of the sessions ``hub`` (a ``SessionHub``) hosts, and deliver their replies."""
+        self.hosted = hub
+        hub.subscribe(self.session_event)
+
+    def session_event(self, event) -> None:
+        """One event of a hosted session (``claude_session``), in order. Its items
+        open published at once (the away switch never holds them): an ``idle``
+        item at each turn's end, one ``question`` or ``permission`` item per
+        prompt, several at once. The ``idle`` item closes ``superseded`` when a
+        turn starts without a message, a prompt's when Claude Code withdraws it,
+        and all of them ``session_ended`` when the session ends."""
+        from openswap.worker.claude_session import Ended, Idle, PromptAsked, PromptWithdrawn, TurnStarted
+
+        if isinstance(event, Idle):
+            self._hosted_idle(event)
+        elif isinstance(event, PromptAsked):
+            self._hosted_prompt(event)
+        else:
+            with self._lock:
+                items = [i for i in self._items if i.job == event.job_id]
+                if isinstance(event, TurnStarted):
+                    items = [i for i in items if i.kind == "idle"]
+                elif isinstance(event, PromptWithdrawn):
+                    items = [i for i in items if i.kind != "idle" and i.tool_key == event.request_id]
+                if self._close(items, "session_ended" if isinstance(event, Ended) else "superseded"):
+                    self._commit()
+
+    def _hosted_idle(self, event) -> None:
+        session = self.hosted.get(event.job_id) if self.hosted is not None else None
+        if session is None or not self._ensure_ready():
+            return  # it ends: nothing takes a message any more
+        original = event.last_message or ""
+        preview = masked_text(original, DETAIL_CAPS["last_message"])
+        ref = ""
+        if preview and original != preview:
+            from openswap.worker.session_message import capture
+
+            ref = secrets.token_hex(16)
+            try:
+                capture(self.backup_root, ref, original, preview)
+            except OSError as exc:
+                log_limited("message_capture", "A session's whole answer could not be kept: %s", exc)
+        with self._lock:
+            ended = [i for i in self._items if i.job == event.job_id and i.kind == "idle"]
+            # Still open, an idle item's own message started the turn that just ended.
+            self._close(ended, "superseded", won=[i for i in ended if i.id in self._sent])
+            self._open("idle", "claude", event.job_id, {"cwd": session.cwd, "message_ref": ref}, published=True,
+                       detail={"last_message": preview})
+            self._items[-1].job = event.job_id
+            self._commit()
+
+    def _hosted_prompt(self, event) -> None:
+        """A hosted session's prompt: an item, or denied at once while notices,
+        details or assistant replies are off (or unreadable), as no one could answer it."""
+        from openswap.redact import holds_credential
+
+        session = self.hosted.get(event.job_id) if self.hosted is not None else None
+        if session is None:
+            return  # it ends, denying what waits
+        switches = self.switches()
+        if not (self._ensure_ready() and switches.readable and switches.notices and switches.details
+                and switches.assistant_replies):
+            session.deny(event.request_id)
+            return
+        tool_input = event.tool_input
+        if event.question:
+            kind, tool_name = "question", QUESTION_TOOL
+            detail = {"questions": shown_questions(tool_input.get("questions"))}
+            whole = questions_whole(tool_input.get("questions"))
+        else:
+            kind, tool_name = "permission", clean_text(event.tool_name, DETAIL_CAPS["tool_name"])
+            preview, exact = input_preview(tool_input)
+            shown = clean_text(escape_hidden(preview), DETAIL_CAPS["input_preview"], multiline=True)
+            whole = exact and bool(shown) and shown == preview and reads_as_is(shown)
+            description = (PREVIEW_WITHHELD if holds_credential(tool_input) else
+                           masked_text(tool_input.get("description"), DETAIL_CAPS["description"])
+                           if event.tool_name == "Bash" else "")
+            detail = {"tool_name": tool_name, "description": description, "input_preview": shown}
+        with self._lock:
+            self._open(kind, "claude", event.job_id, {"cwd": session.cwd}, published=True, tool_name=tool_name,
+                       tool_key=event.request_id, detail=detail)
+            self._items[-1].job, self._items[-1].whole = event.job_id, whole
+            self._commit()
 
     # --- replies: channels, prompts and questions ------------------------------
 
@@ -2607,7 +2707,17 @@ class AttentionStore:
         shown whole whose one question hook waits for it, an idle session whose
         file says ``idle`` while its one wake hook can take a message
         (``_waker``). Allow only while details are on and show the very call it
-        would allow, never for a withheld call (``_withheld``)."""
+        would allow, never for a withheld call (``_withheld``). A hosted
+        session's: a message to its idle item; deny on its prompts, and allow
+        or an answer too while details are on and show the whole prompt."""
+        if item.job:
+            if not self._replies_on(switches) or not item.published or item.id in self._sent:
+                return []
+            if item.kind == "idle":
+                return ["message"]
+            if switches.details and item.whole:
+                return ["answer" if item.kind == "question" else "allow", "deny"]
+            return ["deny"]
         if item.provider == "codex":
             if (self.codex is None or not self._replies_on(switches) or not item.published
                     or item.id in self._sent or item.id in self._unknown):
@@ -2751,6 +2861,8 @@ class AttentionStore:
         if (sender is not None and reply["action"] == "message" and item.provider == "claude"
                 and poses_as_wrapper(reply["text"])):
             return "refused", None
+        if item.job and reply["action"] == "message" and reply["text"].lstrip().startswith("/"):
+            return "refused", None
         if item.id in self._due:
             # Answered at the Mac (it closes after its grace), unless queued dialogs hide which.
             return ("refused" if self._waiting_again(item) else "item_closed"), None
@@ -2783,6 +2895,8 @@ class AttentionStore:
         started before channels could name one."""
         if item.provider == "codex":
             return self._deliver_codex(reply, item, until, sender)
+        if item.job:
+            return self._deliver_hosted(reply, item, until, sender)
         action = reply["action"]
         with self._lock:
             hook = self._hook_replies(item)
@@ -2937,6 +3051,41 @@ class AttentionStore:
         # A turn/start will acknowledge, or close() will settle its uncertain delivery.
         return None
 
+    def _deliver_hosted(self, reply, item, until, sender=None):
+        """Hand a reply to the hosted session through its input: a message after
+        its sender's note (an assistant's quoted), a verdict or the answers for
+        the prompt the item stands for (allow: the call as Claude Code asked it).
+        One its session no longer takes (it ended or ends, a turn began, the
+        prompt went) is ``item_closed``; never one that extends the session."""
+        session = self.hosted.get(item.job) if self.hosted is not None else None
+        if session is None:
+            return "item_closed"
+        action = reply["action"]
+        with self._lock:
+            if item not in self._items:
+                return "item_closed"
+            self._sent[item.id] = Sent(reply["id"], action, self.clock(), sender=sender)
+            self._record(reply["id"], "sent", until, queue=False)
+        if action == "message":
+            applied = session.message(f"{wake_note(sender)}\n"
+                                      + (reply["text"] if sender is None else quoted(reply["text"])))
+        elif action == "answer":
+            applied = session.answer(item.tool_key, sorted([a["question"], a["option"]] for a in reply["answers"]))
+        elif action == "allow":
+            applied = session.allow(item.tool_key)
+        else:
+            applied = session.deny(item.tool_key)
+        with self._lock:
+            if not applied:
+                if self._sent.get(item.id) is not None and self._sent[item.id].reply_id == reply["id"]:
+                    del self._sent[item.id]
+                return "item_closed"
+            self._record(reply["id"], "applied")
+            if item in self._items:
+                self._close([item], "answered_from_watch", won=[item])
+            self._commit()
+        return None
+
     def handed_over(self, reply_id: str) -> None:
         """A reply reached its session (the channel or a waiting hook took it)."""
         with self._lock:
@@ -3017,13 +3166,20 @@ class AttentionStore:
 
     def report(self, *, notices: bool, details: bool, folder_label, replies: bool = False,
                assistant_replies: bool | None = None, budget: int = REPORT_BUDGET, plain: frozenset = frozenset(),
-               bare: frozenset = frozenset(), closes_only: bool = False) -> tuple[dict, list[str]]:
+               bare: frozenset = frozenset(), closes_only: bool = False,
+               job_ids=None) -> tuple[dict, list[str]]:
         """The ``attention`` body (without ``worker_epoch``) and the close IDs it carries.
 
         ``assistant_replies`` is None for a registration without
         "attention_origin" acknowledged: the body is then as before it (no
         assistant switch, actions only with ``replies``, and an assistant's
         answer closes as ``answered_from_watch``, the only such reason it knows).
+
+        ``job_ids(job)`` is the remote ID of a hosted session's local job (None
+        when it has none), and ``job_ids`` None for a registration without
+        "hosted_sessions" acknowledged: the body then has no ``details_enabled``.
+        A hosted session's item goes only with its remote job's ``job_id``, and
+        is withheld otherwise.
 
         ``folder_label(cwd)`` returns an approved Remote tasks folder's label,
         or None. Pass the close IDs to ``acknowledge`` once the service accepts.
@@ -3040,7 +3196,12 @@ class AttentionStore:
         switches = AttentionSettings(notices=notices, details=details, replies=replies,
                                      assistant_replies=bool(assistant_replies))
         with self._lock:
-            published = sorted((i for i in self._items if i.published), key=lambda i: i.created_at)
+            jobs = {i.job for i in self._items if i.job}
+        # The remote IDs come from a database: never under the lock.
+        remote = {job: job_ids(job) for job in jobs} if job_ids is not None else {}
+        with self._lock:
+            published = sorted((i for i in self._items if i.published and (not i.job or remote.get(i.job))),
+                               key=lambda i: i.created_at)
             chosen = [replace(item, detail=dict(item.detail)) for item in published[-MAX_ATTENTION_ITEMS:]]
             actions = {item.id: self._actions(item, switches) for item in chosen}
             closed = [dict(c) for c in self._closed[:MAX_ATTENTION_CLOSED]]
@@ -3059,6 +3220,8 @@ class AttentionStore:
                      "session_label": self._session_label(item), "session_id": self.session_id(item),
                      "folder_id": self.folder_id(item.cwd),
                      "folder_label": label, "created_at": _stamp(item.created_at), "actions": actions[item.id]}
+            if item.job:
+                entry["job_id"] = remote[item.job]
             if details and item.detail and item.id not in plain:
                 entry["detail"] = scrub(item.detail)  # saved by a build that kept lone surrogates
                 ref = entry["detail"].get("message_ref")
@@ -3073,6 +3236,8 @@ class AttentionStore:
                 "closed": closed}
         if assistant_replies is not None:
             body["assistant_replies_enabled"] = notices and switches.assistant_replies
+        if job_ids is not None:
+            body["details_enabled"] = notices and details
         # Escaped non-ASCII text can exceed the protocol's size limit: drop the
         # oldest items' detail, then the oldest items, until the request fits.
         for entry in items:

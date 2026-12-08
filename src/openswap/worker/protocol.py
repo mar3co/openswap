@@ -436,13 +436,15 @@ def attention_detail(value: object) -> dict:
 
 
 def attention_item(value: object) -> dict:
-    """One closed entry of the ``attention`` operation's ``items``."""
+    """One closed entry of the ``attention`` operation's ``items`` (``job_id``: a hosted session's)."""
     data = fields(value, {"id", "kind", "provider", "session_label", "folder_id", "folder_label",
-                          "created_at", "actions"}, {"session_id", "detail"})
+                          "created_at", "actions"}, {"session_id", "detail", "job_id"})
     attention_id(data["id"])
     attention_id(data["folder_id"])
     if "session_id" in data:
         attention_id(data["session_id"])
+    if "job_id" in data:
+        text(data["job_id"])
     if (not isinstance(data["kind"], str) or data["kind"] not in ATTENTION_KINDS
             or not isinstance(data["provider"], str) or data["provider"] not in ATTENTION_PROVIDERS):
         raise ProtocolError("invalid_request")
@@ -459,12 +461,13 @@ def attention_item(value: object) -> dict:
     return data
 
 
-def attention_report(value: object, *, origin: bool = False) -> dict:
+def attention_report(value: object, *, origin: bool = False, sessions: bool = False) -> dict:
     """Validate an ``attention`` request body (without its ``worker_epoch`` check);
-    ``origin`` only for a registration whose "attention_origin" was acknowledged."""
+    ``origin`` only for a registration whose "attention_origin" was acknowledged,
+    ``sessions`` (``details_enabled``, an item's ``job_id``) for one whose "hosted_sessions" was."""
     switches = {"notices_enabled", "replies_enabled", *({"assistant_replies_enabled"} if origin else ())}
-    data = fields(value, {"worker_epoch", "items", "closed", *switches})
-    if any(type(data[name]) is not bool for name in switches):
+    data = fields(value, {"worker_epoch", "items", "closed", *switches}, {"details_enabled"} if sessions else set())
+    if any(type(data[name]) is not bool for name in switches | (data.keys() & {"details_enabled"})):
         raise ProtocolError("invalid_request")
     items, closed = data["items"], data["closed"]
     if not isinstance(items, list) or len(items) > MAX_ATTENTION_ITEMS:
@@ -472,6 +475,8 @@ def attention_report(value: object, *, origin: bool = False) -> dict:
     if not isinstance(closed, list) or len(closed) > MAX_ATTENTION_CLOSED:
         raise ProtocolError("invalid_request")
     ids = [attention_item(item)["id"] for item in items]
+    if not sessions and any("job_id" in item for item in items):
+        raise ProtocolError("invalid_request")
     closed_ids = []
     for entry in closed:
         close = fields(entry, {"id", "reason"})

@@ -529,7 +529,8 @@ class ClaudeCodeAdapter(CodexExecAdapter):
         run = super().start(job, workspace, worker_epoch=worker_epoch)
         if job.mode == SESSION_MODE:
             state = self._run_for(run)
-            state.session = self.sessions.open(job.job_id, state.run_dir / STDIN_FILE, monotonic=self._monotonic)
+            state.session = self.sessions.open(job.job_id, state.run_dir / STDIN_FILE, cwd=str(workspace.cwd),
+                                               monotonic=self._monotonic)
             # Claude Code starts once its stdin has a writer: this one, outside the live lock.
             state.session.begin(build_prompt(job.task, workspace))
         return run
@@ -605,7 +606,7 @@ class ClaudeCodeAdapter(CodexExecAdapter):
             return super()._outcome(state, exit_status, proof)
         if ending == "stopped":
             return JobState.CANCELLED, "cancel_requested"
-        # A timed-out session nobody replied to succeeded with the last finished turn's answer.
+        # A timed-out session nobody replied to succeeded with the last answer a turn finished with.
         if ending == "timed_out" and not state.turn_completed:
             return JobState.FAILED, "job_expired"
         if (ending == "timed_out" and self._result_ok(state) and proof.stopped is True

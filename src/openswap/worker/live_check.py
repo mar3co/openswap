@@ -100,6 +100,7 @@ from openswap.worker.live import (
     LiveModeError,
     enable_live,
     evidence_dir,
+    live_status,
 )
 from openswap.worker.models import JobRecord, JobState, ResolvedWorkspace, SafeEventKind
 
@@ -1687,7 +1688,7 @@ def main(arguments: list[str], backup_root: Path, *, migrate=None) -> int:
         session = evidence.get(SESSION_GATE)
         if session is not None and session.get("ran"):
             effect = "tasks still run; sessions stay off" if evidence["passed"] else "tasks stay off"
-            print(f"  {printer.MARK_OK} passed: session round trip (assistants can start sessions here)"
+            print(f"  {printer.MARK_OK} passed: session round trip"
                   if session.get("passed") is True and evidence["passed"] else
                   f"  {printer.MARK_BAD} failed: session round trip ({effect})"
                   + (f" ({_gate_detail(session)})" if _gate_detail(session) else ""))
@@ -1734,4 +1735,8 @@ def main(arguments: list[str], backup_root: Path, *, migrate=None) -> int:
         print(f"Could not turn live tasks on ({error.code}): {text} Then run the live check again.", file=sys.stderr)
         return 1
     say(f"{printer.MARK_OK} Live tasks are on for {name}. `openswap worker live disable{flag}` turns them off.")
+    if evidence.get("provider") == "claude":
+        from openswap.worker.live_cli import sessions_line
+
+        say(sessions_line(live_status(root, "claude")))
     return 0

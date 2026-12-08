@@ -767,7 +767,10 @@ full items past the 1,500,000-byte body limit, so the worker leaves out the
 The worker sends the report after each registration whose `capabilities` the
 backend accepted with `"attention"`, at once whenever an item opens, is
 published or closes, and within 5 seconds of a switch changing (by local
-fingerprint, like `readiness`). It runs on a thread of its own, so it never delays heartbeats,
+fingerprint, like `readiness`). Back after a gap the backend could not see it
+through (offline, or asleep: more than 15 seconds between the `last_seen_at`
+of two heartbeats), it sends the next report even unchanged, so items a
+backend closed meanwhile come back. It runs on a thread of its own, so it never delays heartbeats,
 claims or results. A 404 `unsupported_version` (or 404 `not_found`, from
 reference servers predating this extension) stops it until the next
 registration; other failures are retried every 5 seconds, and logged at
@@ -974,33 +977,48 @@ registration whose `capabilities` the backend acknowledged with it.
   `cancelled` `worker_disabled`. A crash: `interrupted`. No new diagnostic.
 - **Renew.** A session job that the backend marked `interrupted` only because
   its worker went unseen (no heartbeat for 15 seconds) is re-admitted when the
-  same registration renews it, even with its lease expired: the session kept
-  running. `renew` answers `running` (`cancel_requested` if a cancel arrived
-  meanwhile) with a new lease, and the worker's later calls don't interrupt it
-  again. While another job holds the Mac's one admission, `renew` answers
-  `lease_lost` and the session is not re-admitted. A session job interrupted by
-  a new registration answers `stale_epoch`. A task keeps the rule above
-  (`lease_lost`), and so does a session job interrupted by a revocation or
-  once the worker reconciled it. Whether a re-admitted session whose
-  heartbeats still fail stays `running` while its renews succeed, or stays
-  `interrupted` until heartbeats resume, is the backend's choice; the
-  reference service keeps it `running`.
+  same registration renews it, even with its lease expired: a session that had
+  launched kept running. `renew` answers `running` (`cancel_requested` if a
+  cancel arrived meanwhile) with a new lease, and the job then takes its
+  `starting` and `running` events (one that was `claimed` or `starting` may
+  launch only now). That renew counts as a sighting of the Mac (it sets when
+  the Mac was last seen), and a session is re-admitted at most once per
+  return: only when no re-admission has happened since the Mac's last
+  heartbeat. So while its heartbeats fail and its renews get through, a
+  re-admitted session the sweep interrupts again stays `interrupted`, its
+  `renew` answering `lease_lost`, until a heartbeat comes. While another job
+  holds the Mac's one admission, `renew` answers `lease_lost` and the session
+  is not re-admitted. A session job interrupted by a new registration answers
+  `stale_epoch`, which the worker takes as a lost lease for good: it stops
+  that session, and its connection state stays as it was. A revoked Mac's
+  `renew` is refused at authentication (403 `revoked`), like its other calls. A
+  task keeps the rule above (`lease_lost`), and so does a session job once the
+  worker reconciled it.
 - **Report.** The `attention` request gains `details_enabled` (boolean, the
   Mac's **Send details** switch), and an item of a hosted session carries
   `job_id`, the remote job's ID. A backend accepts `job_id` for a session job
   of the same worker in any state (a report racing a cancel is not refused);
   another worker's job or a task's ID is malformed, as any malformed item is. A
   worker sends neither without the acknowledgement, and never reports a hosted
-  session's item without its `job_id`: it withholds the item instead.
-- **Replies and close reasons.** Unchanged: replies are bound to the session's
-  items, with `origin`. A reply that reaches the Mac after its session ended is
-  acknowledged `item_closed` and never extends it. `superseded` closes a
-  prompt Claude Code withdrew and an `idle` item when a turn starts without a
-  message; `session_ended` closes what is open when the job ends.
+  session's item without its `job_id`: it withholds the item instead. Its
+  items are published at once (**Only when I'm away** never holds them).
+- **Replies and close reasons.** Replies are bound to the session's items,
+  with `origin`, as before. An `idle` item offers `message`; a prompt offers
+  `deny`, and `allow` (a permission) or `answer` (a question) only while
+  details are on and the item shows the whole call or every question exactly.
+  A prompt that arrives while the Mac's notices, details or assistant replies
+  are off is denied at once and opens no item. A `message` whose text starts
+  with `/` (after any spaces) is refused. A reply that reaches the Mac after
+  its session ended, or once it is about to end, is acknowledged
+  `item_closed` and never extends it. `superseded` closes a prompt Claude
+  Code withdrew and an `idle` item when a turn starts without a message;
+  `session_ended` closes what is open when the job ends.
 
 The reference service accepts `"hosted_sessions"`, stores `mode`, offers a
-session job only to a registration that acknowledged it, and re-admits a
-session job on renew as above.
+session job only to a registration that acknowledged it, re-admits a session
+job on renew as above, and takes `details_enabled` and `job_id` only from a
+registration whose `"hosted_sessions"` it acknowledged, `job_id` only for a
+session job of that worker.
 
 ## Errors, persistence, and operating the reference service
 

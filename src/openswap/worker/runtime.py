@@ -1869,6 +1869,9 @@ def run_worker(
         attention = _attention_store(backup_root)
         # The remote client reports it; set before the client is made.
         runtime.attention = attention
+        sessions = getattr(runtime.adapters.get("claude"), "sessions", None)  # an injected adapter may host none
+        if sessions is not None:
+            attention.host_sessions(sessions)
         ready_event = threading.Event()
         server = threading.Thread(
             target=serve,
