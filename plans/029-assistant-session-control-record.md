@@ -659,3 +659,7 @@ worktree. Different repositories, so no shared database, ports or files.
   Branches deleted locally and remotely; Task 5 worktrees removed. Task 5 done. Open: #517 (older
   code-replay inversion); the owner's live check (reconnect Dot with Start tasks ticked, start one
   task, confirm no session notice); store listing resubmission.
+- 2026-12-08: #517 closed. Production check (read-only): no OAuth grant holds `sessions:read`,
+  `sessions:reply` or `jobs:start`, and no assistant request since the Task 5 deploy, so the owner's
+  live check per host has not run yet. The spec's deferred item "interactive sessions started by an
+  assistant" filed as mar3co/opentag#524; owner (2026-12-08): "start building it", as its own effort.
