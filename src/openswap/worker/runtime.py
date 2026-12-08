@@ -622,16 +622,17 @@ class WorkerRuntime:
         return "live" if getattr(adapter, "execution_mode", None) == "live" else "disabled"
 
     def submit(self, submission: JobSubmission, *, job_id: str | None = None, remote: bool = False,
-               origin: Origin | None = None) -> JobRecord:
+               origin: Origin | None = None, mode: str | None = None) -> JobRecord:
         """Admit a job; ``job_id`` lets a caller publish the ID before the row exists.
 
         The ``remote:`` idempotency prefix marks a job admitted by the remote client
         (its launch needs remote authorization), so only that client may use it.
         ``origin`` is the claim's submission origin, recorded on the job (shown in
-        status, checked against the local refusal list before launch).
+        status, checked against the local refusal list before launch), and
+        ``mode`` its hosted session mode (a session instead of a task).
         """
-        if origin is not None and not remote:
-            raise AdmissionError("only a remote job carries a submission origin")
+        if (origin is not None or mode is not None) and not remote:
+            raise AdmissionError("only a remote job carries a submission origin or mode")
         if submission.idempotency_key.startswith("remote:") != remote:
             raise AdmissionError("the remote: idempotency prefix is reserved for remote jobs")
         with self._admission_lock:
@@ -644,7 +645,7 @@ class WorkerRuntime:
                 raise AdmissionError("job is expired")
             return self.store.create(
                 submission, owner_ref=self.owner_ref, worker_epoch=self.worker_epoch, job_id=job_id,
-                origin=origin,
+                origin=origin, mode=mode,
             )
 
     def get(self, job_id: str) -> JobRecord:

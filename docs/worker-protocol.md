@@ -344,7 +344,7 @@ after 10 minutes (a pair code's lifetime) or when the owner cancels on the Mac.
 
 **On the Mac.** Connect takes `<backup root>/.worker-connect.lock` without
 waiting before discovery and holds it until redemption ends or the flow is
-cancelled; a second Connect (the app and a terminal, or two terminals) is
+canceled; a second Connect (the app and a terminal, or two terminals) is
 refused at once with `connect_in_progress`, before it opens a listener or a
 page. This lock is separate from the pairing lock, so a waiting Connect never
 blocks `unpair` or key rotation; redemption takes the pairing lock briefly. A
@@ -505,13 +505,16 @@ unknown operation (404 `unsupported_version`).
 letters, digits, `_` and `-`. A backend ignores a feature it does not know;
 v1 defines `"origin"`, `"key_rotation"` (see
 [Optional key rotation](#optional-key-rotation-v1-extension)), `"attention"`
-(see [Optional session attention](#optional-session-attention-v1-extension)) and
-`"attention_origin"` (see [Reply origin](#reply-origin)). The response's
+(see [Optional session attention](#optional-session-attention-v1-extension)),
+`"attention_origin"` (see [Reply origin](#reply-origin)) and
+`"hosted_sessions"` (see
+[Optional hosted sessions](#optional-hosted-sessions-v1-extension)). The response's
 `features` is the subset of the request the backend accepts. The request
 atomically replaces the worker's whole advertised set. It carries the current
 worker epoch like any other mutation and returns `stale_epoch` from a
 superseded registration. The worker sends it after each new registration, and
-only then: in v1 the set never changes while a registration lasts. A new
+again whenever the set it offers changes while the registration lasts (only
+`"hosted_sessions"` can: it follows the Mac's session check). A new
 registration and a revocation clear the set on the backend. A worker that
 receives 404 `unsupported_version` (or 404 `not_found`, which reference servers
 predating this extension return for an unknown operation) records that the
@@ -930,6 +933,67 @@ one reply per item. It accepts `"attention_origin"`, stores the assistants'
 switch, puts `origin` on every reply to a registration that acknowledged it,
 and withholds assistant replies from any other; it does not withdraw replies
 (the Mac's own gate refuses them).
+
+## Optional hosted sessions (v1 extension)
+
+Without this extension a remote job is a task: one turn, its permission
+prompts denied, then `result.md`. With it, an assistant can start a Claude
+Code session on the Mac and keep steering it: the job's task is the first
+message, and the session then waits for follow-up messages and relays its
+permission prompts as [session attention](#optional-session-attention-v1-extension)
+items, which [replies](#replies) answer.
+
+A worker advertises `"hosted_sessions"` in `capabilities` only while live
+execution for Claude is on from a live check whose session round trip passed
+on the Claude Code pinned now (see [Running jobs live
+(Claude)](#running-jobs-live-claude)), and sends `capabilities` again without
+it once that no longer holds. It uses everything below only after a
+registration whose `capabilities` the backend acknowledged with it.
+
+- **Submission.** An optional `mode`, whose only value is `"session"`; without
+  it a submission is a task. When present it is part of the normalized
+  idempotency payload and appears in the claim's `submission` as submitted. A
+  backend accepts `mode` on a new `submit` only for a worker whose current
+  registration advertised `"hosted_sessions"` and had it accepted, otherwise 400
+  `invalid_request`; `poll` offers a job carrying it only to such a
+  registration (as for `origin`). A claim carrying `mode` before the
+  acknowledgement is a malformed claim.
+- **Running.** A session job is claimed, leased, run and contained like a task,
+  with the same account, folder and `runtime_limit_s`. It runs only on a Claude
+  account: on a Codex account it fails `provider_unavailable` without starting
+  anything (`unlaunched=true`). It waits for the next message or a prompt's
+  answer after each turn; after 30 minutes of waiting with no reply the worker
+  denies its waiting prompts, interrupts it and stops it, so nothing runs after
+  that.
+- **Endings.** 30 minutes waiting: `succeeded`, `result.md` being the last
+  finished turn's answer (`failed` `job_expired` when no turn finished). A turn
+  that ends in an error (a usage limit, an API error, output over the stream
+  cap): `failed` with that turn's diagnostic. Cancel: `cancelled`. The runtime
+  limit: `failed` `runtime_limit_reached`. The worker quitting or updating:
+  `cancelled` `worker_disabled`. A crash: `interrupted`. No new diagnostic.
+- **Renew.** A session job that the backend marked `interrupted` only because
+  its worker went unseen (no heartbeat for 15 seconds) returns to the state it
+  had (`cancel_requested` if a cancel arrived meanwhile) when that worker
+  renews it, even with its lease expired: the session kept running. `renew`
+  then answers with that state and a new lease. A task keeps the rule above
+  (`lease_lost`), and so does a session job interrupted by a new registration
+  or a revocation, or once the worker reconciled it.
+- **Report.** The `attention` request gains `details_enabled` (boolean, the
+  Mac's **Send details** switch), and an item of a hosted session carries
+  `job_id`, the remote job's ID. A backend accepts `job_id` for a session job
+  of the same worker in any state (a report racing a cancel is not refused);
+  another worker's job or a task's ID is malformed, as any malformed item is. A
+  worker sends neither without the acknowledgement, and never reports a hosted
+  session's item without its `job_id`: it withholds the item instead.
+- **Replies and close reasons.** Unchanged: replies are bound to the session's
+  items, with `origin`. A reply that reaches the Mac after its session ended is
+  acknowledged `item_closed` and never extends it. `superseded` closes a
+  prompt Claude Code withdrew and an `idle` item when a turn starts without a
+  message; `session_ended` closes what is open when the job ends.
+
+The reference service accepts `"hosted_sessions"`, stores `mode`, offers a
+session job only to a registration that acknowledged it, and resumes a session
+job on renew as above.
 
 ## Errors, persistence, and operating the reference service
 
@@ -1491,7 +1555,7 @@ allowed account a per-job choice selects) are refused `live_adapter_disabled`
 until a check passes on that account too (`live-check --account <slot>`), and
 the worker does not claim work while any selectable account is unchecked. A
 new binary starts the list over. An opt-in also records which job permission
-behaviour its check measured (`policyVersion`); one recorded before jobs
+behavior its check measured (`policyVersion`); one recorded before jobs
 followed the account's own settings stays off (status says to run the check
 again) until a new check passes.
 
@@ -1527,8 +1591,9 @@ verify against, so the first pin is trust-on-first-use. Jobs run with the
 auto-updater off. To adopt an update, re-pin and re-run the live check, since
 the opt-in is bound to the measured binary.
 A `claude` installed inside `~/.claude` (the old npm-local layout) is refused,
-because jobs cannot read that folder. So is a Claude Code older than 2.1.7,
-which lets a symlink get around permission deny rules (GHSA-4q92-rfm6-2cqx).
+because jobs cannot read that folder. So is a Claude Code older than 2.1.259,
+the first that takes every option jobs and sessions pass (and well past 2.1.7,
+before which a symlink got around permission deny rules, GHSA-4q92-rfm6-2cqx).
 
 **Account.** Each Claude account runs from its OpenSwap session profile
 (`CLAUDE_CONFIG_DIR=<backup>/sessions/<n>-<slug>`, the same folders live
@@ -1622,6 +1687,29 @@ unwritable while its state stays writable; whether the shell can read the
 account's own credentials file is recorded as it is (it can). The work folder
 job runs in `bypassPermissions` with the shell. Its evidence file is
 `live-check-claude-<UTC>.json`.
+
+**Sessions** ([hosted sessions](#optional-hosted-sessions-v1-extension)) run
+the same way, with two differences in the argv: `--input-format stream-json
+--permission-prompt-tool stdio` instead of `--permission-prompts none`, so the
+prompts the account's settings would ask about come to the worker, and
+`CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1`, so Claude Code reports when it is
+idle, running or waiting for an answer. The job's stdin is a FIFO in its run
+folder (unreachable from the sandbox, like the rest of the backup root) that
+the worker holds open for the session's life; the wrapper starts Claude Code
+only once the worker has opened it, and Claude Code reads end of input
+whenever the worker closes it or exits. The worker writes only frames it
+builds itself with a JSON encoder: `initialize`, the task and each follow-up
+as a user message (the text is only ever a string value, so no reply can
+become a frame of its own), an answer to a prompt it holds, and an interrupt.
+An allow gives the tool its original input (or a question's answers) and
+never `updatedPermissions`, so no answer adds a rule to the account's
+settings. Any other request Claude Code makes of the worker is refused. Once
+every gate passed, the Claude live check runs a session round trip in
+`default` mode (its Write prompt is relayed and allowed, then a follow-up
+message is answered) and records it beside the gates as `sessions`. It is not
+one of them: it turns on sessions only, so a Claude Code update that changes
+the session protocol fails it at the next check and leaves tasks running.
+`openswap worker live status --provider claude` says whether sessions are on.
 
 ### Permissions: the account's own settings
 

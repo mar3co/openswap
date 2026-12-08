@@ -308,7 +308,7 @@ def test_registration_advertises_origin_once(origin_setup):
     assert remote.journal.capabilities() == (remote.worker_epoch, tuple(features))
     for _ in range(3):
         remote.tick()
-    assert len(_sent(transport)) == 1  # the set never changes at runtime: sent once per registration
+    assert len(_sent(transport)) == 1  # an unchanged set is sent once per registration
     store.request("register", {}, paired["device_key"])
     remote.tick()
     remote.tick()

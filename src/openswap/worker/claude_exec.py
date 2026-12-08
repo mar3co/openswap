@@ -42,6 +42,11 @@ recovery and retention this class reuses:
   own bash sandbox inside this one); ``no-shell`` prevents that.
 - **Result.** The ``result`` message's text becomes ``result.md``, published
   only after the stop is proven, like Codex's final message.
+- **Sessions.** A session job (``mode: "session"``) runs the same way, but
+  Claude Code relays the prompts the account's settings would ask to the
+  worker instead of denying them, and keeps reading follow-up messages from a
+  stdin the worker holds open (:mod:`openswap.worker.claude_session`). It runs
+  only once a live check on the pinned binary passed the session gate.
 """
 
 from __future__ import annotations
@@ -51,18 +56,22 @@ import os
 import stat
 from pathlib import Path
 
+from openswap.settings import load_live_execution
 from openswap.worker import claude_cli
 from openswap.worker.adapter import ProviderLaunchRefused
+from openswap.worker.claude_session import STATE_EVENTS_ENV, SessionHub, answer_of
 from openswap.worker.codex_exec import (
     LAST_MESSAGE_FILE,
     MAX_RESULT_BYTES,
     CodexExecAdapter,
+    build_prompt,
     classify_failure,
+    publish_result,
 )
-from openswap.worker.containment import write_private
+from openswap.worker.containment import STDIN_FILE, write_private
 from openswap.worker.leases import LeaseStateError, stable_account_identity
 from openswap.worker.live import execution_mode
-from openswap.worker.models import ResolvedWorkspace, SafeEventKind
+from openswap.worker.models import SESSION_MODE, JobState, ResolvedWorkspace, SafeEventKind
 from openswap.worker.permissions import (
     CLAUDE_PROFILE_CONFIG,
     CLAUDE_PROFILE_CONFIG_DIRS,
@@ -355,23 +364,27 @@ def claude_env(home: Path, profile: Path, run_dir: Path) -> dict[str, str]:
 
 def claude_argv(binary: Path, sandbox_profile: Path, readonly_sources: tuple[Path, ...] = (),
                 permission_args: tuple[str, ...] | list[str] = (), setting_sources: str = "user",
-                ) -> list[str]:
+                *, session: bool = False) -> list[str]:
     """Launcher arguments; the task arrives on stdin. Nothing comes from the remote caller.
 
     No permission mode or tool list is passed: Claude Code takes them from the
     profile's ``settings.json`` (``--setting-sources user``), exactly as
     ``claude`` run there would. ``--permission-prompts none`` turns every
-    prompt into a denial. ``permission_args`` is the per-Mac limit
+    prompt into a denial; a hosted ``session`` instead reads stream-json frames
+    on stdin and relays each prompt there (``--permission-prompt-tool stdio``).
+    ``permission_args`` is the per-Mac limit
     (:func:`openswap.worker.permissions.claude_permission_args`). Only the
     live check passes ``setting_sources=""`` (its own settings alone); a
     repo's project or local settings never apply.
     """
     if setting_sources not in ("user", ""):
         raise ValueError("only the account's own settings may apply")
+    prompts = (["--input-format", "stream-json", "--permission-prompt-tool", "stdio"] if session
+               else ["--permission-prompts", "none"])
     argv = [
         "/usr/bin/sandbox-exec", "-f", str(sandbox_profile), str(binary),
         "-p", "--output-format", "stream-json", "--verbose",
-        "--setting-sources", setting_sources, "--permission-prompts", "none",
+        "--setting-sources", setting_sources, *prompts,
         "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
         *permission_args,
     ]
@@ -401,7 +414,8 @@ class ClaudeCodeAdapter(CodexExecAdapter):
     _cli_errors = (claude_cli.ClaudeCliError,)
 
     def __init__(self, backup_root: Path, *, home: Path | None = None, live_sessions=None,
-                 settings_for_check: dict | None = None, profile_settings: bool = True, **kwargs):
+                 settings_for_check: dict | None = None, profile_settings: bool = True,
+                 sessions: SessionHub | None = None, **kwargs):
         root = Path(backup_root)
         kwargs.setdefault("verify", lambda **kw: claude_cli.verify(root, **kw))
         kwargs.setdefault("mode", lambda: execution_mode(root, "claude"))
@@ -415,6 +429,7 @@ class ClaudeCodeAdapter(CodexExecAdapter):
         # The live check's mode probes leave the profile's own settings out
         # (``--setting-sources ""``), so the owner's rules cannot decide them.
         self._profile_settings = profile_settings or self._settings_for_check is None
+        self.sessions = sessions or SessionHub()
 
     def _grant_allowed(self, path: Path) -> bool:
         """Also never grant a path overlapping the folders the Seatbelt profile hides.
@@ -485,8 +500,14 @@ class ClaudeCodeAdapter(CodexExecAdapter):
                                                 "profile_settings": self._profile_settings}}
         return profile
 
+    def _session_refusal(self) -> str | None:
+        if self._bind_to_opt_in and not load_live_execution(self.backup_root, self.provider).sessions:
+            # No live check on this binary passed the session gate.
+            return "live_adapter_disabled"
+        return None
+
     def _command(self, pinned, profile: Path, output_root: Path, run_dir: Path,
-                 workspace: ResolvedWorkspace) -> tuple[list[str], dict[str, str]]:
+                 workspace: ResolvedWorkspace, *, session: bool = False) -> tuple[list[str], dict[str, str]]:
         sources = tuple(Path(p).resolve() for p in workspace.readonly_sources)
         try:
             text = seatbelt_profile(
@@ -499,9 +520,19 @@ class ClaudeCodeAdapter(CodexExecAdapter):
             write_private(sb, text.encode("utf-8"))
         except (OSError, ValueError):
             raise ProviderLaunchRefused("provider_unavailable") from None
-        env = {**claude_env(self._home, profile, run_dir), **dict(workspace.env)}
+        env = {**claude_env(self._home, profile, run_dir), **dict(workspace.env),
+               **(STATE_EVENTS_ENV if session else {})}
         return claude_argv(pinned.binary, sb, sources, self._permission_args,
-                           "user" if self._profile_settings else ""), env
+                           "user" if self._profile_settings else "", session=session), env
+
+    def start(self, job, workspace: ResolvedWorkspace, *, worker_epoch: int):
+        run = super().start(job, workspace, worker_epoch=worker_epoch)
+        if job.mode == SESSION_MODE:
+            state = self._run_for(run)
+            state.session = self.sessions.open(job.job_id, state.run_dir / STDIN_FILE, monotonic=self._monotonic)
+            # Claude Code starts once its stdin has a writer: this one, outside the live lock.
+            state.session.begin(build_prompt(job.task, workspace))
+        return run
 
     def _line(self, state, line: bytes):
         if not line.strip():
@@ -514,6 +545,8 @@ class ClaudeCodeAdapter(CodexExecAdapter):
         if not isinstance(record, dict):
             state.unparsed_lines += 1
             return []
+        if state.session is not None:
+            state.session.handle(record)
         kind = record.get("type")
         if kind == "system" and record.get("subtype") == "init":
             tools = record.get("tools")
@@ -542,8 +575,9 @@ class ClaudeCodeAdapter(CodexExecAdapter):
             usage = record.get("usage")
             if isinstance(usage, dict):
                 state.usage = {k: v for k, v in usage.items() if isinstance(k, str) and type(v) is int}
-            if record.get("subtype") == "success" and record.get("is_error") is not True and isinstance(text, str):
-                data = text.encode("utf-8")[:MAX_RESULT_BYTES]
+            answer = answer_of(record)
+            if answer is not None:
+                data = answer.encode("utf-8")[:MAX_RESULT_BYTES]
                 try:
                     write_private(state.run_dir / LAST_MESSAGE_FILE, data)
                     state.turn_completed = True
@@ -553,6 +587,35 @@ class ClaudeCodeAdapter(CodexExecAdapter):
                 state.failure = classify_failure(text if isinstance(text, str) else str(record.get("subtype", "")))
             return []
         return []
+
+    def _due(self, state) -> bool:
+        # A session's turn that ended in an error ends the session with that diagnostic.
+        return state.session is not None and (state.failure is not None or state.session.due() is not None)
+
+    def _finish(self, state, *, failure: str | None = None):
+        if state.session is not None:
+            state.session.end()
+        return super()._finish(state, failure=failure)
+
+    def _outcome(self, state, exit_status, proof):
+        ending = state.session.ending if state.session is not None else None
+        if state.failure is not None or ending is None:
+            return super()._outcome(state, exit_status, proof)
+        if ending == "stopped":
+            return JobState.CANCELLED, "cancel_requested"
+        # A timed-out session nobody replied to succeeded with the last finished turn's answer.
+        if ending == "timed_out" and not state.turn_completed:
+            return JobState.FAILED, "job_expired"
+        if (ending == "timed_out" and self._result_ok(state) and proof.stopped is True
+                and publish_result(state.run_dir, state.output_root)):
+            return JobState.SUCCEEDED, None
+        return JobState.FAILED, "provider_unavailable"
+
+    def interrupt(self, run):
+        state = self._run_for(run)
+        if state is not None and state.session is not None:
+            state.session.end()
+        return super().interrupt(run)
 
 
 def _live_sessions(profile: Path) -> bool:

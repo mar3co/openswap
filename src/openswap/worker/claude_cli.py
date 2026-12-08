@@ -29,9 +29,11 @@ from openswap.worker.codex_cli import CodexCliError, platform_supported, sha256_
 
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)? \(Claude Code\)$")
-# The oldest Claude Code jobs run: earlier ones let a symlink bypass deny
-# rules (GHSA-4q92-rfm6-2cqx), which keep the file tools off the sign-in.
-MIN_VERSION = (2, 1, 7)
+# The oldest Claude Code jobs run: the first with every flag jobs and sessions
+# pass (``--permission-prompts`` came last). It is past 2.1.7, before which a
+# symlink bypassed deny rules (GHSA-4q92-rfm6-2cqx), which keep the file tools
+# off the sign-in.
+MIN_VERSION = (2, 1, 259)
 
 
 def version_tuple(version: str) -> tuple[int, int, int]:
@@ -86,14 +88,26 @@ class PinnedClaude:
         return {"version": self.version, "binary_sha256": self.binary_sha256}
 
 
-def pinned_version(backup_root: Path) -> str | None:
-    """The pinned version string, from the pin file only (no hashing); None if unreadable."""
+def _pin_record(backup_root: Path) -> dict:
     try:
         raw = json.loads(pin_path(backup_root).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return None
-    version = raw.get("version") if isinstance(raw, dict) else None
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def pinned_version(backup_root: Path) -> str | None:
+    """The pinned version string, from the pin file only (no hashing); None if unreadable."""
+    version = _pin_record(backup_root).get("version")
     return version if isinstance(version, str) and _VERSION_RE.fullmatch(version) else None
+
+
+def pinned_sha256(backup_root: Path) -> str | None:
+    """The pinned binary's recorded SHA-256, from the pin file only (no hashing); None if unreadable.
+
+    Every launch still re-hashes the binary (:func:`verify`)."""
+    digest = _pin_record(backup_root).get("binary_sha256")
+    return digest if isinstance(digest, str) and _HEX64.fullmatch(digest) else None
 
 
 def pin_path(backup_root: Path) -> Path:

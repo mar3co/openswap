@@ -13,10 +13,18 @@ opensoft.me/swap/changelog shows this file.
 
 ## Unreleased
 
+### New
+
+- Let an assistant you connected to OpenTag start a Claude Code session on your Mac and keep it going: it sends follow-up messages and answers the session's permission prompts, under the same switches as replies to your own sessions. The session runs in the background like a task and ends after 30 minutes without a reply. Run `openswap worker live-check --provider claude` again to turn this on; tasks keep running without it.
+
 ### Improved
 
 - Settings › Remote › Sessions explains its switches in fewer words, and shows Codex notes only on a Mac with Codex that needs them.
 - Numbered Claude Desktop shortcut icons now show the number in a white circle with a colored ring, so it no longer looks like a notification count. Create a shortcut again to get the new icon.
+
+### Fixed
+
+- `openswap worker claude pin` now refuses Claude Code older than 2.1.259, which remote tasks can't run, instead of accepting it and failing every task.
 
 ## 0.4.5 (2026-12-03)
 

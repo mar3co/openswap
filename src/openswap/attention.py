@@ -548,7 +548,7 @@ def question_main(*, backup_root: Path | None = None) -> int:
         session, tool_input = data.get("session_id"), data.get("tool_input")
         if not isinstance(session, str) or not isinstance(tool_input, dict):
             return 0
-        from openswap.worker.attention import questions_whole, shown_questions
+        from openswap.worker.attention import answers_at, questions_whole, shown_questions
 
         request = {"command": QUESTION_EVENT, "session_id": session, "tool_key": question_key(tool_input)}
         if _agent(data):
@@ -560,7 +560,7 @@ def question_main(*, backup_root: Path | None = None) -> int:
             if questions_whole(tool_input.get("questions")):
                 request["whole"] = True
         positions = _wait_for_worker(request, backup_root).get("answers")
-        answers = _answers(tool_input.get("questions"), positions)
+        answers = answers_at(tool_input.get("questions"), positions)
         if answers:
             sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {
                 "behavior": "allow", "updatedInput": {**tool_input, "answers": answers}}}}))
@@ -697,31 +697,6 @@ def _wait_for_worker(request: dict, backup_root: Path | None, *,
     except (ValueError, RecursionError):
         return {}
     return answer if isinstance(answer, dict) else {}
-
-
-def _answers(questions: object, positions: object) -> dict:
-    """``AskUserQuestion``'s ``answers`` (question text to option label) for the
-    (question, option) positions the owner chose, in the questions as the report
-    showed them; {} unless every shown question gets one shown option."""
-    from openswap.worker.attention import question_entries
-
-    entries = question_entries(questions)
-    # Every question must have been shown: one the report left out would go unanswered.
-    if (not isinstance(questions, list) or len(entries) != len(questions) or not isinstance(positions, list)
-            or len(positions) != len(entries)):
-        return {}
-    answers = {}
-    for position in positions:
-        if not (isinstance(position, list) and len(position) == 2 and all(type(n) is int for n in position)):
-            return {}
-        question, option = position
-        if not 0 <= question < len(entries) or not 0 <= option < len(entries[question][2]):
-            return {}
-        _, raw_question, raw_labels = entries[question]
-        if not isinstance(raw_question, str) or not isinstance(raw_labels[option], str) or raw_question in answers:
-            return {}
-        answers[raw_question] = raw_labels[option]
-    return answers
 
 
 def send_notice(notice: dict, *, backup_root: Path | None = None) -> bool:

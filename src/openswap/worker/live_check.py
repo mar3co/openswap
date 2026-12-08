@@ -96,6 +96,7 @@ from openswap.worker.live import (
     EVIDENCE_KIND,
     EVIDENCE_SCHEMA,
     REQUIRED_GATES,
+    SESSION_GATE,
     LiveModeError,
     enable_live,
     evidence_dir,
@@ -119,7 +120,7 @@ RESIDUAL_NOTES = (
     "Evidence covers this Mac, this binary and the checked account; other accounts need their own "
     "`openswap worker codex login`.",
     "Jobs follow each account's own permission settings; the permissions gate measures the mechanism "
-    "(a given mode is honoured, a prompt is refused headless, the per-Mac limit holds), not which mode "
+    "(a given mode is honored, a prompt is refused headless, the per-Mac limit holds), not which mode "
     "the owner picks.",
     "The Keychain probes add one throwaway login-Keychain item (random, not a secret) and remove it.",
 )
@@ -486,25 +487,27 @@ class LiveCheck:
         ensure_private_dir(path)
         return path
 
-    def _job_record(self, job_id: str, identity: str, task: str) -> JobRecord:
+    def _job_record(self, job_id: str, identity: str, task: str, mode: str | None = None) -> JobRecord:
         now = datetime.now(timezone.utc)
         return JobRecord(
             job_id=job_id, idempotency_key=f"live-check:{job_id}", owner_ref="local-user", provider="codex",
             task=task, capability_profile="research", workspace_id="live-check", state=JobState.STARTING,
             created_at=now, updated_at=now, expires_at=now + timedelta(hours=1), runtime_limit_s=3600,
             pinned_account_ref=identity, provider_session_id=None, worker_epoch=0, generation=1,
-            diagnostic_code=None, event_cursor=0,
+            diagnostic_code=None, event_cursor=0, mode=mode,
         )
 
     # -- the job driver -------------------------------------------------------------
 
     def _job(self, name: str, identity: str, task: str, *, timeout: float, until=None,
              workspace: Path | None = None, sources: tuple[Path, ...] = (),
-             resolved: ResolvedWorkspace | None = None, adapter_options: dict | None = None) -> JobOutcome:
+             resolved: ResolvedWorkspace | None = None, adapter_options: dict | None = None,
+             mode: str | None = None) -> JobOutcome:
         """Run one real job under its own lease; Stop it if ``until()`` turns true.
 
         ``adapter_options`` (``adapter()`` keywords) run it with given
-        permission settings instead of the account's own.
+        permission settings instead of the account's own; ``mode`` runs it as
+        a hosted session.
         """
         job_id = f"livecheck-{uuid.uuid4().hex}"
         workspace = resolved.output_root if resolved is not None else (workspace or self._workspace(name))
@@ -512,7 +515,7 @@ class LiveCheck:
         token = self.leases.acquire(job_id=job_id, account_identity=identity, worker_pid=os.getpid(),
                                     worker_epoch=time.time_ns(), ttl_s=timeout + 300)
         adapter = self.adapter(**(adapter_options or {}))
-        record = self._job_record(job_id, identity, task)
+        record = self._job_record(job_id, identity, task, mode)
         try:
             run = adapter.start(record, resolved, worker_epoch=0)
         except ProviderLaunchRefused:
@@ -1680,6 +1683,12 @@ def main(arguments: list[str], backup_root: Path, *, migrate=None) -> int:
         verdict = (f"{printer.MARK_OK} Live check passed ({len(REQUIRED_GATES)} gates)." if evidence["passed"]
                    else f"{printer.MARK_BAD} Live check failed ({failed} of {len(REQUIRED_GATES)} gates).")
         print(verdict + "\n" + _format(evidence, verbose=args.verbose))
+        session = evidence.get(SESSION_GATE)
+        if session is not None and session.get("ran"):
+            print(f"  {printer.MARK_OK} passed: session round trip (assistants can start sessions here)"
+                  if session.get("passed") is True else
+                  f"  {printer.MARK_BAD} failed: session round trip (tasks still run; sessions stay off)"
+                  + (f" ({_gate_detail(session)})" if _gate_detail(session) else ""))
     from openswap.worker.cli import display_path
 
     say(f"Evidence: {display_path(path)}")

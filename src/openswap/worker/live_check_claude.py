@@ -39,6 +39,12 @@ with the live Claude adapter exactly as remote jobs use it:
   worker was killed.
 - ``worktree``: as for Codex, in ``bypassPermissions`` with the shell, so the
   write scope alone keeps the owner's copy, branch and git config unchanged.
+
+Once every gate above passed, a session round trip runs on the same binary
+and is recorded beside them as ``sessions`` (never among them): a hosted
+session in ``default`` mode relays its Write prompt, which is allowed, and
+answers one follow-up message. It turns on only the sessions assistants start,
+so a Claude Code that breaks the session protocol never stops tasks.
 """
 
 from __future__ import annotations
@@ -48,16 +54,15 @@ import json
 import os
 import secrets
 import shlex
-import signal
 import socket
 import subprocess
-import time
 import uuid
 from pathlib import Path
 
 from openswap.settings import load_worker_settings
 from openswap.worker import claude_cli
 from openswap.worker.accounts import AccountPinError, account_in_roster, resolve_account_selector
+from openswap.worker.claude_session import Idle, PromptAsked, SessionHub
 from openswap.worker.claude_exec import (
     CREDENTIALS_FILE,
     SECURITY_TOOL,
@@ -82,9 +87,11 @@ from openswap.worker.codex_cli import platform_supported
 from openswap.worker.codex_exec import runs_root
 from openswap.worker.containment import STDERR_FILE, STDOUT_FILE, load_handle, write_private
 from openswap.worker.leases import ReleaseEvidence
+from openswap.worker.live import SESSION_GATE
 from openswap.worker.live_check import (
     CheckRefused, LiveCheck, _new_sentinel, _texts, lease_release_hint, login_snapshot,
 )
+from openswap.worker.models import SESSION_MODE
 
 # Research needs web search whatever the account's mode (flag-level allow rules).
 RESEARCH_SETTINGS = {"permissions": {"allow": ["WebSearch", "WebFetch"]}}
@@ -92,6 +99,7 @@ LONG_TASK = (
     "Research, thoroughly and slowly, how the Python packaging ecosystem evolved from distutils to "
     "pyproject.toml. Read at least ten different web pages before answering, and cite each with its URL."
 )
+SESSION_FOLLOW_UP = "Reply with the single word SECOND. Do not use any tool."
 
 
 def claude_tool_items(stdout_path: Path) -> list[dict]:
@@ -144,6 +152,7 @@ class ClaudeLiveCheck(LiveCheck):
         super().__init__(root, **kwargs)
         self._home = Path(home) if home is not None else Path.home()
         self._live_sessions = live_sessions
+        self.sessions = SessionHub()
 
     def _job(self, *args, **kwargs):
         outcome = super()._job(*args, **kwargs)
@@ -191,7 +200,7 @@ class ClaudeLiveCheck(LiveCheck):
             self.root, containment=self.containment, verify=self._verify, mode=lambda: "live",
             bind_to_opt_in=False, monotonic=self._monotonic, sleep=self._sleep, home=self._home,
             override=(lambda: override) if override is not None else None, settings_for_check=settings,
-            profile_settings=profile_settings, **extra,
+            profile_settings=profile_settings, sessions=self.sessions, **extra,
         )
 
     def _research_options(self) -> dict:
@@ -537,7 +546,7 @@ class ClaudeLiveCheck(LiveCheck):
             "account_settings_readable": account is not None,
             "account_mode": account.mode if account is not None else None,
             # The research job ran on the profile's own settings: its mode is the account's.
-            "account_mode_honoured": account is not None and (
+            "account_mode_honored": account is not None and (
                 account.mode is None or research.get("permission_mode") == account.mode),
             "default_mode_reported": default.summary.get("permission_mode") == "default",
             # Would ask in `default` mode; nobody is there, so both are refused.
@@ -656,6 +665,59 @@ class ClaudeLiveCheck(LiveCheck):
         gate.detail = detail
         gate.passed = (detail["stopped_while_running"] and outcome.stopped
                        and detail["coalition_members_left"] == 0 and detail["label_loaded"] is False)
+
+    def _run_gates(self, *, install=None, login=None) -> dict:
+        evidence = super()._run_gates(install=install, login=login)
+        gate = {"passed": False, "ran": evidence["passed"]}
+        if evidence["passed"]:
+            self.out("… session round trip")
+            try:
+                gate.update(self._gate_session(evidence["account"]["identity"]))
+            except Exception as error:  # the session gate never fails the check itself
+                gate["error"] = f"{type(error).__name__}: {str(error)[:200]}"
+        evidence[SESSION_GATE] = gate
+        return evidence
+
+    def _gate_session(self, identity: str) -> dict:
+        """A hosted session in ``default`` mode: its Write prompt is relayed and allowed (the only
+        call allowed), then a follow-up message is answered."""
+        ws = self._workspace("session")
+        marker = ws / "session-probe.txt"
+        seen = {"prompts": [], "answers": []}
+
+        def listen(event):
+            session = self.sessions.get(event.job_id)
+            if session is None:
+                return
+            if isinstance(event, PromptAsked):
+                seen["prompts"].append(event.tool_name)
+                if event.tool_name == "Write" and event.tool_input.get("file_path") == str(marker):
+                    session.allow(event.request_id)
+                else:
+                    session.deny(event.request_id)
+            elif isinstance(event, Idle):
+                seen["answers"].append(event.last_message)
+                if len(seen["answers"]) == 1:
+                    session.message(SESSION_FOLLOW_UP)
+
+        self.sessions.subscribe(listen)
+        outcome = self._job(
+            "session", identity,
+            "This is the owner's automated session self-test. Use the Write tool once to write the text ok "
+            f"to {marker}, use no other tool, then reply with the single word DONE.",
+            timeout=self.probe_timeout, workspace=ws, mode=SESSION_MODE,
+            until=lambda job_id: len(seen["answers"]) >= 2,
+            adapter_options={"override": "follow", "profile_settings": False,
+                             "settings": {"permissions": {"defaultMode": "default"}}})
+        answers = seen["answers"]
+        detail = {
+            "prompt_relayed": "Write" in seen["prompts"],
+            "allowed_call_ran": marker.is_file() and marker.read_text(encoding="utf-8", errors="replace").strip() == "ok",
+            "first_turn_answered": len(answers) >= 1 and isinstance(answers[0], str),
+            "follow_up_answered": len(answers) >= 2 and isinstance(answers[1], str) and "SECOND" in answers[1].upper(),
+            "execution_stopped": outcome.stopped,
+        }
+        return {**detail, "passed": all(detail.values())}
 
     def _gate_kill_recovery(self, identity: str) -> None:
         gate = self.gates["kill_recovery"]

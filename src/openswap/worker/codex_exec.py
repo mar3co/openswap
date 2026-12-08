@@ -68,6 +68,7 @@ from openswap.worker.live import (
 )
 from openswap.worker.permissions import OVERRIDES, READ_ONLY, CodexLaunch, read_codex_permissions
 from openswap.worker.models import (
+    SESSION_MODE,
     InterruptResult,
     JobRecord,
     JobState,
@@ -487,6 +488,7 @@ class _Run:
     usage: dict = field(default_factory=dict)
     unparsed_lines: int = 0
     extra: dict = field(default_factory=dict)  # provider-specific counts for the summary
+    session: object | None = None  # a hosted session's control channel (Claude Code only)
 
 
 _NO_PROOF = StopProof(False, None, 0)
@@ -631,9 +633,13 @@ class CodexExecAdapter:
         return home
 
     def _command(self, pinned, home: Path, output_root: Path, run_dir: Path,
-                 workspace: ResolvedWorkspace) -> tuple[list[str], dict[str, str]]:
+                 workspace: ResolvedWorkspace, *, session: bool = False) -> tuple[list[str], dict[str, str]]:
         return (codex_argv(pinned.binary, output_root, run_dir, shell=self._launch.shell),
                 {**codex_env(home, run_dir), **dict(workspace.env)})
+
+    def _session_refusal(self) -> str | None:
+        """Why this adapter refuses a hosted session (None when it hosts one): Codex hosts none."""
+        return "provider_unavailable"
 
     def start(self, job: JobRecord, workspace: ResolvedWorkspace, *, worker_epoch: int) -> ProviderRun:
         # The opt-in check and the provider's release are one step under the
@@ -651,6 +657,9 @@ class CodexExecAdapter:
         if not isinstance(identity, str) or not identity.startswith(f"{self.provider}:"):
             # A job only ever runs on its own account's provider.
             raise ProviderLaunchRefused("provider_auth_unavailable")
+        session = job.mode == SESSION_MODE
+        if session and (refusal := self._session_refusal()) is not None:
+            raise ProviderLaunchRefused(refusal)
         if not self._account_checked(identity):
             # Live execution was enabled from a check on other accounts: this
             # one's sign-in and refresh were never measured.
@@ -697,10 +706,11 @@ class CodexExecAdapter:
         except (OSError, ContainmentError):
             raise ProviderLaunchRefused("provider_unavailable") from None
         try:
-            argv, env = self._command(pinned, home, cwd, run_dir, workspace)
+            argv, env = self._command(pinned, home, cwd, run_dir, workspace, session=session)
+            # A session's stdin stays open for follow-ups: its first message is written once it runs.
             handle = self.containment.launch(
                 job_id=job.job_id, run_dir=run_dir, argv=argv, env=env, cwd=cwd,
-                stdin_text=build_prompt(job.task, workspace),
+                stdin_text=None if session else build_prompt(job.task, workspace),
             )
         except ContainmentError as error:
             if not error.launched:
@@ -737,8 +747,9 @@ class CodexExecAdapter:
                 if state.finished:
                     return ()
                 events = self._read_new(state)
-                if self._streams_too_large(state):
-                    finished = self._finish(state, failure="provider_unavailable")
+                too_large = self._streams_too_large(state)
+                if too_large or self._due(state):
+                    finished = self._finish(state, failure="provider_unavailable" if too_large else None)
                     if finished.execution_stopped:
                         self._forget(run.process_id, True)
                     return (*events, finished)
@@ -842,6 +853,10 @@ class CodexExecAdapter:
                 state.item_counts[item_type] = state.item_counts.get(item_type, 0) + 1
         return []
 
+    def _due(self, state: _Run) -> bool:
+        """Whether the worker ends the run now, though its process still runs (a hosted session's end)."""
+        return False
+
     def _result_ok(self, state: _Run) -> bool:
         try:
             info = (state.run_dir / LAST_MESSAGE_FILE).lstat()
@@ -883,17 +898,19 @@ class CodexExecAdapter:
             self._finish_worktree(state)
         if failure is not None:
             state.failure = failure
-        if (exit_status == 0 and state.turn_completed and state.failure is None and self._result_ok(state)
-                and proof.stopped is True and publish_result(state.run_dir, state.output_root)):
-            outcome, diagnostic = JobState.SUCCEEDED, None
-        else:
-            outcome = JobState.FAILED
-            diagnostic = state.failure or self._stderr_failure(state)
+        outcome, diagnostic = self._outcome(state, exit_status, proof)
         self._write_summary(state, exit_status, proof.to_dict(), outcome.value, diagnostic)
         return self._event(
             state, SafeEventKind.PROVIDER_FINISHED, state=outcome, diagnostic_code=diagnostic,
             execution_stopped=proof.stopped is True,
         )
+
+    def _outcome(self, state: _Run, exit_status, proof) -> tuple[JobState, str | None]:
+        """Succeeded only when the provider returned 0 after a finished turn whose result was published."""
+        if (exit_status == 0 and state.turn_completed and state.failure is None and self._result_ok(state)
+                and proof.stopped is True and publish_result(state.run_dir, state.output_root)):
+            return JobState.SUCCEEDED, None
+        return JobState.FAILED, state.failure or self._stderr_failure(state)
 
     STOP_ATTEMPTS = 3
 

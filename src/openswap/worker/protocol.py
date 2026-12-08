@@ -12,7 +12,7 @@ import unicodedata
 from urllib.parse import urlsplit
 
 from openswap.worker.models import (
-    MAX_JOB_RUNTIME_SECONDS, ORIGIN_KINDS, JobSubmission, JobState, Origin, SafeEvent, SafeEventKind,
+    MAX_JOB_RUNTIME_SECONDS, ORIGIN_KINDS, SESSION_MODE, JobSubmission, JobState, Origin, SafeEvent, SafeEventKind,
 )
 from openswap.worker.journal import validate_event_fields
 
@@ -144,13 +144,19 @@ class Submission:
     # Optional submission origin extension: where the job came from. Accepted
     # only where the caller says the worker advertised ``"origin"``.
     origin: Origin | None = None
+    # Optional hosted sessions extension: ``"session"``, or None for a task.
+    # Accepted only where the caller says the worker advertised ``"hosted_sessions"``.
+    mode: str | None = None
 
     @classmethod
     def from_dict(cls, value: object, *, allow_account_ref: bool = False,
-                  allow_origin: bool = False) -> Submission:
-        optional = ({"account_ref"} if allow_account_ref else set()) | ({"origin"} if allow_origin else set())
+                  allow_origin: bool = False, allow_mode: bool = False) -> Submission:
+        optional = (({"account_ref"} if allow_account_ref else set()) | ({"origin"} if allow_origin else set())
+                    | ({"mode"} if allow_mode else set()))
         data = fields(value, {"worker_id", "idempotency_key", "provider", "task", "capability_profile",
                               "workspace_id", "expires_at", "runtime_limit_s"}, optional)
+        if "mode" in data and data["mode"] != SESSION_MODE:
+            raise ProtocolError("invalid_request")
         try:
             job = JobSubmission(text(data["idempotency_key"]), text(data["provider"]),
                                 text(data["task"], 32_000, allow_multiline=True), text(data["capability_profile"], 80),
@@ -158,7 +164,7 @@ class Submission:
                                 runtime_limit(data["runtime_limit_s"]))
             account_ref = text(data["account_ref"]) if "account_ref" in data else None
             origin = submission_origin(data["origin"]) if "origin" in data else None
-            return cls(text(data["worker_id"]), job, account_ref, origin)
+            return cls(text(data["worker_id"]), job, account_ref, origin, data.get("mode"))
         except (ValueError, TypeError):
             raise ProtocolError("invalid_request") from None
 
@@ -171,6 +177,8 @@ class Submission:
             value["account_ref"] = self.account_ref
         if self.origin is not None:
             value["origin"] = self.origin.to_dict()
+        if self.mode is not None:
+            value["mode"] = self.mode
         return value
 
 
@@ -182,15 +190,17 @@ class Claim:
     submission: Submission
 
     @classmethod
-    def from_dict(cls, value: object, *, allow_account_ref: bool = False, allow_origin: bool = False) -> Claim:
+    def from_dict(cls, value: object, *, allow_account_ref: bool = False, allow_origin: bool = False,
+                  allow_mode: bool = False) -> Claim:
         """``allow_account_ref`` only for a worker that advertised accounts, and
-        ``allow_origin`` only for one whose current registration advertised
-        ``"origin"`` (and the service accepted it): any other worker treats a
-        submission carrying either field as a malformed claim."""
+        ``allow_origin`` (``allow_mode``) only for one whose current registration
+        advertised ``"origin"`` (``"hosted_sessions"``) and the service accepted
+        it: any other worker treats a submission carrying such a field as a
+        malformed claim."""
         data = fields(value, {"job_id", "epoch", "lease_until", "submission"})
         return cls(text(data["job_id"]), integer(data["epoch"], 1), timestamp(data["lease_until"]),
                    Submission.from_dict(data["submission"], allow_account_ref=allow_account_ref,
-                                        allow_origin=allow_origin))
+                                        allow_origin=allow_origin, allow_mode=allow_mode))
 
     def to_dict(self) -> dict:
         return {"job_id": self.job_id, "epoch": self.epoch, "lease_until": stamp(self.lease_until),
@@ -330,7 +340,7 @@ def execution_mode(value: object) -> str:
 MAX_FEATURES = 20
 _FEATURE = re.compile(r"[a-z0-9_-]{1,64}")
 # The features this release defines. A backend answers with the subset it accepts.
-FEATURES = frozenset({"origin", "key_rotation", "attention", "attention_origin"})
+FEATURES = frozenset({"origin", "key_rotation", "attention", "attention_origin", "hosted_sessions"})
 # Optional key rotation extension: a worker rotates once this little of its key's
 # life is left, and after a promotion the old key is still accepted this long.
 ROTATE_BEFORE_SECONDS = 7 * 86400
