@@ -442,6 +442,27 @@ acknowledgement) and C1–C8. Pre-dispatch check skipped: the brief transcribes 
 added items carry no ruling on money or entitlement. C1 changes an event's meaning toward what
 the spec already says (the last answer).
 
+Task 1 fix round 1:
+- Commits: `36a5d51f` (OpenTag, +522/−120) and plugins `b1c5bb5`.
+- Gates: typecheck; lint (0 errors); core 1209, agent 1524, portal 731, scripts 22; pgTAP
+  57 files / 3,333 assertions (new file 172); DB types diff 0; plugins checks (review cases match
+  `4bbb641`).
+
+Mechanism:
+- One `worker_session_live` predicate.
+- Lock order: grant → workspace settings → workspace row → Macs (`created_at, id`) → jobs. Every
+  job write holds its Mac's lock. The trigger locks the Macs of live sessions. Starts and
+  `worker_dispatch_call` (prepare, approve, jobs_submit) take settings `FOR SHARE` before the Mac.
+- Interleavings (a)–(e) were reproduced with two psql sessions on round 0 and shown fixed.
+- Item 5: `readmitted_at`; re-admission only when no re-admission since the last heartbeat; a
+  re-admitting renew sets `last_seen_at`; while heartbeats fail, the session stays interrupted.
+  Sent to Task 5 as C3.
+- `mcp_assistant_request_view` gains `mode`.
+- `job_id` added to the `session.attention` event and its `payloadSchema`.
+
+Review: cold and silent-failure/concurrency (Opus), with the fix diff, the per-function diff and
+the plugins diff.
+
 ## Status
 
 - 2026-12-08: mar3co/opentag#524 filed; owner: "start building it".
@@ -474,3 +495,4 @@ the spec already says (the last answer).
 - 2026-12-08: OpenTag lanes moved into the session's own worktree (sibling-worktree hook); Task 1
   fix round resumed there.
 - 2026-12-08: Task 4 settled at `d6a38de1` and pushed (`claude/030-session-host`). Task 5 dispatched.
+- 2026-12-08: Task 1 fix round 1 done (`36a5d51f`, plugins `b1c5bb5`); its two review seats dispatched.
