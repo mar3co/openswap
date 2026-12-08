@@ -33,10 +33,10 @@ tool use in a session it started itself, with nobody in the loop, using the
 owner's shell and credentials. This adds to plan 029's accepted risk (session
 text can steer the assistant).
 
-Open, for the spec's approval: whether answering these prompts also needs
+Settled 2026-12-08 (owner: "yes"): answering these prompts also needs
 `sessions:reply` and the Mac's **Replies from assistants** switch, as every
-other assistant reply does (plan 029 R3), with prompts denied when either is
-missing.
+other assistant reply does (plan 029 R3). Without either, the session's
+prompts are denied, as a task's are.
 
 ### R3 (2026-12-08): "Start tasks" covers it
 
@@ -56,10 +56,14 @@ these sessions so the owner can follow them.
 
 Rejected: notices like the owner's own sessions.
 
-Open, for the spec's approval: what the owner can do from the app besides
-watching (stop the session; answer a prompt in the assistant's place).
+Settled 2026-12-08 (owner: "yes to both, and I can stop it from the app"):
+from the app the owner can stop an assistant-started session and answer its
+prompts in the assistant's place. Read as covering both; to be confirmed with
+the owner in the spec's approval.
 
 ## Status
 
 - 2026-12-08: mar3co/opentag#524 filed; owner: "start building it".
-- 2026-12-08: R1–R4 recorded. Next: the spec.
+- 2026-12-08: R1–R4 recorded. Research for the spec dispatched: OpenSwap worker, OpenTag
+  SQL and app, Claude Code multi-turn and permission relay (three agents, Opus, owner's choice).
+- 2026-12-08: R2's and R4's open points settled by the owner.
