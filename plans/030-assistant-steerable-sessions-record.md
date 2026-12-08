@@ -187,6 +187,44 @@ Dispositions, all reflected in the revised spec:
 - S1 (Minor): a frames-only writer. Adopted, with a test.
 - S2 (Minor): never report a hosted item without `job_id`. Adopted.
 
+## Execution ledger
+
+### Implementer model (2026-12-08)
+
+Owner: Opus for every implementer dispatch of this plan (tasks and fix rounds).
+
+### Dependency graph (2026-12-08, before the first dispatch)
+
+Edges (A → B: B uses what A creates or changes), from the spec's tasks and a grep of the
+functions each replaces:
+
+- Task 1 → Task 2: the items' `job_id` column and `attention_item_json`; the session marker on
+  jobs that `tasks_list` and `task_detail` read; `attention_reply`'s grant scoping (Task 2 adds the
+  budget exemption); the generated DB types file. Both migrations `create or replace` functions in
+  the same migration chain, so they run one after the other.
+- Task 2 → Task 3: the app operations (`list`, `reply`, `tasks_list`, `task_detail`,
+  `task_stop`) the app calls.
+- Task 4 → Task 5: `protocol.py`, `remote.py` and the reference server (both edit them), and Task
+  4's session interface (events and inputs) that Task 5's items consume.
+- Cross-repository (no shared files): the wire names (`hosted_sessions`, `mode`,
+  `details_enabled`, item `job_id`) are fixed by the spec, so Task 1 (validator, SQL) and Tasks 4–5
+  (worker, reference server) build against the spec text, not each other's code.
+
+Lanes: OpenTag 1 → 2 → 3 (each OpenTag migration task runs with no other OpenTag lane open);
+OpenSwap 4 → 5 beside it from the start (different repository, as plan 029 ran Task 3 beside
+Task 1). Task 3 (Swift only) starts once Task 2's operations are review-settled.
+
+Environment: the OpenTag lane uses its own worktree and its own database in the local Supabase
+stack's Postgres for pgTAP (plan 029's `opentag_t1` pattern), never the shared `postgres`
+database or any remote. The OpenSwap lane uses `uv run pytest` in its own worktree.
+
+Rollout (for the owner later): Task 1's validator deploy, then Task 1's migration (acknowledges
+`hosted_sessions`), Task 2's migration, the OpenSwap release (Tasks 4–5), the Apple build (Task 3).
+OpenSwap only offers `hosted_sessions` after a session live check, so the order is safe at every
+step.
+
+### Dispatches
+
 ## Status
 
 - 2026-12-08: mar3co/opentag#524 filed; owner: "start building it".
