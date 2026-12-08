@@ -61,9 +61,60 @@ from the app the owner can stop an assistant-started session and answer its
 prompts in the assistant's place. Read as covering both; to be confirmed with
 the owner in the spec's approval.
 
+### R5 (2026-12-08): a session ends after 30 minutes waiting
+
+Owner ruling. A session waiting for the assistant's next message (or an
+answer to its prompt) ends on its own after 30 minutes. The 4-hour task limit
+still holds.
+
+Rejected: 15 minutes (scheduled assistants such as Claude Duet and Muse would
+often find their session gone) and 2 hours (the Mac and the owner's Claude
+logins held long after the assistant went quiet).
+
+Consequences stated to the owner in the question: while a session is open its
+Mac runs no other task (one job per Mac) and OpenSwap can't switch Claude
+logins, auto-switch included (the Claude lease guard).
+
+### R6 (2026-12-08): every assistant sees these sessions
+
+Owner ruling. Every assistant connected to the workspace sees an
+assistant-started session's items and, with `sessions:reply` and the Mac's
+switch, answers or messages it, as with the owner's own sessions.
+
+Rejected: only the assistant that started it.
+
+### R7 (2026-12-08): the app shows them in the Tasks tab
+
+Owner ruling. The app shows an assistant-started session as a task in the
+Tasks tab (last answer, waiting prompt, answer, Stop), not in the Sessions
+list, so the badge and the watch's count stay about the owner's own sessions,
+on installed builds too.
+
+Rejected: the Sessions list.
+
+### Stated to the owner (2026-12-08), no ruling needed
+
+- A worker restart or OpenSwap update ends an open session (`interrupted`).
+- The stdio control protocol (`--permission-prompt-tool stdio`,
+  `control_request` `can_use_tool`) is how Anthropic's Agent SDKs drive Claude
+  Code but is not documented for other hosts (anthropics/claude-code#111046,
+  open). Mitigation in the spec: Claude jobs already run only on a pinned,
+  live-checked binary, and the live check gains a session round trip, so a
+  protocol change fails at re-pin, not in a session.
+
+### Folded in: the Claude Code version floor
+
+Found in research (2026-12-08): `MIN_VERSION` is 2.1.7
+(`src/openswap/worker/claude_cli.py:34`), but every job passes
+`--permission-prompts`, which needs 2.1.259. A pin between them passes `pin`
+and then fails on an unknown option. Folded into Task 3 (the floor rises to
+what jobs and sessions need) rather than filed: same file, same task.
+
 ## Status
 
 - 2026-12-08: mar3co/opentag#524 filed; owner: "start building it".
 - 2026-12-08: R1–R4 recorded. Research for the spec dispatched: OpenSwap worker, OpenTag
   SQL and app, Claude Code multi-turn and permission relay (three agents, Opus, owner's choice).
 - 2026-12-08: R2's and R4's open points settled by the owner.
+- 2026-12-08: research back (three Opus reports). R5–R7 recorded. Spec drafted:
+  `plans/030-assistant-steerable-sessions.md`. Next: a cold spec review, then the owner's approval.
