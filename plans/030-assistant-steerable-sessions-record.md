@@ -739,10 +739,45 @@ Findings:
 
 Task 5 settled at `b3f3b0d4`, pushed (`claude/030-session-items`).
 
+Task 2 fix-round review (two Opus seats on `230abeeb` and `045237f8`). No Critical. The seats
+confirmed:
+- the fence: only the current registration acts; another Mac's job is `not_found`; a never-claimed
+  job is `stale_epoch`;
+- outcomes can't be rewritten or revived; sessions aren't re-admitted across registrations;
+  cancels survive;
+- Stop and replies fail closed on missing rows;
+- the reopen trigger fires only on a reopen of a `job_id` item, and each reopen's `event_id` is
+  stable across retries and lapsed claims.
+
+Findings:
+1. **Portal deployed before the migration** (silent-failure, Important; the cold seat's M1).
+   Every session wake goes out with `webhook-id: undefined` and no `eventId`. A receiver
+   deduplicating on `webhook-id` then drops every session wake after the first. The runbook says
+   nothing orders the two within a merge, so this is reachable.
+2. **Reopen wakes ignore the notices switch** (cold I1). The cold seat graded it Important, the
+   silent-failure seat Minor. Not reachable from OpenSwap, which reports no items with notices
+   off; the docs contradict it.
+3. **Wakes for a stopping or ended session's item** (cold I2, silent-failure Minor 2). Each costs
+   the assistant a run on `actions: []`. Reachable in a race, or after a Stop while the Mac
+   slept.
+4. **Two wakes for one open state** when an item closes and reopens before its first wake is
+   delivered (cold I3).
+5. **Minors:** the Grok routine prompt doesn't mention `event_id`, so it ignores reopen wakes;
+   one Live Activity test passes by chance on random IDs; the deploy note understates both
+   orders.
+
+**Convergence ruling:** every finding is in code the previous round added, and none is Critical.
+Task 2 settles at `045237f8` and is pushed. All five go to the cleanup wave, which runs before
+any PR opens.
+- (1): the portal falls back to the item ID, and the runbook states both deploy orders.
+- (2)–(4): a reopen wakes only under the same conditions as a first wake (notices on, the
+  session answerable), and an item has at most one undelivered wake per subscription.
+
 Cleanup wave, ledger so far:
 - the OpenTag migration's comment at :682 overclaims;
 - the Task 4 and Task 1 Minors already ledgered;
 - Task 5 items 1–2 above.
+- Task 2 fix-round findings 1–5 above.
 
 ## Status
 
@@ -787,3 +822,4 @@ Cleanup wave, ledger so far:
 - 2026-12-08: pre-dispatch check amended both notes; Task 2's folded items and Task 5's fix round 1 dispatched.
 - 2026-12-08: Task 2 reviewed (three seats, no Critical); folded items in `230abeeb`; fix round 1 running. Task 5 fix round 1 done (`b3f3b0d4`); its two seats dispatched.
 - 2026-12-08: Task 5 settled at `b3f3b0d4` and pushed; its two last findings go to the cleanup wave.
+- 2026-12-08: Task 2 settled at `045237f8` and pushed. Task 3 dispatched; OpenSwap's whole-branch review dispatched.
