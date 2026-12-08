@@ -606,6 +606,36 @@ Dispositions (fix round 1 notes: `task5-fix1-notes.md`):
 Pre-dispatch ruling check: one Opus pass on both notes files, because items 2 and 4 change a deny
 decision and a protocol error answer.
 
+#### Task 2 (OpenTag app operations), implemented 2026-12-08
+
+Commit `b613900a` on `claude/030-app-operations`, from `36a5d51f`. 11 files, +1,458/−16.
+- The migration copies 15 functions and adds four helpers (`session_job_phase`,
+  `attention_item_answerable`, `attention_item_waiting`, `session_state`). The real delta is about
+  120 changed lines.
+- Tests: 124 new pgTAP assertions.
+- Gates: pgTAP 58 files, 3,460 assertions, 0 failed; typecheck; lint; core, portal, agent and
+  scripts suites; agent build.
+- Mutation checks: each rule broken on purpose fails its assertions.
+- K1 and K4 reproduced with three connections: deadlocks before, none after. Scripts are in
+  `030-briefs/il2/`.
+- Implementer's choices:
+  - `last_answer` is filled only in `waiting`. After `succeeded`, the result is the existing
+    artifact.
+  - "Unseen" counts the latest heartbeat, report or registration.
+  - Replies not handed out before a stop end `expired` or `item_closed`.
+  - The `sessions_reply` description was updated for A4 and A6.
+- Suggestion: the consent line for `attention:approvals` ("Review, approve and start task
+  requests on your Macs") doesn't say the scope now also stops sessions. Ruling: it's copy the
+  owner approved, so it goes to the owner with the end-of-effort asks. No change meanwhile.
+
+The fence fix (`task2-fold-fence.md`) arrived after the commit. It goes in as a second commit once
+its pre-dispatch check returns, with one cold seat of its own (under 150 lines).
+
+Review seats (Opus), the full set for a migration's first review:
+- cold (diff only);
+- silent-failure and concurrency;
+- API-surface (the docs Task 3 is written against).
+
 ## Status
 
 - 2026-12-08: mar3co/opentag#524 filed; owner: "start building it".
@@ -645,3 +675,4 @@ decision and a protocol error answer.
 - 2026-12-08: Task 5 implemented (`0841b033`); its five review seats dispatched.
 - 2026-12-08: Task 5 reviewed (five seats, no Critical); mar3co/openswap#273 and #274 filed. The OpenTag
   fence fix folded into Task 2. Fix round 1 notes written; pre-dispatch check running.
+- 2026-12-08: Task 2 implemented (`b613900a`); its three review seats dispatched.
