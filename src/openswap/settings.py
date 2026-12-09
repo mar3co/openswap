@@ -592,6 +592,9 @@ class LiveExecutionSettings:
     # tool list): it no longer applies once jobs follow the account's own
     # permission settings.
     policy_version: int = 2
+    # Whether a passing check on this binary also passed the session gate, so
+    # this Mac may host assistant-steered sessions (Claude Code only).
+    sessions: bool = False
 
     @property
     def binary_sha256(self) -> str | None:
@@ -623,7 +626,8 @@ def _live_from_raw(raw: dict, provider: str = "codex") -> LiveExecutionSettings:
     accounts = live.get("accounts", [])
     host = live.get("hostBinding")
     policy = live.get("policyVersion", 1)
-    if (not isinstance(host, str) or not _HEX64_RE.fullmatch(host)
+    sessions = live.get("sessions", False)
+    if (type(sessions) is not bool or not isinstance(host, str) or not _HEX64_RE.fullmatch(host)
             or type(policy) is not int or not 1 <= policy <= 1000
             or not isinstance(evidence, str) or not _HEX64_RE.fullmatch(evidence)
             or not isinstance(codex, str) or not _HEX64_RE.fullmatch(codex)
@@ -632,7 +636,8 @@ def _live_from_raw(raw: dict, provider: str = "codex") -> LiveExecutionSettings:
             or not all(isinstance(a, str) and _LIVE_ACCOUNT_RE.fullmatch(a) for a in accounts)):
         _logger.warning("settings.json live execution opt-in is invalid; live execution stays off")
         return LiveExecutionSettings()
-    return LiveExecutionSettings(True, evidence, codex, enabled_at, tuple(dict.fromkeys(accounts)), host, policy)
+    return LiveExecutionSettings(True, evidence, codex, enabled_at, tuple(dict.fromkeys(accounts)), host, policy,
+                                 sessions)
 
 
 def load_live_execution(backup_root: Path, provider: str = "codex") -> LiveExecutionSettings:
@@ -659,7 +664,7 @@ def write_live_execution(
                 "enabled": True, "evidenceSha256": value.evidence_sha256,
                 "codexSha256": value.codex_sha256, "enabledAt": value.enabled_at,
                 "accounts": list(value.accounts), "hostBinding": value.host_binding,
-                "policyVersion": value.policy_version,
+                "policyVersion": value.policy_version, **({"sessions": True} if value.sessions else {}),
             }
         else:
             section.pop(key, None)

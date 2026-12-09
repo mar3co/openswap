@@ -7,7 +7,6 @@ the public read methods return redacted snapshots and allowlisted events.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import json
 import os
 from pathlib import Path
 import re
@@ -17,6 +16,7 @@ from uuid import uuid4
 
 from openswap.worker.models import (
     ORIGIN_KINDS,
+    SESSION_MODE,
     EventPage,
     JobRecord,
     JobState,
@@ -201,7 +201,8 @@ class LocalJobStore:
                 diagnostic_code TEXT,
                 event_cursor INTEGER NOT NULL DEFAULT 0,
                 origin_kind TEXT,
-                origin_label TEXT
+                origin_label TEXT,
+                mode TEXT
             );
             CREATE INDEX IF NOT EXISTS jobs_state_created ON jobs(state, created_at);
             CREATE UNIQUE INDEX IF NOT EXISTS jobs_one_active ON jobs((1))
@@ -225,10 +226,11 @@ class LocalJobStore:
         row = db.execute("SELECT value FROM metadata WHERE key='schema_version'").fetchone()
         if row is None or row["value"] != str(SCHEMA_VERSION):
             raise JournalError("local worker journal schema is unsupported")
-        # Additive, nullable columns (submission origin): a journal written by
-        # an earlier release gains them in place; older code ignores them.
+        # Additive, nullable columns (submission origin, hosted session mode): a
+        # journal written by an earlier release gains them in place; older code
+        # ignores them.
         columns = {r[1] for r in db.execute("PRAGMA table_info(jobs)")}
-        for column in ("origin_kind", "origin_label"):
+        for column in ("origin_kind", "origin_label", "mode"):
             if column not in columns:
                 db.execute(f"ALTER TABLE jobs ADD COLUMN {column} TEXT")
 
@@ -342,7 +344,10 @@ class LocalJobStore:
         job_id: str | None = None,
         now: datetime | None = None,
         origin: Origin | None = None,
+        mode: str | None = None,
     ) -> JobRecord:
+        if mode not in (None, SESSION_MODE):
+            raise ValueError("mode must be a session or absent")
         if origin is not None and (
             not isinstance(origin, Origin) or origin.kind not in ORIGIN_KINDS
             or not isinstance(origin.label, str) or not 1 <= len(origin.label) <= 100
@@ -371,6 +376,7 @@ class LocalJobStore:
                     or prior.expires_at != submission.expires_at
                     or prior.runtime_limit_s != submission.runtime_limit_s
                     or prior.origin != origin
+                    or prior.mode != mode
                 ):
                     raise AdmissionError("idempotency key is already bound to a different request")
                 db.commit()
@@ -380,12 +386,12 @@ class LocalJobStore:
                 raise AdmissionError("local worker queue is full")
             db.execute(
                 "INSERT INTO jobs(job_id,idempotency_key,owner_ref,provider,task,capability_profile,workspace_id,state,"
-                "created_at,updated_at,expires_at,runtime_limit_s,worker_epoch,generation,origin_kind,origin_label) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)",
+                "created_at,updated_at,expires_at,runtime_limit_s,worker_epoch,generation,origin_kind,origin_label,mode) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)",
                 (job_id, submission.idempotency_key, owner_ref, submission.provider, submission.task,
                  submission.capability_profile, submission.workspace_id, JobState.QUEUED.value,
                  timestamp, timestamp, _stamp(submission.expires_at), submission.runtime_limit_s,
-                 worker_epoch, origin.kind if origin else None, origin.label if origin else None),
+                 worker_epoch, origin.kind if origin else None, origin.label if origin else None, mode),
             )
             self._append_event_tx(db, job_id, SafeEventKind.STATE_CHANGED, JobState.QUEUED, None, timestamp)
             db.commit()
@@ -677,6 +683,7 @@ class LocalJobStore:
             provider_session_id=row["provider_session_id"], worker_epoch=row["worker_epoch"],
             generation=row["generation"], diagnostic_code=row["diagnostic_code"],
             event_cursor=row["event_cursor"], origin=_origin(row),
+            mode=SESSION_MODE if row["mode"] == SESSION_MODE else None,
         )
 
 

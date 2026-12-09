@@ -22,6 +22,7 @@ from uuid import uuid4
 from openswap.settings import load_worker_settings
 from openswap.worker.attention import log_limited
 from openswap.worker.journal import AdmissionError, JournalError
+from openswap.worker.live import sessions_available
 from openswap.worker.models import JobState, RemoteAuthorization, SafeEventKind
 from openswap.worker.protocol import (
     AdvertisedAccount, Artifact, Claim, HEARTBEAT_SECONDS, MAX_ARTIFACT, MAX_BODY, MAX_REPORTED_FOLDERS,
@@ -39,9 +40,11 @@ APPROVAL = "waiting_for_approval"
 # sent as: the service's diagnostic list is closed. `worker status` and the
 # local journal keep the specific code.
 WIRE_DIAGNOSTICS = {"workspace_refused": "provider_unavailable", "origin_refused": "provider_unavailable"}
-# What this worker advertises with `capabilities` after each registration. The
-# set never changes at runtime in this release.
+# What this worker advertises with `capabilities` after each registration, and
+# again whenever the set changes: it adds SESSION_FEATURE only while this Mac may
+# host sessions (live.sessions_available), the one feature that can change.
 WORKER_FEATURES = ("origin", "key_rotation", "attention", "attention_origin")
+SESSION_FEATURE = "hosted_sessions"
 # After a failed rotation (lost response, refused, Keychain failure) the next
 # attempt waits this long; the old key keeps working meanwhile.
 ROTATION_BACKOFF_SECONDS = 3600.0
@@ -417,10 +420,11 @@ class RemoteClient:
         # Optional readiness report extension, tracked the same way.
         self._readiness_sent = None
         self._readiness_unsupported_epoch = None
-        # Optional capabilities extension: sent once per registration.
-        # ``_origin_epoch`` is the registration whose "origin" the service
-        # accepted (durable in the remote journal); a claim may carry `origin`
-        # only while it is the current one.
+        # Optional capabilities extension: sent once per registration, and again
+        # when the offered set changes (``_capabilities_sent`` is the acknowledged
+        # ``(worker epoch, features)``). ``_origin_epoch`` is the registration
+        # whose "origin" the service accepted (durable in the remote journal); a
+        # claim may carry `origin` only while it is the current one.
         self._capabilities_sent = None
         self._capabilities_unsupported_epoch = None
         recorded = self.journal.capabilities()
@@ -441,6 +445,8 @@ class RemoteClient:
         # assistants' switch and replies their source.
         self._attention_origin_epoch = (recorded[0] if recorded is not None and "attention_origin" in recorded[1]
                                         else None)
+        # ...and the one whose "hosted_sessions" it accepted: only then may a claim carry `mode`.
+        self._hosted_sessions_epoch = recorded[0] if recorded is not None and SESSION_FEATURE in recorded[1] else None
         self._tell_origin()
         self._message_epoch = None
         self._message_read = None
@@ -545,7 +551,8 @@ class RemoteClient:
     @staticmethod
     def _stored_claim(binding):
         """A claim already validated when it was received (with or without account_ref or origin)."""
-        return Claim.from_dict(json.loads(binding["claim"]), allow_account_ref=True, allow_origin=True)
+        return Claim.from_dict(json.loads(binding["claim"]), allow_account_ref=True, allow_origin=True,
+                               allow_mode=True)
 
     def requested_account_ref(self, local_id: str) -> str | None:
         """The ``account_ref`` the claim behind a local job carried, or None when absent.
@@ -564,8 +571,13 @@ class RemoteClient:
         epoch = self.worker_epoch
         return epoch is not None and self._origin_epoch == epoch
 
+    def hosted_sessions_accepted(self) -> bool:
+        """Whether this registration advertised "hosted_sessions" and the service accepted it."""
+        epoch = self.worker_epoch
+        return epoch is not None and self._hosted_sessions_epoch == epoch
+
     def sync_capabilities(self) -> None:
-        """Send ``capabilities`` once after each new registration.
+        """Send ``capabilities`` after each new registration, and whenever the offered set changes.
 
         Never raises: a failure is retried on the next synchronization pass,
         and claims and heartbeats go on meanwhile (a claim carrying ``origin``
@@ -576,11 +588,13 @@ class RemoteClient:
         """
         try:
             epoch = self.worker_epoch
-            if epoch is None or epoch in (self._capabilities_sent, self._capabilities_unsupported_epoch):
+            features = WORKER_FEATURES + ((SESSION_FEATURE,) if sessions_available(self.runtime.backup_root) else ())
+            if (epoch is None or epoch == self._capabilities_unsupported_epoch
+                    or self._capabilities_sent == (epoch, features)):
                 return
             try:
                 response = self.transport.request(
-                    "capabilities", {"worker_epoch": epoch, "features": list(WORKER_FEATURES)})
+                    "capabilities", {"worker_epoch": epoch, "features": list(features)})
             except ProtocolError as exc:
                 if exc.status == 404 and exc.code in {"unsupported_version", "not_found"}:
                     self._capabilities_unsupported_epoch = epoch
@@ -593,14 +607,15 @@ class RemoteClient:
                 accepted = capability_features(fields(response, {"features"})["features"])
             except ProtocolError:
                 return  # malformed acknowledgement: resend on the next pass
-            if not set(accepted) <= set(WORKER_FEATURES):
+            if not set(accepted) <= set(features):
                 return  # a feature this worker never advertised: malformed, resend
             self.journal.record_capabilities(epoch, accepted)
             self._origin_epoch = epoch if "origin" in accepted else None
             self._rotation_epoch = epoch if "key_rotation" in accepted else None
             self._attention_epoch = epoch if "attention" in accepted else None
             self._attention_origin_epoch = epoch if "attention_origin" in accepted else None
-            self._capabilities_sent = epoch
+            self._hosted_sessions_epoch = epoch if SESSION_FEATURE in accepted else None
+            self._capabilities_sent = (epoch, features)
             self._tell_origin()
         except Exception:
             return
@@ -630,7 +645,7 @@ class RemoteClient:
             return None
         if epoch in (self._rotation_unsupported_epoch, self._capabilities_unsupported_epoch):
             return False
-        if self._capabilities_sent == epoch:
+        if self._capabilities_sent is not None and self._capabilities_sent[0] == epoch:
             return self.rotation_accepted()
         return None
 
@@ -1115,10 +1130,12 @@ class RemoteClient:
             response = self._worker_request("poll")
             if response["claim"] is not None:
                 # account_ref is accepted only once this enrollment advertised accounts,
-                # and origin only once this registration's "origin" was accepted;
-                # otherwise either is a malformed claim, as before the extensions.
+                # origin only once this registration's "origin" was accepted, and mode
+                # its "hosted_sessions"; otherwise each is a malformed claim, as before
+                # the extensions.
                 claim = Claim.from_dict(response["claim"], allow_account_ref=self._accounts_advertised,
-                                        allow_origin=self.origin_accepted())
+                                        allow_origin=self.origin_accepted(),
+                                        allow_mode=self.hosted_sessions_accepted())
                 self.journal.remember(claim)  # persist before local admission
                 pending = self.journal.pending()
                 if pending:  # a re-offered claim that already ended here has nothing to sync
@@ -1171,7 +1188,8 @@ class RemoteClient:
                 # deadline translated into local time.
                 job = claim.submission.job
                 local = self.runtime.submit(replace(job, idempotency_key=idem, expires_at=job.expires_at - self._skew),
-                                            job_id=local_id, remote=True, origin=claim.submission.origin)
+                                            job_id=local_id, remote=True, origin=claim.submission.origin,
+                                            mode=claim.submission.mode)
             if local.job_id != local_id:
                 local_id = local.job_id
                 self.journal.update(claim.job_id, local_id=local_id)
@@ -1247,7 +1265,7 @@ class RemoteClient:
 
     def _reconcile_ended(self, binding, local):
         """Report a proven outcome for a binding that ended without one (a
-        ``cursor_conflict``), so a cancelled run does not stay listed forever.
+        ``cursor_conflict``), so a canceled run does not stay listed forever.
 
         Best effort: the service keeps listing the job until its outcome is
         confirmed, so a failure here is retried on a later heartbeat.

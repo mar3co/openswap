@@ -34,7 +34,7 @@ from openswap.settings import (
     load_live_execution,
     write_live_execution,
 )
-from openswap.worker.codex_cli import CODEX_VERSION_OUTPUT, PinnedCodex, platform_supported
+from openswap.worker.codex_cli import CODEX_VERSION_OUTPUT, platform_supported
 
 DISABLED = "disabled"
 LIVE = "live"
@@ -56,13 +56,17 @@ REQUIRED_GATES = (
     # A work folder's task: a commit in its worktree works; the owner's copy,
     # branches and git config stay out of reach.
     "worktree",
-    # The account's permission mode is honoured, an action that would ask is
-    # denied (nobody is at the Mac), and the per-Mac limit is honoured.
+    # The account's permission mode is honored, an action that would ask is
+    # denied (nobody is at the Mac), and the per-Mac limit is honored.
     "permissions",
     # Shell commands cannot reach the Keychain (other accounts' sign-ins, the
     # default login); records whether they can read the account's own sign-in.
     "sign_in_isolation",
 )
+# The Claude check's session round trip, recorded beside the gates above (never
+# among them): it turns on hosted sessions only, so a Claude Code that breaks the
+# session protocol never stops tasks.
+SESSION_GATE = "sessions"
 
 
 class LiveModeError(RuntimeError):
@@ -138,6 +142,17 @@ def execution_mode(backup_root: Path, provider: str = "codex") -> str:
 
 
 _HOST_CACHE: dict = {}
+
+
+def sessions_available(backup_root: Path) -> bool:
+    """Whether this Mac may host assistant-steered sessions: a Claude account is pinned, and
+    Claude live mode is on from a check whose session gate passed on the Claude Code pinned now."""
+    from openswap.worker import claude_cli
+
+    if pinned_provider(backup_root) != "claude" or execution_mode(backup_root, "claude") != LIVE:
+        return False
+    live = load_live_execution(Path(backup_root), "claude")
+    return live.sessions and live.codex_sha256 == claude_cli.pinned_sha256(backup_root)
 
 
 def current_host_binding(backup_root: Path) -> str | None:
@@ -279,11 +294,14 @@ def enable_live(backup_root: Path, evidence_path: Path, pinned, provider: str = 
         keep = (current.enabled and current.codex_sha256 == pinned.binary_sha256
                 and current.host_binding == host and current.policy_version == LIVE_POLICY_VERSION)
         accounts = current.accounts if keep else ()
+        # Sessions follow this check's own session round trip.
+        gate = data.get(SESSION_GATE)
+        sessions = provider == "claude" and isinstance(gate, dict) and gate.get("passed") is True
         return write_live_execution(Path(backup_root), LiveExecutionSettings(
             enabled=True, evidence_sha256=digest, codex_sha256=pinned.binary_sha256,
             enabled_at=datetime.now(timezone.utc).isoformat(),
             accounts=tuple(dict.fromkeys((*accounts, account))), host_binding=host,
-            policy_version=LIVE_POLICY_VERSION,
+            policy_version=LIVE_POLICY_VERSION, sessions=sessions,
         ), provider)
 
 
@@ -307,6 +325,8 @@ def live_status(backup_root: Path, provider: str = "codex") -> dict:
         "codex_sha256": live.codex_sha256,
         "enabled_at": live.enabled_at,
         "checked_accounts": list(live.accounts),
+        # Whether the worker offers sessions now (pinned account, binary and check), not the stored opt-in.
+        "sessions": provider == "claude" and sessions_available(backup_root),
         # Opted in from a check that measured older job permissions: off
         # until a new check passes.
         "recheck_needed": live.enabled and live.policy_version != LIVE_POLICY_VERSION,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import plistlib
 import signal
+import stat
 from dataclasses import replace
 import subprocess
 import sys
@@ -187,10 +188,10 @@ def private_dir(tmp_path, name="runs"):
     return root
 
 
-def launch(containment, root, job_id="a" * 32, **kwargs):
+def launch(containment, root, job_id="a" * 32, stdin_text="task", **kwargs):
     return containment.launch(
         job_id=job_id, run_dir=root / job_id, argv=["/bin/echo", "hi"],
-        env={"PATH": "/usr/bin:/bin"}, cwd=root, stdin_text="task", **kwargs,
+        env={"PATH": "/usr/bin:/bin"}, cwd=root, stdin_text=stdin_text, **kwargs,
     )
 
 
@@ -235,6 +236,37 @@ def test_wrapper_runs_the_provider_only_after_go(tmp_path):
     assert proc.wait(timeout=10) == 0
     assert (run_dir / "started").exists()
     assert (run_dir / "stdout.jsonl").read_text() == "ran\n"
+    assert (run_dir / "exit").read_text().strip() == "0"
+
+
+def test_a_session_launch_gives_the_provider_a_private_fifo_for_stdin(tmp_path):
+    containment, _, _ = make(tmp_path)
+    root = private_dir(tmp_path)
+    handle = launch(containment, root, stdin_text=None)
+    assert handle.released is True and (root / ("a" * 32) / "go").exists()
+    info = (root / ("a" * 32) / "stdin.txt").lstat()
+    assert stat.S_ISFIFO(info.st_mode) and oct(info.st_mode & 0o777) == "0o600"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell wrapper")
+def test_wrapper_runs_a_session_provider_only_once_its_stdin_has_a_writer(tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    os.mkfifo(run_dir / "stdin.txt", 0o600)
+    (run_dir / "go").write_text("")
+    proc = subprocess.Popen(["/bin/sh", "-c", c.WRAPPER_SCRIPT, "openswap-job", str(run_dir), "/bin/cat"])
+    for _ in range(500):
+        if (run_dir / "started").exists():
+            break
+        time.sleep(0.01)
+    time.sleep(0.2)
+    # Acknowledged, but the provider has not started: its stdin has no writer yet.
+    assert (run_dir / "started").exists() and not (run_dir / "stdout.jsonl").exists() and proc.poll() is None
+    fd = os.open(run_dir / "stdin.txt", os.O_WRONLY | os.O_NONBLOCK)
+    os.write(fd, b'{"type": "user"}\n')
+    os.close(fd)  # end of input: the provider finishes
+    assert proc.wait(timeout=10) == 0
+    assert (run_dir / "stdout.jsonl").read_text() == '{"type": "user"}\n'
     assert (run_dir / "exit").read_text().strip() == "0"
 
 
@@ -670,7 +702,7 @@ def test_the_wrapper_uses_no_path_lookup_before_release(tmp_path):
 
 def test_an_unknown_in_the_previous_scan_prevents_a_freeze(tmp_path):
     containment, procs, launchd = make(tmp_path)
-    handle = launch(containment, private_dir(tmp_path))
+    launch(containment, private_dir(tmp_path))
     procs.live_unreadable = {66666}
     calls = {"n": 0}
     original = procs.pids

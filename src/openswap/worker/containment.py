@@ -595,13 +595,18 @@ class LaunchdContainment:
 
     def launch(
         self, *, job_id: str, run_dir: Path, argv: list[str], env: dict[str, str], cwd: Path,
-        stdin_text: str, ready_timeout: float = 15.0,
+        stdin_text: str | None, ready_timeout: float = 15.0,
     ) -> JobHandle:
         """Bootstrap the job and release it only once its coalition is recorded.
 
         Raises :class:`ContainmentError` with ``launched=False`` whenever the
         provider program cannot have run: it is gated on the ``go`` file, which
         is created only after the full handle is durable.
+
+        ``stdin_text`` is the provider's whole stdin. With None its stdin is a
+        FIFO the caller opens for writing once this returns (a hosted session):
+        the provider starts only after that open, and reads end of input when
+        the caller closes it or exits.
         """
         label = job_label(job_id)
         try:
@@ -680,7 +685,10 @@ class LaunchdContainment:
             fd = os.open(plist_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
             with os.fdopen(fd, "wb") as out:
                 out.write(self.build_plist(label, run_dir, argv, env, cwd))
-            write_private(run_dir / STDIN_FILE, stdin_text.encode("utf-8"))
+            if stdin_text is None:
+                os.mkfifo(run_dir / STDIN_FILE, 0o600)
+            else:
+                write_private(run_dir / STDIN_FILE, stdin_text.encode("utf-8"))
             self._persist(handle)
         except FileExistsError:
             raise ContainmentError("run_dir_not_fresh") from None

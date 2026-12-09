@@ -43,6 +43,9 @@ MAX_JOB_RUNTIME_SECONDS = 4 * 60 * 60
 ORIGIN_KINDS = ("slack", "assistant", "portal", "test")
 UNSPECIFIED_ORIGIN = "unspecified"
 REFUSABLE_ORIGINS = (*ORIGIN_KINDS, UNSPECIFIED_ORIGIN)
+# Optional hosted sessions extension: a job an assistant keeps steering after its
+# first turn (``mode: "session"``); a job without a mode is a task.
+SESSION_MODE = "session"
 
 
 @dataclass(frozen=True)
@@ -151,6 +154,7 @@ class JobRecord:
     diagnostic_code: str | None
     event_cursor: int
     origin: Origin | None = None
+    mode: str | None = None
 
     def snapshot(self) -> JobSnapshot:
         return JobSnapshot(

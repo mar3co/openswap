@@ -101,25 +101,27 @@ def fake_claude(tmp_path, version="2.1.285 (Claude Code)"):
 # -- pinned binary --------------------------------------------------------------------
 
 
-def test_a_claude_code_that_lets_symlinks_past_deny_rules_is_never_pinned_or_run(tmp_path):
-    # Before 2.1.7 a symlink got around deny rules (GHSA-4q92-rfm6-2cqx); jobs rely on them.
+def test_a_claude_code_older_than_every_option_jobs_pass_is_never_pinned_or_run(tmp_path):
+    # 2.1.259 is the first with --permission-prompts; it is well past 2.1.7, before which a
+    # symlink got around deny rules (GHSA-4q92-rfm6-2cqx).
     root = tmp_path / "root"
     root.mkdir()
-    with pytest.raises(claude_cli.ClaudeCliError) as error:
-        claude_cli.pin(root, binary=fake_claude(tmp_path, "2.1.6 (Claude Code)"))
-    assert error.value.code == "version_unsupported"
-    assert claude_cli.version_tuple("2.1.7 (Claude Code)") == claude_cli.MIN_VERSION
-    # A prerelease of the floor predates the fix; a build tag (+) does not change the release.
-    assert not claude_cli.version_supported("2.1.7-beta.1 (Claude Code)")
-    assert claude_cli.version_supported("2.1.7+build.5 (Claude Code)")
-    assert claude_cli.version_supported("2.1.8-beta (Claude Code)") and claude_cli.version_supported("3.0.0 (Claude Code)")
+    for old in ("2.1.6 (Claude Code)", "2.1.258 (Claude Code)"):
+        with pytest.raises(claude_cli.ClaudeCliError) as error:
+            claude_cli.pin(root, binary=fake_claude(tmp_path, old))
+        assert error.value.code == "version_unsupported"
+    assert claude_cli.version_tuple("2.1.259 (Claude Code)") == claude_cli.MIN_VERSION
+    # A prerelease of the floor comes before it; a build tag (+) does not change the release.
+    assert not claude_cli.version_supported("2.1.259-beta.1 (Claude Code)")
+    assert claude_cli.version_supported("2.1.259+build.5 (Claude Code)")
+    assert claude_cli.version_supported("2.1.260-beta (Claude Code)") and claude_cli.version_supported("3.0.0 (Claude Code)")
     with pytest.raises(claude_cli.ClaudeCliError):
-        claude_cli.pin(root, binary=fake_claude(tmp_path, "2.1.7-rc.2 (Claude Code)"))
-    pin = claude_cli.pin(root, binary=fake_claude(tmp_path, "2.1.7 (Claude Code)"))
+        claude_cli.pin(root, binary=fake_claude(tmp_path, "2.1.259-rc.2 (Claude Code)"))
+    pin = claude_cli.pin(root, binary=fake_claude(tmp_path, "2.1.259 (Claude Code)"))
     assert claude_cli.verify(root, check_version=False) == pin
-    # A pin recorded before the minimum existed is refused even without a version probe.
+    # A pin recorded before this minimum is refused at launch even without a version probe.
     raw = json.loads(claude_cli.pin_path(root).read_text())
-    raw["version"] = "2.0.99 (Claude Code)"
+    raw["version"] = "2.1.7 (Claude Code)"
     claude_cli.pin_path(root).write_text(json.dumps(raw))
     with pytest.raises(claude_cli.ClaudeCliError) as error:
         claude_cli.verify(root, check_version=False)

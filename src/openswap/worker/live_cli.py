@@ -793,8 +793,8 @@ def _codex_command(root: Path, args) -> int:
 
 
 _CLAUDE_MESSAGES = {
-    "version_unsupported": ("That Claude Code is older than 2.1.7, which lets a symlink get around permission "
-                            "deny rules. Update it, then run `openswap worker claude pin` again."),
+    "version_unsupported": ("That Claude Code is older than 2.1.259, the first that takes every option tasks "
+                            "use. Update it, then run `openswap worker claude pin` again."),
     "unsupported_platform": "Remote tasks run Claude Code only on Apple silicon Macs.",
     "not_installed": "Claude Code is not installed. Install it, then run `openswap worker claude pin`.",
     "not_pinned": "Claude Code is not pinned. Next: `openswap worker claude pin`.",
@@ -940,6 +940,10 @@ def _live_command(root: Path, args) -> int:
         status = live_status(root, provider)
         live = status["execution_mode"] == "live"
         human = f"{printer.mark(True if live else None)} Live tasks ({name}): {'on' if live else 'off'}"
+        if live and provider == "claude":
+            human += (f"\n{printer.mark(True if status['sessions'] else None)} Sessions an assistant starts: "
+                      + ("on" if status["sessions"] else "off (they need a Claude account pinned and a live check "
+                                                         "whose session round trip passed on the Claude Code pinned now)"))
         if not live:
             human += "\n" + printer.next_step(f"`openswap worker live-check{flag}` to turn them on.")
         _emit(status, args.json, human)

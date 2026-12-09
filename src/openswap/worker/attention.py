@@ -374,6 +374,30 @@ def answer_positions(questions: object, answers: object) -> list[list[int]]:
     return positions
 
 
+def answers_at(questions: object, positions: object) -> dict:
+    """``AskUserQuestion``'s ``answers`` (question text to option label) for the
+    (question, option) positions chosen, in the questions as the report showed
+    them (the inverse of :func:`answer_positions`); {} unless every shown
+    question gets one shown option."""
+    entries = question_entries(questions)
+    # Every question must have been shown: one the report left out would go unanswered.
+    if (not isinstance(questions, list) or len(entries) != len(questions) or not isinstance(positions, list)
+            or len(positions) != len(entries)):
+        return {}
+    answers = {}
+    for position in positions:
+        if not (isinstance(position, list) and len(position) == 2 and all(type(n) is int for n in position)):
+            return {}
+        question, option = position
+        if not 0 <= question < len(entries) or not 0 <= option < len(entries[question][2]):
+            return {}
+        _, raw_question, raw_labels = entries[question]
+        if not isinstance(raw_question, str) or not isinstance(raw_labels[option], str) or raw_question in answers:
+            return {}
+        answers[raw_question] = raw_labels[option]
+    return answers
+
+
 def _bounded_id(value: object) -> str:
     if not isinstance(value, str) or not value or len(value) > MAX_ID or any(ord(c) < 32 for c in value):
         raise NoticeError("invalid_notice")

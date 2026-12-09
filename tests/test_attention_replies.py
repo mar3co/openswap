@@ -21,8 +21,8 @@ from openswap.settings import AttentionSettings, configure_worker_service, updat
     write_attention_settings
 from openswap.worker import channel_link, ipc, peers
 from openswap.worker.attention import (
-    HOOK_WAIT_SECONDS, SESSION_END_GRACE_SECONDS, AttentionStore, SessionRecord, questions_whole, shown_questions,
-    validate_notice,
+    HOOK_WAIT_SECONDS, SESSION_END_GRACE_SECONDS, AttentionStore, SessionRecord, answers_at, questions_whole,
+    shown_questions, validate_notice,
 )
 from openswap.worker.peers import Process
 from openswap.worker.protocol import ProtocolError, attention_reply, attention_report
@@ -545,10 +545,10 @@ def test_a_waiting_question_hook_gives_up_before_its_own_timeout(env):
 
 def test_answers_map_positions_to_the_raw_labels_by_position():
     raw = [{"question": "Pick\x07 one", "options": [{"label": ""}, {"label": "A"}, {"label": "B"}]}]
-    assert attention._answers(raw, [[0, 1]]) == {"Pick\x07 one": "B"}  # the empty label was never shown
-    assert attention._answers(raw, [[0, 2]]) == {}
-    assert attention._answers(raw, []) == {}
-    assert attention._answers(raw, None) == {}
+    assert answers_at(raw, [[0, 1]]) == {"Pick\x07 one": "B"}  # the empty label was never shown
+    assert answers_at(raw, [[0, 2]]) == {}
+    assert answers_at(raw, []) == {}
+    assert answers_at(raw, None) == {}
 
 
 def _fake_worker(tmp_path, answer):
@@ -1190,7 +1190,7 @@ def test_registrations_of_ended_claude_code_processes_make_room(env, monkeypatch
 
 def test_answers_never_leave_a_question_unanswered():
     hidden = [{"question": "Which database?", "options": [{"label": "A"}]}, {"question": " \x07 ", "options": []}]
-    assert attention._answers(hidden, [[0, 0]]) == {}
+    assert answers_at(hidden, [[0, 0]]) == {}
 
 
 def test_the_replies_switch_refuses_a_temporary_copy_while_notices_are_on(tmp_path, monkeypatch):
