@@ -688,7 +688,7 @@ def test_probe_sweep_still_terminates_known_descendants_when_final_scan_fails(mo
 
     def fake_terminate(escaped, grace_s):
         terminated.append(sorted(escaped))
-        return True, spike.SIGNALLING_PIDFD
+        return True, spike.SIGNALING_PIDFD
 
     monkeypatch.setattr(spike, "_terminate_pids", fake_terminate)
     # Recorded by an earlier periodic scan: it called setsid(), leaving the group.
@@ -1205,7 +1205,7 @@ def test_timeout_terminates_tracked_detached_helper_before_journaling_cancellati
 @pytest.mark.parametrize(
     "state", [[], {"x": 1}, None, 3, "queued", "waiting_for_approval", "bogus"]
 )
-def test_unrecognised_journal_state_is_recovered_and_blocks_new_launches(tmp_path, state):
+def test_unrecognized_journal_state_is_recovered_and_blocks_new_launches(tmp_path, state):
     state_dir = tmp_path / "state"
     state_dir.mkdir(mode=0o700)
     (state_dir / "journal.jsonl").write_text(
@@ -1268,12 +1268,12 @@ def test_setsid_detached_descendant_forces_interrupted_and_is_terminated(
         assert supervision[0]["state"] == "interrupted"
         assert supervision[0]["escaped_descendants"] == [detached_pid]
         assert supervision[0]["escaped_descendants_terminated"] is True
-        assert supervision[0]["escaped_descendant_signalling"] in (
-            spike.SIGNALLING_PIDFD, spike.SIGNALLING_IDENTITY_CHECK
+        assert supervision[0]["escaped_descendant_signaling"] in (
+            spike.SIGNALING_PIDFD, spike.SIGNALING_IDENTITY_CHECK
         )
         # Cleanup is only recorded as certain where a non-reusable handle exists.
         assert supervision[0]["escaped_cleanup_certain"] is (
-            supervision[0]["escaped_descendant_signalling"] == spike.SIGNALLING_PIDFD
+            supervision[0]["escaped_descendant_signaling"] == spike.SIGNALING_PIDFD
         )
         assert supervision[0]["descendant_tracking_complete"] is True
         assert supervision[0]["escaped_descendants_unverified"] == []
@@ -1582,8 +1582,8 @@ def test_event_reader_is_stopped_when_an_unkillable_holder_keeps_stdout_open(tmp
         "while not pid_file.exists() and time.monotonic() < deadline: time.sleep(0.01)\n"
         "time.sleep(0.5)\n",
     )
-    # The holder can never be signalled, as if its identity could not be proven.
-    monkeypatch.setattr(spike, "_terminate_pids", lambda escaped, grace_s: (False, spike.SIGNALLING_PIDFD))
+    # The holder can never be signaled, as if its identity could not be proven.
+    monkeypatch.setattr(spike, "_terminate_pids", lambda escaped, grace_s: (False, spike.SIGNALING_PIDFD))
     before = {t.ident for t in threading.enumerate()}
     try:
         result = supervise_fake_command(
@@ -1705,8 +1705,8 @@ def test_non_conforming_event_types_are_recorded_as_unknown_event(tmp_path, gene
     ("version_line", "secret"),
     [("codex-cli 0.157.1 SECRET=xyz", "xyz"), ("codex-cli sk-live-ABC123", "sk-live")],
 )
-def test_inspect_refuses_unrecognised_version_output_without_retaining_it(
-    tmp_path, capsys, version_line, secret
+def test_inspect_refuses_unrecognized_version_output_without_retaining_it(
+    tmp_path, capsys, version_line, secret, generous_scan_budgets
 ):
     fake = _executable(
         tmp_path / "fake-codex",
@@ -1725,7 +1725,7 @@ def test_inspect_refuses_unrecognised_version_output_without_retaining_it(
     captured = capsys.readouterr()
     assert code == 2
     assert captured.out == ""
-    assert captured.err == "refused: Unrecognised version output\n"
+    assert captured.err == "refused: Unrecognized version output\n"
     evidence = tmp_path / "evidence" / "evidence.jsonl"
     assert not evidence.exists() or secret not in evidence.read_text()
 
@@ -1880,7 +1880,7 @@ def test_track_descendants_revokes_handleless_trust_on_possible_reuse(
 def test_process_table_scans_are_bounded_by_the_job_deadline(tmp_path, monkeypatch):
     fake = _executable(tmp_path / "fake-slow-provider", "import time\ntime.sleep(30)\n")
     budgets: list = []
-    cancelled: list = []
+    cancel_requested: list = []
     real_append = spike._append_jsonl
 
     def recording_table(timeout_s=None):
@@ -1890,7 +1890,7 @@ def test_process_table_scans_are_bounded_by_the_job_deadline(tmp_path, monkeypat
 
     def recording_append(path, record):
         if record.get("state") == "cancel_requested":
-            cancelled.append(True)
+            cancel_requested.append(True)
         real_append(path, record)
 
     monkeypatch.setattr(spike, "_process_table", recording_table)
@@ -1898,7 +1898,7 @@ def test_process_table_scans_are_bounded_by_the_job_deadline(tmp_path, monkeypat
     supervise_fake_command(
         [str(fake)], state_dir=tmp_path / "state", timeout_s=1.0, grace_s=0.2, job_id="slow-ps",
     )
-    assert cancelled and budgets
+    assert cancel_requested and budgets
     assert all(b is not None and b <= 1.0 for b in budgets), budgets
 
 
@@ -2065,37 +2065,51 @@ def test_time_spent_creating_the_process_counts_toward_the_timeout(tmp_path, mon
     fake = _executable(tmp_path / "fake-slow-provider", "import time\ntime.sleep(30)\n")
     real_popen = subprocess.Popen
     real_signal = spike._signal_group
+    timeout_s = 5.0
     marks: dict = {}
-    delayed = []
+    returned = []
+
+    class SkewedTime:
+        """The spike's clock, pushed past the whole budget while Popen runs:
+        the parent descheduled while the child starts, without a real wait."""
+        offset = 0.0
+
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+        def monotonic(self):
+            return time.monotonic() + self.offset
+
+    skewed = SkewedTime()
 
     def descheduled_popen(*args, **kwargs):
         process = real_popen(*args, **kwargs)
-        if not delayed:  # only the child itself, not later ps scans
-            delayed.append(True)
-            time.sleep(1.5)  # the parent is descheduled while the child runs
+        if not returned:  # only the child itself, not later ps scans
+            skewed.offset += timeout_s * 2
+            returned.append(time.monotonic())
         return process
 
     def recording_signal(process, sig):
         marks.setdefault(sig, time.monotonic())
         real_signal(process, sig)
 
+    monkeypatch.setattr(spike, "time", skewed)
     monkeypatch.setattr(spike.subprocess, "Popen", descheduled_popen)
     monkeypatch.setattr(spike, "_signal_group", recording_signal)
-    start = time.monotonic()
     if path == "supervise":
         supervise_fake_command(
-            [str(fake)], state_dir=tmp_path / "state", timeout_s=1.0, grace_s=0.2,
+            [str(fake)], state_dir=tmp_path / "state", timeout_s=timeout_s, grace_s=0.2,
             job_id="slow-spawn",
         )
     else:
         with pytest.raises(subprocess.TimeoutExpired):
             spike._run_probe(
                 [str(fake), "--version"], env={"PATH": os.defpath}, cwd=str(tmp_path),
-                timeout_s=1.0,
+                timeout_s=timeout_s,
             )
-    # The 1 s budget was spent while Popen had not returned: termination
-    # starts at once, not a full timeout after Popen.
-    assert marks[signal.SIGTERM] - start < 1.5 + spike.SCAN_WINDOW_S + 0.35
+    # The budget was spent before Popen returned: termination starts at once,
+    # not a whole budget after Popen (a deadline taken after it).
+    assert marks[signal.SIGTERM] - returned[0] < timeout_s
 
 
 @pytest.mark.skipif(os.name != "posix", reason="fake supervision uses POSIX process groups")
@@ -2329,7 +2343,7 @@ def test_terminate_pids_never_signals_a_pid_whose_start_time_changed(monkeypatch
                         lambda **_: [(987654, 1, 987654, "S", "t1", "t1|pgid=987654|someone-else")])
     gone, mode = spike._terminate_pids({987654: ("t0|pgid=987654|helper", None, True)}, grace_s=0.05)
     assert gone is True
-    assert mode == spike.SIGNALLING_IDENTITY_CHECK
+    assert mode == spike.SIGNALING_IDENTITY_CHECK
     assert sent == []
 
 
@@ -2351,7 +2365,7 @@ def test_terminate_pids_keeps_unknown_identity_uncertain(monkeypatch, table):
     monkeypatch.setattr(spike, "DESCENDANT_KILL_WAIT_S", 0.05)
     gone, mode = spike._terminate_pids({987654: ("t0|pgid=987654|helper", None, True)}, grace_s=0.05)
     assert gone is False
-    assert mode == spike.SIGNALLING_IDENTITY_CHECK
+    assert mode == spike.SIGNALING_IDENTITY_CHECK
     assert sent == []
 
 
@@ -2492,7 +2506,7 @@ def test_identity_check_cleanup_bounds_its_scans_by_the_cleanup_deadline(monkeyp
     start = time.monotonic()
     gone, mode = spike._terminate_pids(escaped, grace_s=0.0)
     elapsed = time.monotonic() - start
-    assert gone is False and mode == spike.SIGNALLING_IDENTITY_CHECK
+    assert gone is False and mode == spike.SIGNALING_IDENTITY_CHECK
     assert all(b is not None for b in budgets), budgets
     # One bounded scan per round, shared by every descendant.
     limit = spike.DESCENDANT_KILL_WAIT_S + spike.CLEANUP_SCAN_BUDGET_S
@@ -2560,7 +2574,7 @@ def test_terminate_pids_counts_exited_unreaped_pidfd_descendant_as_gone(monkeypa
     monkeypatch.setattr(spike, "_pidfd_exited", lambda handle: True)
     gone, mode = spike._terminate_pids({4242: ("ours", 42, True)}, grace_s=0.05)
     assert gone is True
-    assert mode == spike.SIGNALLING_PIDFD
+    assert mode == spike.SIGNALING_PIDFD
     assert sent == []
 
 
@@ -2572,7 +2586,7 @@ def test_terminate_pids_never_signals_an_unverified_entry_and_reports_not_gone(m
     monkeypatch.setattr(spike, "_pidfd_exited", lambda handle: False)
     gone, mode = spike._terminate_pids({4242: ("ours", 42, False)}, grace_s=0.05)
     assert gone is False
-    assert mode == spike.SIGNALLING_PIDFD
+    assert mode == spike.SIGNALING_PIDFD
     assert sent == []
 
 
@@ -2589,7 +2603,7 @@ def test_terminate_pids_signals_live_pidfd_descendant_until_it_exits(monkeypatch
     monkeypatch.setattr(spike, "_pidfd_exited", lambda handle: exited["value"])
     gone, mode = spike._terminate_pids({4242: ("ours", 42, True)}, grace_s=0.5)
     assert gone is True
-    assert mode == spike.SIGNALLING_PIDFD
+    assert mode == spike.SIGNALING_PIDFD
     assert sent == [(42, signal.SIGTERM)]
 
 
@@ -2631,7 +2645,7 @@ def test_track_descendants_keeps_live_pidfd_when_revalidation_scan_fails(
     tracked: dict = {}
     spike._track_descendants(100, tracked)
     # A live handle stays tracked (forcing "interrupted") but is never
-    # signalled; only a handle that reads as exited is dropped.
+    # signaled; only a handle that reads as exited is dropped.
     assert tracked == expected
     assert closed == ([77] if handle_exited else [])
 
