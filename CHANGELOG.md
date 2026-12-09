@@ -11,6 +11,12 @@ release workflow copies that section into the GitHub release, and
 opensoft.me/swap/changelog shows this file.
 -->
 
+## Unreleased
+
+### Fixed
+
+- A remote Claude Code task or session can no longer pause or end OpenSwap's worker, your apps or your other Claude Code sessions. Before, a shell command it was allowed to run could freeze the worker, so the task never reached its time limit and the Mac took no other task until someone restarted the worker.
+
 ## 0.4.6 (2026-12-08)
 
 ### New

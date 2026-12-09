@@ -595,6 +595,50 @@ def test_nothing_the_session_starts_can_leave_the_sandbox_for_real(tmp_path):
     assert "(deny lsopen)" in sb_text and "(deny appleevent-send)" in sb_text and "(deny job-creation)" in sb_text
 
 
+@pytest.mark.skipif(sys.platform != "darwin" or not os.path.exists("/usr/bin/sandbox-exec"), reason="Seatbelt")
+def test_nothing_in_the_sandbox_can_signal_a_process_outside_it_for_real(tmp_path):
+    import time
+
+    sb, _profile, _home = _job_profile(tmp_path)
+    ready = tmp_path / "out" / "ready"
+    # The worker (or any app or session of the owner's), and a process in another sandbox of the same profile.
+    targets = {"outside": subprocess.Popen(["/bin/sleep", "60"]),
+               "other_sandbox": subprocess.Popen(["/usr/bin/sandbox-exec", "-f", str(sb), "/bin/sh", "-c",
+                                                  f": > {ready}; exec /bin/sleep 60"])}
+    try:
+        deadline = time.monotonic() + 10
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert ready.exists()
+        codes = _sandboxed(sb, "; ".join(f"kill -{sig} {target.pid} 2>/dev/null; echo {name}_{sig} $?"
+                                         for name, target in targets.items()
+                                         for sig in ("0", "CONT", "STOP", "TERM", "KILL")))
+        assert len(codes) == 10 and all(code != "0" for code in codes.values()), codes
+        assert all(target.poll() is None for target in targets.values())
+    finally:
+        for target in targets.values():
+            target.kill()
+            target.wait(timeout=30)
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or not os.path.exists("/usr/bin/sandbox-exec"), reason="Seatbelt")
+def test_the_sandbox_still_signals_its_own_processes_for_real(tmp_path):
+    sb, _profile, _home = _job_profile(tmp_path)
+    codes = _sandboxed(sb, "; ".join([
+        "/bin/sleep 60 & child=$!",
+        "kill -STOP $child; echo child_STOP $?",
+        "kill -CONT $child; echo child_CONT $?",
+        "kill -TERM $child; echo child_TERM $?",
+        "wait $child; echo child_status $?",
+        # Not its child: left behind by another process in the sandbox.
+        "left=$(/bin/sh -c '/bin/sleep 60 >/dev/null 2>&1 & echo $!')",
+        "kill -KILL $left; echo left_KILL $?",
+        "/bin/sh -c 'kill -0 $PPID; echo parent $?'",
+    ]))
+    assert codes == {"child_STOP": "0", "child_CONT": "0", "child_TERM": "0", "child_status": "143",
+                     "left_KILL": "0", "parent": "0"}
+
+
 @pytest.mark.skipif(sys.platform != "darwin" or not (os.environ.get("OPENSWAP_KEYCHAIN_SANDBOX_TESTS") == "1"
                                                      or os.environ.get("GITHUB_ACTIONS") == "true"),
                     reason="creates a throwaway keychain file; set OPENSWAP_KEYCHAIN_SANDBOX_TESTS=1 on a Mac")

@@ -264,6 +264,9 @@ def seatbelt_profile(*, output_root: Path, profile: Path, run_tmp: Path, home: P
       Unix sockets (other than name resolution's), loopback connections and
       ssh (port 22, to any address) are denied, so nothing the session starts
       runs outside this sandbox or the coalition.
+    - Signals reach only processes in this sandbox (what the session itself
+      started), never the worker, another app or another Claude Code session.
+      The worker's own stop signals come from outside and are unaffected.
     """
     # ``output_root`` is the session's working directory; ``write_paths`` add
     # what git needs for a work folder's worktree.
@@ -314,6 +317,10 @@ def seatbelt_profile(*, output_root: Path, profile: Path, run_tmp: Path, home: P
         # sandbox and the coalition), nor ssh to this Mac by another address.
         '(deny network-outbound (remote ip "localhost:*"))',
         '(deny network-outbound (remote tcp "*:22"))',
+        # A stopped worker would never end the job: its runtime limit, the
+        # session's end and the coalition stop all run in the worker.
+        "(deny signal)",
+        "(allow signal (target same-sandbox))",
         "",
     ]
     return "\n".join(lines)
