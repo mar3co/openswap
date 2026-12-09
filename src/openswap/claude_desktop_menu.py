@@ -627,13 +627,13 @@ class ClaudeDesktopMenu:
                                        choices=placeholder + [p.name for p, _ in candidates], selected=0,
                                        ok="Continue", cancel="Cancel")
             if response.clicked != 1:
-                _logger.info("Claude sign-in links: link_choice_cancelled")
+                _logger.info("Claude sign-in links: link_choice_canceled")
                 return
             choice = response.choice - len(placeholder)
             if 0 <= choice < len(candidates):
                 break
             if not (placeholder and response.choice == 0):
-                _logger.info("Claude sign-in links: link_choice_cancelled")
+                _logger.info("Claude sign-in links: link_choice_canceled")
                 return
         if not fresh():
             _logger.info("Claude sign-in links: link_expired")
@@ -1041,7 +1041,11 @@ class ClaudeDesktopMenu:
             self.refresh_status()
             return
         if result.get("state") == "removed":
-            self._notify("Profile removed", " ".join([f"{result['profile']['name']}'s files are in the Trash.", *result["warnings"]]))
+            trashed = f"{result['profile']['name']}'s files are in the Trash."
+            if result["warnings"]:
+                self.show_status("\n\n".join([f"Profile removed. {trashed}", *result["warnings"]]))
+            else:
+                self._notify("Profile removed", trashed)
             return
         if result.get("state") == "already_opening":
             self._notify("Claude is still starting", f"{result['profile']['name']} · Open it again in a moment.")

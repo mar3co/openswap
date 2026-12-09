@@ -111,7 +111,7 @@ The command-line executable is `openswap`.
 | Command | What it does |
 | --- | --- |
 | `openswap setup` | Save the current login and start the menu bar extra |
-| `openswap claude-desktop add/list/open` | Experimental Claude Desktop profiles; sign in once per profile (`shortcut`, `rename`, `archive`, `restore`, `check`, `path` also available) |
+| `openswap claude-desktop add/list/open` | Experimental Claude Desktop profiles; sign in once per profile (`shortcut`, `rename`, `archive`, `restore`, `remove`, `check`, `path` also available) |
 | `openswap list` | Accounts with 5h / 7d usage |
 | `openswap switch` / `openswap switch 2` | Rotate, or jump to a slot |
 | `openswap add` | Save the current OAuth login |

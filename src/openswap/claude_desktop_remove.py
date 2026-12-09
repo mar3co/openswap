@@ -7,24 +7,25 @@ Default's folder and the saved Claude Code accounts are never touched.
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
-import tempfile
 import uuid
 from contextlib import suppress
 from dataclasses import asdict
-from pathlib import Path
 
 from openswap import fsutil
-from openswap.claude_desktop import LAUNCH_LOCK_TIMEOUT, ClaudeDesktopError, DesktopProfiles, Profile
+from openswap.claude_desktop import LAUNCH_LOCK_TIMEOUT, ClaudeDesktopError, DesktopProfiles, Profile, plain
 from openswap.claude_desktop_dock import BUNDLE_PREFIX, NativeDock, owned_launchers, shortcut_folder, tile_bundle, unpin
 from openswap.claude_desktop_shortcut import file_label
 from openswap.claude_desktop_update import UpdateJournal
-from openswap.exceptions import TrashError
+from openswap.exceptions import ClaudeSwitchError, TrashError
 from openswap.macos_keychain import KEYCHAIN_ERRORS
 from openswap.session import delete_macos_keychain_entry
 
-SHORTCUT_WARNING = "Delete its shortcut in Applications › OpenSwap Profiles."
+_logger = logging.getLogger("openswap")
+
+SHORTCUT_WARNING = "Delete its shortcut in Applications → OpenSwap Profiles."
 DOCK_WARNING = "Drag its icon off the Dock."
 
 
@@ -36,14 +37,14 @@ def check_removable(profile: Profile) -> None:
         raise ClaudeDesktopError(f"Archive {profile.name} first.")
 
 
-def remove_profile(store: DesktopProfiles, identifier: str, *, app, dock=None) -> dict:
+def remove_profile(store: DesktopProfiles, identifier: str, *, app) -> dict:
     """Remove an archived profile, deciding on its row as it is under the registry lock.
 
     Nothing changes until its Claude is confirmed closed and its Code login is
-    confirmed gone from the Keychain. A folder the Trash refuses is put back
-    and keeps its row; a registry that can't be saved after the folder went
-    keeps it too. Either way, Remove again finishes. Launcher and Dock
-    trouble only adds a warning to the result.
+    confirmed gone from the Keychain. A folder the Trash refuses keeps its
+    row, and so does a registry that can't be saved after the folder went;
+    either way, Remove again finishes. Launcher and Dock trouble only adds a
+    warning to the result.
     """
     with store.lock():
         if UpdateJournal().read() is not None:
@@ -70,40 +71,66 @@ def remove_profile(store: DesktopProfiles, identifier: str, *, app, dock=None) -
                 raise ClaudeDesktopError(f"Could not remove {profile.name}'s Claude Code sign-in from the Keychain, "
                                          "so nothing was removed. Unlock the Keychain and try again.") from exc
             try:
-                _trash_folder(store, profile)
-            except (TrashError, OSError) as exc:
-                reason = exc.reason if isinstance(exc, TrashError) else exc.strerror or str(exc)
-                raise ClaudeDesktopError(f"Could not move {profile.name}'s files to the Trash ({reason}). "
+                trashed = _trash_folder(store, profile)
+            except (ClaudeSwitchError, OSError) as exc:
+                raise ClaudeDesktopError(f"Could not move {profile.name}'s files to the Trash ({_reason(exc)}). "
                                          "Its Claude Code sign-in was already removed. Choose Remove again to finish.") from exc
-            store.save([p for p in rows if p.id != profile.id])
+            try:
+                store.save([p for p in rows if p.id != profile.id])
+            except (ClaudeSwitchError, OSError) as exc:
+                done = (f"Its files are in the Trash as “{trashed}” and its Claude Code sign-in was removed."
+                        if trashed else "Its Claude Code sign-in was removed.")
+                raise ClaudeDesktopError(f"Could not finish removing {profile.name} ({_reason(exc)}). {done} "
+                                         "Choose Remove again to finish.") from exc
         finally:
             launch.release()
         # The profile is already removed; a lock file left behind is harmless.
         with suppress(OSError):
             (store.root / f"launch-{profile.id}.lock").unlink(missing_ok=True)
-    return {"state": "removed", "profile": asdict(profile), "warnings": _remove_shortcuts(store, profile, dock)}
+    return {"state": "removed", "profile": asdict(profile), "warnings": _remove_shortcuts(store, profile)}
 
 
-def _trash_folder(store: DesktopProfiles, profile: Profile) -> None:
-    """Move ``<root>/<id>`` to the Trash as ``Claude profile <name>``; a folder already gone is fine."""
+def _reason(exc: Exception) -> str:
+    if isinstance(exc, TrashError):
+        return exc.reason
+    return getattr(exc, "strerror", None) or str(exc)
+
+
+def _trash_folder(store: DesktopProfiles, profile: Profile) -> str | None:
+    """Move ``<root>/<id>`` to the Trash as ``Claude profile <name>``, by way
+    of ``<root>/.remove-<id>``. Whatever an interrupted Remove left in that
+    folder is this profile's and goes to the Trash first. Returns the name
+    the files have in the Trash, or None when there was nothing to move.
+    """
     folder = store.root / profile.id
-    if not os.path.lexists(folder):
-        return
-    staging = Path(tempfile.mkdtemp(prefix=".remove-", dir=store.root))
-    named = staging / f"Claude profile {file_label(profile.name)}"
+    staging = store.root / f".remove-{profile.id}"
+    trashed = None
+    if not plain(staging, directory=True):
+        if not os.path.lexists(folder):
+            return None
+        staging.mkdir(mode=0o700)
     try:
-        os.rename(folder, named)
-        try:
-            fsutil.move_to_trash(named)
-        except TrashError:
-            os.rename(named, folder)
-            raise
+        for leftover in sorted(staging.iterdir()):
+            fsutil.move_to_trash(leftover)
+            trashed = leftover.name
+        if os.path.lexists(folder):
+            named = staging / f"Claude profile {file_label(profile.name)}"
+            os.rename(folder, named)
+            try:
+                fsutil.move_to_trash(named)
+            except TrashError:
+                # If it can't go back, it stays in staging for the next Remove.
+                with suppress(OSError):
+                    os.rename(named, folder)
+                raise
+            trashed = named.name
     finally:
         with suppress(OSError):
             staging.rmdir()
+    return trashed
 
 
-def _remove_shortcuts(store: DesktopProfiles, profile: Profile, dock) -> list[str]:
+def _remove_shortcuts(store: DesktopProfiles, profile: Profile) -> list[str]:
     """Delete the profile's launchers in the standard folder and every Dock tile with its bundle ID."""
     warnings = []
     try:
@@ -112,16 +139,19 @@ def _remove_shortcuts(store: DesktopProfiles, profile: Profile, dock) -> list[st
             if (shortcut.profile_id, shortcut.root) == (profile.id, store.root):
                 shutil.rmtree(shortcut.path)
     except OSError:
+        _logger.warning("Claude profile removal: launcher not deleted", exc_info=True)
         warnings.append(SHORTCUT_WARNING)
     bundle_id = BUNDLE_PREFIX + profile.id
     try:
-        dock = dock or NativeDock()
+        dock = NativeDock()
         state = unpin(dock, lambda row: tile_bundle(row) == bundle_id,
                       store.root / "dock-backups" / f"{uuid.uuid4().hex}.plist")
         if state == "unpinned":
             dock.refresh()
     except Exception:
-        state = "failed"  # native Dock access can fail in any way; the tile is dragged off by hand
+        # Native Dock access can fail in any way; the tile is dragged off by hand.
+        _logger.warning("Claude profile removal: Dock tile not removed", exc_info=True)
+        state = "failed"
     if state in ("managed", "failed"):
         warnings.append(DOCK_WARNING)
     return warnings

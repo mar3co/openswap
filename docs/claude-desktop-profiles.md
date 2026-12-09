@@ -55,7 +55,8 @@ refresh a pinned icon.
 With Desktop features enabled, the main tabs are **Claude Code**, **Claude Desktop**,
 and **Codex**. Turning Desktop features off hides the Claude Desktop tab.
 Each profile has an **Open** button and a **•••** menu for **Set up Dock shortcuts**, **Create shortcut…**,
-**Reconnect sign-in…**, **Account details…**, **Rename…**, and **Archive…**. The same actions are available under
+**Reconnect sign-in…**, **Account details…**, **Rename…**, and **Archive…**. An archived profile has a **Restore**
+button and, except for Default, a **•••** menu with **Remove…**. The same actions are available under
 **More → Claude Desktop profiles**. App checks and **About profiles** help remain
 under **Settings → Desktop → Claude Desktop**. The gear button on the Claude
 Desktop tab opens those settings; Back returns to the profile list.
@@ -265,7 +266,7 @@ background permission dialogs are shown. A successful read caches the decryption
 key only in memory. Disabling Desktop features clears that key and discards
 in-flight results. No tokens are refreshed or transferred between profiles.
 
-`openswap.log` records the pause reason (cancelled, authentication failed,
+`openswap.log` records the pause reason (canceled, authentication failed,
 interaction not allowed or Keychain unavailable), a missing item or unsupported
 value, the numeric macOS status when available, retry requests and successful
 access. An existing pause marker is reported as having an unknown original
@@ -436,7 +437,9 @@ Running means an app process exists, not that its sign-in is verified.
 its OpenSwap shortcuts from opening it. The ordinary Claude app still opens from Applications; an OpenSwap Default shortcut is disabled while Default is archived. Sign-ins, settings, local conversations, icons
 and shortcut files are kept; running windows stay open. **Archived profiles →
 Restore** makes the same profile and shortcuts usable again without
-launching it. Use Claude's own Quit action to close a running profile.
+launching it, and **Archived profiles → Remove…** removes it for good (see
+[Storage, recovery, and removal](#storage-recovery-and-removal)). Use Claude's
+own Quit action to close a running profile.
 
 The ordinary Claude app/Dock icon does not select an OpenSwap profile and can
 focus an already-running Claude instance. Open managed profiles through OpenSwap

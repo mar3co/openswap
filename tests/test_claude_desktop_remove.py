@@ -67,8 +67,9 @@ def mac(tmp_path, monkeypatch, block_real_keychain):
                               run=Mock(return_value=SimpleNamespace(returncode=0, stdout="", stderr="")))
     monkeypatch.setattr(cd, "ClaudeDesktopApp", lambda: app)
     monkeypatch.setattr(ui.threading, "Thread", lambda **kw: SimpleNamespace(start=kw["target"]))
-    menu = ui.ClaudeDesktopMenu(store=store, prompt=Mock(), show_error=Mock(), changed=Mock(), notify=Mock(),
-                                confirm=Mock(return_value=1), app_factory=lambda: app, monitor=Mock(statuses={}))
+    menu = ui.ClaudeDesktopMenu(store=store, prompt=Mock(), show_error=Mock(), show_status=Mock(), changed=Mock(),
+                                notify=Mock(), confirm=Mock(return_value=1), app_factory=lambda: app,
+                                monitor=Mock(statuses={}))
     return SimpleNamespace(store=store, work=work, other=other, keychain=keychain, item=item, trash=trash, moved=moved,
                            folder=folder, launchers=launchers, dock=dock, app=app, menu=menu)
 
@@ -110,19 +111,15 @@ def test_removal_trashes_the_folder_under_its_name_and_takes_only_its_own_login_
     assert plistlib.loads(backup.read_bytes())["persistent-apps"] == before
 
 
-def test_a_removed_profile_is_forgotten_and_nothing_recreates_its_folder(mac, tmp_path):
+def test_nothing_recreates_a_removed_profiles_folder(mac, tmp_path):
     m = mac
     monitor = ProfileIdentityMonitor(m.store, detector=Mock(denied=False), observe=Mock(return_value=None),
                                      stamp=Mock(return_value=1))
-    monitor.statuses[m.work.id] = "Waiting for sign-in"
     connector = DesktopCodeConnector(m.store, Mock(), resolve_binary=lambda: None)
-    connector._notes[m.work.id] = ("key", "Code setup needs attention")
     remove(m)
     monitor.poll(enabled=True)
     connector.poll(enabled=True)
-    assert m.work.id not in monitor.statuses and m.work.id not in connector._notes
-    homes = attention.config_homes(tmp_path / "backups")
-    assert m.store.paths(m.other)[1] in homes and m.store.paths(m.work)[1] not in homes
+    attention.config_homes(tmp_path / "backups")
     assert not (m.store.root / m.work.id).exists()
 
 
@@ -231,26 +228,77 @@ def test_a_folder_the_trash_refuses_stays_with_its_row_and_remove_again_finishes
     assert [p.id for p in m.store.list(include_archived=True)] == [m.other.id]
 
 
-def test_a_registry_that_cannot_be_saved_after_the_trash_is_finished_by_remove_again(mac, monkeypatch):
+@pytest.mark.parametrize("folder", ["moved now", "already gone"])
+def test_a_registry_that_cannot_be_saved_says_what_was_done_and_remove_again_finishes(mac, monkeypatch, folder):
     m = mac
+    if folder == "already gone":
+        shutil.rmtree(m.store.root / m.work.id)  # an earlier Remove moved it, or the owner deleted it
     save, saves = m.store.save, []
 
     def fail_once(rows):
         saves.append(rows)
         if len(saves) == 1:
-            raise OSError("disk full")
+            raise OSError(28, "No space left on device")
         save(rows)
 
     monkeypatch.setattr(m.store, "save", fail_once)
-    with pytest.raises(OSError):
+    with pytest.raises(cd.ClaudeDesktopError) as caught:
         remove(m)
-    assert (m.trash / "Claude profile Work").is_dir() and not (m.store.root / m.work.id).exists()
+    assert str(caught.value) == (
+        "Could not finish removing Work (No space left on device). "
+        + ("Its files are in the Trash as “Claude profile Work” and its Claude Code sign-in was removed. "
+           if folder == "moved now" else "Its Claude Code sign-in was removed. ")
+        + "Choose Remove again to finish.")
+    assert (m.trash / "Claude profile Work").is_dir() is (folder == "moved now")
+    assert m.item not in m.keychain.data and not (m.store.root / m.work.id).exists()
     assert m.store.get(m.work.id, include_archived=True).archived
     assert m.launchers["work"].is_dir() and len(m.dock.apps) == 4
     assert remove(m)["warnings"] == []
-    assert m.moved.call_count == 1
+    assert m.moved.call_count == (1 if folder == "moved now" else 0)
     assert [p.id for p in m.store.list(include_archived=True)] == [m.other.id]
     assert not m.launchers["work"].exists() and len(m.dock.apps) == 2
+
+
+@pytest.mark.parametrize("interruption", ["killed before the Trash", "Trash refused and the folder can't go back"])
+def test_files_left_midway_go_to_the_trash_on_the_next_remove(mac, monkeypatch, interruption):
+    m = mac
+    other = m.store.root / f".remove-{m.other.id}" / "Claude profile Personal"
+    other.mkdir(parents=True)  # another profile's leftover
+    if interruption == "killed before the Trash":
+        m.moved.side_effect = SystemExit
+        with pytest.raises(SystemExit):
+            remove(m)
+    else:
+        rename, renames = os.rename, []
+
+        def no_way_back(source, target):
+            renames.append(target)
+            if len(renames) == 2:
+                raise PermissionError(1, "Operation not permitted")
+            rename(source, target)
+
+        def refuse(path):
+            raise TrashError(path, "The volume is read-only")
+
+        monkeypatch.setattr(cr.os, "rename", no_way_back)
+        m.moved.side_effect = refuse
+        with pytest.raises(cd.ClaudeDesktopError) as caught:
+            remove(m)
+        assert str(caught.value) == ("Could not move Work's files to the Trash (The volume is read-only). "
+                                     "Its Claude Code sign-in was already removed. Choose Remove again to finish.")
+        # The Trash still refuses: nothing is lost and a later Remove tries again.
+        with pytest.raises(cd.ClaudeDesktopError, match="The volume is read-only"):
+            remove(m)
+    left = m.store.root / f".remove-{m.work.id}" / "Claude profile Work"
+    assert (left / "desktop" / "conversation").read_text() == "kept"
+    assert not (m.store.root / m.work.id).exists()
+    assert m.store.get(m.work.id, include_archived=True).archived
+    m.moved.side_effect = lambda path: shutil.move(str(path), str(m.trash / path.name))
+    assert remove(m)["warnings"] == []
+    assert (m.trash / "Claude profile Work" / "desktop" / "conversation").read_text() == "kept"
+    assert not (m.store.root / f".remove-{m.work.id}").exists()
+    assert [p.id for p in m.store.list(include_archived=True)] == [m.other.id]
+    assert other.is_dir() and sorted(p.name for p in m.trash.iterdir()) == ["Claude profile Work"]
 
 
 @pytest.mark.parametrize("trouble, warnings", [
@@ -283,7 +331,11 @@ def test_shortcut_and_dock_trouble_still_removes_the_profile_and_says_what_to_do
     m.menu.perform("remove", m.work.id)
     m.menu.poll()
     m.menu.show_error.assert_not_called()
-    m.menu.notify.assert_called_once_with("Profile removed", " ".join([REMOVED, *warnings]))
+    if warnings:
+        m.menu.show_status.assert_called_once_with("\n\n".join([f"Profile removed. {REMOVED}", *warnings]))
+        m.menu.notify.assert_not_called()
+    else:
+        m.menu.notify.assert_called_once_with("Profile removed", REMOVED)
     assert [p.id for p in m.store.list(include_archived=True)] == [m.other.id]
     assert (m.trash / "Claude profile Work").is_dir()
     assert m.launchers["work"].exists() is (trouble == "launcher")

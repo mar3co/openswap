@@ -77,7 +77,7 @@ def test_native_read_is_exact_read_only_and_releases_objects(monkeypatch, status
                 macos_keychain.get_password("Claude Safe Storage", "Claude Key", native=True)
             if status:
                 assert error.value.status == status
-                assert error.value.reason == {-128: "cancelled", -25293: "authentication_failed",
+                assert error.value.reason == {-128: "canceled", -25293: "authentication_failed",
                                               -25308: "interaction_not_allowed"}[status]
             else:
                 assert error.value.reason == "unsupported_value"
