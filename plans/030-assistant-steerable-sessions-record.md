@@ -1007,3 +1007,7 @@ Cleanup wave, ledger so far:
   The notes are final.
 - 2026-12-08: Task 3 fix round 1 committed (`1d4fa31e`, +135/−27; iOS scheme 309 unit tests and 24 walkthroughs, all passed). The implementer added sign-in renewal to the temporary failures that keep the detail on screen, and fixed the 5-second refresh not restarting after Try again recovers. The controller checked the new screenshots: the idle item's own last message, and exactly one Last message on a waiting session. The fix round's cold seat is dispatched. Under the convergence rule, findings in this round's own code go to issues, not another round.
 - 2026-12-08: OpenTag cleanup wave dispatched to a fresh Opus implementer, with the final notes, on `claude/030-app-tasks` over `1d4fa31e`, plus the plugins repository.
+- 2026-12-08: Task 3 fix round review (cold, Opus): no Critical. Convergence ruling: Task 3 settles at `1d4fa31e` (pushed). Both Important findings, plus the Minor, are filed together as mar3co/opentag#535, one piece of work:
+  - a sign-out started by an automatic read can be cut short by the new task id. This is a regression in the round's own code, with narrow reach: a freshly renewed token refused, which usually means the grant was already revoked.
+  - a re-read on return or reappearance still wipes the detail and draft on a passing failure. This predates the round.
+  - the keep-or-show decision is untested (the Minor).
