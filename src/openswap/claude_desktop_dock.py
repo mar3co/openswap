@@ -44,9 +44,13 @@ def tile_path(tile):
     return None
 
 
+def tile_bundle(tile):
+    data = tile.get("tile-data") if isinstance(tile, dict) else None
+    return data.get("bundle-identifier") if isinstance(data, dict) else None
+
+
 def _profile_tile(row):
-    data = row.get("tile-data")
-    bundle = data.get("bundle-identifier") if isinstance(data, dict) else None
+    bundle = tile_bundle(row)
     return isinstance(bundle, str) and bundle.startswith(BUNDLE_PREFIX)
 
 
@@ -125,6 +129,19 @@ def owned_bundle(path, shortcut=None, *, info=None):
     return None
 
 
+def shortcut_folder():
+    """The profile shortcuts folder, when it is a real folder."""
+    from openswap.claude_desktop_shortcut import shortcut_directory
+
+    directory = shortcut_directory()
+    return None if directory.is_symlink() or not directory.is_dir() else directory
+
+
+def owned_launchers(directory):
+    """The launchers in ``directory`` carrying OpenSwap's own marker, whichever store they name."""
+    return [shortcut for path in sorted(directory.iterdir()) if (shortcut := owned_bundle(path)) is not None]
+
+
 class NativeDock:
     def __init__(self):
         from Foundation import NSUserDefaults
@@ -158,6 +175,12 @@ class NativeDock:
             if url is not None and url.path() == "/System/Library/CoreServices/Dock.app":
                 if not app.forceTerminate():
                     raise ClaudeDesktopError("Shortcuts were saved. Reopen the Dock to refresh their icons.")
+
+
+def _save_backup(apps, backup):
+    fd = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        plistlib.dump({"persistent-apps": apps}, stream, fmt=plistlib.FMT_BINARY)
 
 
 def _prune_backups(directory):
@@ -196,10 +219,7 @@ def install_shortcuts(store, shortcuts, *, backend=None, refresh_icons=False):
             backup_dir = store.root / "dock-backups"
             if not plain(backup_dir, directory=True):
                 backup_dir.mkdir(mode=0o700)
-            backup = backup_dir / (uuid.uuid4().hex + ".plist")
-            fd = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            with os.fdopen(fd, "wb") as stream:
-                plistlib.dump({"persistent-apps": before}, stream, fmt=plistlib.FMT_BINARY)
+            _save_backup(before, backup_dir / (uuid.uuid4().hex + ".plist"))
             _prune_backups(backup_dir)
             if backend.snapshot() != before:
                 raise ClaudeDesktopError("The Dock changed during setup. No pins were changed; try Dock setup again.")
@@ -211,3 +231,30 @@ def install_shortcuts(store, shortcuts, *, backend=None, refresh_icons=False):
         # refresh_icons only when a pinned launcher was rebuilt.
         backend.refresh()
     return {"state": "updated" if changed else "unchanged"}
+
+
+def unpin(backend, unwanted, backup):
+    """Take the tiles ``unwanted(tile)`` picks off the Dock, after saving its
+    app list to ``backup`` as Dock setup does.
+
+    Returns "unchanged" when no tile is picked, "managed" when the
+    organization manages the Dock (nothing changes), else "unpinned". Raises
+    when the Dock can't be read, changes meanwhile or doesn't keep the change.
+    Refreshing the Dock is left to the caller.
+    """
+    before = backend.snapshot()
+    if not isinstance(before, list):
+        raise ClaudeDesktopError("could not read the Dock's apps")
+    after = [row for row in before if not unwanted(row)]
+    if after == before:
+        return "unchanged"
+    if backend.managed():
+        return "managed"
+    backup.parent.mkdir(mode=0o700, exist_ok=True)
+    _save_backup(before, backup)
+    if backend.snapshot() != before:
+        raise ClaudeDesktopError("the Dock changed meanwhile")
+    backend.write(after)
+    if backend.snapshot() != after:
+        raise ClaudeDesktopError("the Dock did not keep the change")
+    return "unpinned"

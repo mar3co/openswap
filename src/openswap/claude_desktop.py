@@ -591,17 +591,19 @@ def main(argv: list[str]) -> int:
 
     parser = argparse.ArgumentParser(prog="openswap claude-desktop", description=PROFILE_NOTICE)
     sub = parser.add_subparsers(dest="action", required=True)
-    for action in ("list", "check", "path", "add", "open", "rename", "archive", "restore", "shortcut"):
+    for action in ("list", "check", "path", "add", "open", "rename", "archive", "restore", "remove", "shortcut"):
         command = sub.add_parser(action)
         command.add_argument("--json", action="store_true")
         if action == "list":
             command.add_argument("--all", action="store_true", help="include archived profiles")
         elif action == "add":
             command.add_argument("name")
-        elif action in {"open", "rename", "archive", "restore", "shortcut"}:
+        elif action in {"open", "rename", "archive", "restore", "remove", "shortcut"}:
             command.add_argument("profile", help="profile name or stable ID")
             if action == "rename":
                 command.add_argument("name")
+            if action == "remove":
+                command.add_argument("--yes", action="store_true", help="move the profile's files to the Trash without asking")
             if action == "open":
                 command.add_argument("--profile-root", type=Path, help=argparse.SUPPRESS)
                 command.add_argument("--focus", action="store_true", help="bring the profile window forward")
@@ -625,6 +627,21 @@ def main(argv: list[str]) -> int:
         elif args.action == "shortcut":
             from openswap.claude_desktop_shortcut import create_shortcut
             data = create_shortcut(store, args.profile, badge=args.badge, color=args.color, directory=args.directory)
+        elif args.action == "remove":
+            from openswap.claude_desktop_remove import check_removable, remove_profile
+            profile = store.get(args.profile, include_archived=True)
+            check_removable(profile)
+            if not args.yes:
+                if args.json or not sys.stdin.isatty():
+                    raise ClaudeDesktopError("Pass --yes to confirm.")
+                try:
+                    answer = input(f"Move {profile.name}'s files to the Trash? [y/N] ")
+                except EOFError:
+                    answer = ""
+                if answer.strip().lower() != "y":
+                    print("Canceled.")
+                    return 1
+            data = remove_profile(store, profile.id, app=ClaudeDesktopApp())
         elif args.action == "open":
             data = store.open(args.profile, existing_only=True) if args.existing else store.open(args.profile)
             if data["state"] == "already_opening" and args.from_launcher:
@@ -660,6 +677,10 @@ def main(argv: list[str]) -> int:
             print(f"Claude {data['version']}: publisher verified. {PROFILE_NOTICE}")
         elif args.action == "shortcut":
             print(f"Shortcut created: {data['path']}. Drag it from Finder to your Dock.")
+        elif args.action == "remove":
+            print(f"Profile removed. {data['profile']['name']}'s files are in the Trash.")
+            for warning in data["warnings"]:
+                print(warning)
         elif args.action == "open":
             if data["state"] == "not_running":
                 print(f"{data['profile']['name']} is not running.")

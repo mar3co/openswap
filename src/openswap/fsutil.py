@@ -1,4 +1,4 @@
-"""Filesystem primitives with no openswap dependencies.
+"""Filesystem primitives that depend on nothing in openswap but its exceptions.
 
 Deliberately a leaf module: the atomic-write helpers here are needed by
 settings, credentials, mappings and session, which sit on both sides of
@@ -11,6 +11,8 @@ import os
 import sys
 import time
 from pathlib import Path
+
+from openswap.exceptions import TrashError
 
 # Windows error codes that usually mean "someone else has the file open right
 # now": ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION.
@@ -99,3 +101,18 @@ def replace_with_retry(
                 raise
             time.sleep(delay)
             delay = min(delay * 2, 0.25)
+
+
+def move_to_trash(path: Path) -> None:
+    """Move ``path`` to the user's Trash, like Finder; a missing path is fine."""
+    try:
+        from Foundation import NSURL, NSFileManager
+
+        ok, _url, err = NSFileManager.defaultManager().trashItemAtURL_resultingItemURL_error_(
+            NSURL.fileURLWithPath_(str(path)), None, None
+        )
+    except Exception as e:
+        raise TrashError(path, str(e)) from e
+    if ok or not path.exists():
+        return
+    raise TrashError(path, err.localizedDescription() if err is not None else "unknown error")

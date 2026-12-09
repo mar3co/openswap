@@ -130,6 +130,7 @@ from openswap.menubar import (
     provider_tabs,
     claude_desktop_profile_rows,
     desktop_profile_usage,
+    desktop_profile_actions,
     desktop_profile_height,
     resolve_popover_theme,
     card_badge_text,
@@ -1458,7 +1459,7 @@ class MenuBarPanel:
             if self.is_shown():
                 self.reload()
 
-    def _desktop_profile_menu(self, identifier, sender):
+    def _desktop_profile_menu(self, identifier, actions, sender):
         if not self._settings().desktop_features_enabled:
             return
         menu = NSMenu.alloc().initWithTitle_("Profile actions")
@@ -1467,7 +1468,7 @@ class MenuBarPanel:
         # Dispatch after the native menu closes so dialogs and reloads cannot
         # replace its anchor or deallocate callbacks during menu tracking.
         tramps = []
-        for title, action in (("Reconnect sign-in…", "reconnect_signin"), ("Account details…", "details"), ("Set up Dock shortcuts", "setup_dock"), ("Create shortcut…", "shortcut"), ("Rename…", "rename"), ("Archive…", "archive")):
+        for title, action in actions:
             item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, "act:", "")
             tramp = _Trampoline.alloc().initWithCallback_(lambda _, a=action: selected.append(a))
             tramps.append(tramp)
@@ -2375,8 +2376,9 @@ class MenuBarPanel:
                 label.layer().setMasksToBounds_(True)
                 group.addSubview_(label)
             archived = profile.get("archived", False)
+            actions = desktop_profile_actions(profile)
             action_w = 72.0 if archived else 54.0
-            action_x = width - 12 - action_w - (0 if archived else 32)
+            action_x = width - 12 - action_w - (32 if actions else 0)
             name = _label(profile["name"], font_body, pal["fg"], NSMakeRect(54, y + 10, action_x - 62, 19))
             name.cell().setLineBreakMode_(NSLineBreakByTruncatingTail)
             name.setToolTip_(profile["name"] + (" · Existing Claude profile on this Mac" if profile.get("kind") == "default" else ""))
@@ -2399,11 +2401,12 @@ class MenuBarPanel:
                                       lambda _, p=profile: self._desktop_profile_action("restore" if p.get("archived") else "open", p["id"]), font_small)
             button.setAccessibilityLabel_(f"{'Restore' if archived else 'Open'} {profile['name']}")
             button.setEnabled_(enabled)
-            if not archived:
+            if actions:
                 more = self._add_icon_button(group, "ellipsis", "•••", NSMakeRect(width - 39, y + (base_h - 26) / 2, 27, 26),
-                                             lambda sender, pid=profile["id"]: self._desktop_profile_menu(pid, sender),
+                                             lambda sender, pid=profile["id"], a=actions: self._desktop_profile_menu(pid, a, sender),
                                              f"Actions for {profile['name']}", bordered=True)
                 more.setEnabled_(enabled)
+            if not archived:
                 extra_y = y + base_h - 4
                 if profile.get("account_action") == "retry_detection":
                     button = self._add_button(group, "Retry detection", NSMakeRect(54, extra_y, 116, 24),

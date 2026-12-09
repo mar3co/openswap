@@ -308,6 +308,8 @@ class ClaudeDesktopMenu:
             if profile.archived:
                 item = rumps.MenuItem(f"Profile: {profile.name}")
                 item.add(rumps.MenuItem("Restore profile", callback=lambda _, p=profile: self.edit(p, archived=False)))
+                if profile.kind != "default":
+                    item.add(rumps.MenuItem("Remove…", callback=lambda _, p=profile: self.perform("remove", p.id)))
                 self._add_status(item, profile, rumps)
                 archived.add(item)
                 continue
@@ -391,10 +393,10 @@ class ClaudeDesktopMenu:
             return self.add()
         if action == "storage_error":
             return self.storage_error()
-        if action not in {"open", "rename", "archive", "restore", "shortcut", "setup_dock", "details", "reconnect_signin", "connect_code", "cancel_code", "retry_detection"}:
+        if action not in {"open", "rename", "archive", "restore", "remove", "shortcut", "setup_dock", "details", "reconnect_signin", "connect_code", "cancel_code", "retry_detection"}:
             return
         try:
-            profile = self.store.get(identifier, include_archived=action == "restore")
+            profile = self.store.get(identifier, include_archived=action in {"restore", "remove"})
         except (ClaudeSwitchError, OSError) as exc:
             self._error(exc)
             return
@@ -417,10 +419,36 @@ class ClaudeDesktopMenu:
             return
         with self._modal():
             confirmed = self.confirm(title=f"Archive {profile.name}?",
-                                     message="Keeps sign-ins, data and open windows. Shortcuts are disabled until you restore this profile.",
+                                     message="Keeps sign-ins, data and open windows. Shortcuts are disabled until you restore this profile. "
+                                             "You can remove it for good later from Archived profiles.",
                                      ok="Archive", cancel="Cancel") == 1
         if confirmed:
             self.edit(profile, archived=True)
+
+    def remove(self, profile):
+        if self.busy or self.blocked() or not self.enabled() or self.confirm is None:
+            return
+        with self._modal():
+            confirmed = self.confirm(title=f"Remove {profile.name}?",
+                                     message="Moves its conversations and files to the Trash, deletes its Claude Code sign-in "
+                                             "on this Mac, and removes its shortcut and Dock icon. You can't restore it in "
+                                             "OpenSwap afterward. Your saved Claude Code account stays.",
+                                     ok="Move to Trash", cancel="Cancel", destructive=True) == 1
+        if not confirmed or self.busy or self.blocked() or not self.enabled():
+            return
+        self.busy, self.operation = True, "Removing profile…"
+        self.changed()
+
+        def work():
+            try:
+                from openswap.claude_desktop_remove import remove_profile
+                self._results.put((remove_profile(self.store, profile.id, app=self._app_factory()), None))
+            except Exception as exc:
+                self._results.put((None, exc))
+        try:
+            threading.Thread(target=work, daemon=True, name="claude-desktop-remove").start()
+        except Exception as exc:
+            self._results.put((None, exc))
 
     def show_guide(self, *, for_creation=False):
         if self.busy or self.blocked() or not self.enabled() or self._editing_details:
@@ -1011,6 +1039,9 @@ class ClaudeDesktopMenu:
             self._notify("Dock shortcuts ready" if result["state"] == "dock_ready" else "Shortcuts ready",
                          "Use each profile's shortcut to open its Claude window.")
             self.refresh_status()
+            return
+        if result.get("state") == "removed":
+            self._notify("Profile removed", " ".join([f"{result['profile']['name']}'s files are in the Trash.", *result["warnings"]]))
             return
         if result.get("state") == "already_opening":
             self._notify("Claude is still starting", f"{result['profile']['name']} · Open it again in a moment.")

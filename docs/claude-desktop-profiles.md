@@ -468,10 +468,14 @@ openswap claude-desktop rename "Work" "Client work"
 openswap claude-desktop archive "Client work"
 openswap claude-desktop list --all
 openswap claude-desktop restore "Client work"
+openswap claude-desktop archive "Client work"
+openswap claude-desktop remove "Client work"
 openswap claude-desktop path
 ```
 
 Every action accepts `--json`. Names or full stable IDs identify profiles.
+`remove` works on archived profiles only and asks first; `--yes` skips the
+question, and is required with `--json` or outside a terminal.
 `shortcut --directory PATH` chooses another output folder. `add` saves a profile;
 `open` launches it. This dispatch does not construct the Code account engine,
 migrate credentials, or change automatic rotation. Shortcuts use the same open
@@ -515,9 +519,18 @@ launcher. Badge settings are saved only after the launcher is installed.
 Normal uninstall and `--zap` preserve profile data. They remove OpenSwap's
 generated profile launchers from Applications → OpenSwap Profiles and their Dock
 tiles, because the launchers can't work without OpenSwap; recreate them from the
-profile menu after reinstalling. To permanently remove a profile, first sign
-out and quit that profile in Claude, then remove its data folder yourself.
-Claude owns its Keychain entries; OpenSwap does not delete them.
+profile menu after reinstalling.
+
+To remove a profile for good, archive it, quit it in Claude, then choose
+**Archived profiles → Remove…** (or `openswap claude-desktop remove`). Remove
+refuses while that profile's Claude is open or can't be confirmed closed. It
+moves the profile's folder to the Trash as `Claude profile <name>`, deletes its
+Claude Code login from the Keychain, and takes the profile out of OpenSwap with
+its launcher in Applications → OpenSwap Profiles and its Dock icon. Until you
+empty the Trash, that folder still holds the profile's Claude sign-in. Your
+saved Claude Code account stays, and so does Claude's shared
+`Claude Safe Storage` Keychain item. Default can't be removed, only archived:
+its folder is Claude's own.
 
 ## Implementation and verification
 

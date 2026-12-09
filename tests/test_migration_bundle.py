@@ -78,7 +78,7 @@ def mac(frozen_app, tmp_path, monkeypatch):
     monkeypatch.setattr(wi, "_launchctl", fake_launchctl)
     monkeypatch.setattr(wi, "is_loaded", lambda *a, **k: False)
     monkeypatch.setattr(wi, "_pluginkit", fake_pluginkit)
-    monkeypatch.setattr(wi, "_move_to_trash", fake_trash)
+    monkeypatch.setattr("openswap.fsutil.move_to_trash", fake_trash)
     monkeypatch.setattr(worker_agent, "_launchctl", fake_worker_launchctl)
     return {
         "home": home,
@@ -371,7 +371,7 @@ def test_a_uv_status_line_hook_is_repointed(mac):
     assert _migrate(mac) == ["status line"]
     assert _hook_command(settings) == shlex.join([str(mac["exe"]), "statusline"])
     assert json.loads(settings.read_text())["model"] == "x"
-    # The app's hook is still recognised as OpenSwap's, so --install does not wrap it.
+    # The app's hook is still recognized as OpenSwap's, so --install does not wrap it.
     assert statusline.is_our_command(_hook_command(settings))
     assert _migrate(mac) == []
 
@@ -470,7 +470,7 @@ def test_a_trash_failure_is_reported_and_the_rest_still_runs(mac, monkeypatch):
     def refuse(path):
         raise ClaudeSwitchError(f"Could not move {path} to the Trash: Operation not permitted")
 
-    monkeypatch.setattr(wi, "_move_to_trash", refuse)
+    monkeypatch.setattr("openswap.fsutil.move_to_trash", refuse)
     notes: list[str] = []
     assert _migrate(mac, notes) == ["menubar plist"]
     assert any("widget host" in n and "Operation not permitted" in n for n in notes)

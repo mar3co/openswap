@@ -173,7 +173,7 @@ def frozen_darwin(frozen_app, monkeypatch):
     monkeypatch.setattr(wi, "detect_development_team", _no_xcode)
     monkeypatch.setattr(wi, "is_loaded", lambda *a, **k: False)
     trashed: list[Path] = []
-    monkeypatch.setattr(wi, "_move_to_trash", trashed.append)
+    monkeypatch.setattr("openswap.fsutil.move_to_trash", trashed.append)
     return {"app": frozen_app, "runs": runs, "spawned": spawned, "trashed": trashed}
 
 

@@ -518,10 +518,10 @@ def copy_to_applications(app: Path, plan: dict) -> Path:
         raise ClaudeSwitchError(f"Could not put OpenSwap in {target.parent}: {e}") from e
     shutil.rmtree(work, ignore_errors=True)
     if old is not None:
-        from openswap.widget_install import _move_to_trash
+        from openswap import fsutil
 
         try:
-            _move_to_trash(old)
+            fsutil.move_to_trash(old)
         except ClaudeSwitchError:
             # The new app is in place; the old one stays beside it, visible.
             _logger.warning("could not trash %s", old, exc_info=True)

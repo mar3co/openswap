@@ -1424,6 +1424,14 @@ def desktop_profile_usage(profile: dict, cards: list[dict]) -> str:
     return ""
 
 
+def desktop_profile_actions(profile: dict) -> list[tuple[str, str]]:
+    """``(title, action)`` rows for a profile's ••• menu in the popover; empty when it has none."""
+    if profile.get("archived"):
+        return [] if profile.get("kind") == "default" else [("Remove…", "remove")]
+    return [("Reconnect sign-in…", "reconnect_signin"), ("Account details…", "details"), ("Set up Dock shortcuts", "setup_dock"),
+            ("Create shortcut…", "shortcut"), ("Rename…", "rename"), ("Archive…", "archive")]
+
+
 def desktop_profile_height(profile: dict) -> float:
     height = 76.0 if profile.get("email") or profile.get("organization") else 58.0
     if not profile.get("archived"):
@@ -1466,7 +1474,7 @@ def claude_desktop_settings_rows(state: dict | None = None, *, expanded: set[str
         ("signin", "Sign-in", "Sign in inside each profile. OpenSwap adds its account to Claude Code automatically. Complete browser authorization if asked; Continue setup resumes a canceled sign-in. Your current CLI account stays selected."),
         ("signin_window", "Browser returns", "The browser may say Open OpenSwap. Choose your Claude profile to finish sign-in or connect an app. Keep OpenSwap running. If the wrong window opens, choose Reconnect sign-in and start again."),
         ("details", "Account details", "Your existing Claude profile appears as Default automatically. Add profile creates an additional sign-in. Email and organization update automatically; macOS may request Keychain access. Manage updates in Account details."),
-        ("archive", "Archiving", "Keeps sign-ins, data and open windows. Shortcuts are disabled until restored. Saved Claude Code accounts stay available. Restore does not open the profile."),
+        ("archive", "Archiving", "Keeps sign-ins, data and open windows. Shortcuts are disabled until restored. Saved Claude Code accounts stay available. Restore does not open the profile. Remove, under Archived profiles, moves a profile's files to the Trash."),
         ("limits", "Limitations", "Usage comes from the matching Claude Code account. Check the account inside Code and Cowork. Chrome pairing is unavailable."),
     ):
         hint(f"claude_desktop_{key}_hint", f"{title}: {body}" if key != "limits" else body)

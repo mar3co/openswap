@@ -13,6 +13,10 @@ opensoft.me/swap/changelog shows this file.
 
 ## Unreleased
 
+### New
+
+- Remove a Claude Desktop profile you archived: Archived profiles › Remove… moves its conversations and files to the Trash and takes away its shortcut and Dock icon. Your saved Claude Code account stays.
+
 ### Fixed
 
 - A remote Claude Code task or session can no longer pause or end OpenSwap's worker, your apps or your other Claude Code sessions. Before, a shell command it was allowed to run could freeze the worker, so the task never reached its time limit and the Mac took no other task until someone restarted the worker.
