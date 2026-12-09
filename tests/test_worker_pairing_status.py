@@ -192,17 +192,17 @@ def test_blocked_remote_authorization_does_not_hold_control_lock(remote_setup):
     guard_entered, release_guard = threading.Event(), threading.Event()
     def guard(_):
         guard_entered.set()
-        assert release_guard.wait(3)
+        assert release_guard.wait(HOLD)
         return True
     runtime.remote_launch_guard = guard
     results = []
     runner = threading.Thread(target=lambda: results.append(runtime.reconcile_once()))
     runner.start()
-    assert guard_entered.wait(15)
+    assert guard_entered.wait(WAIT)
     # This would wait for the network timeout if the guard held launch_lock.
     assert runtime.stop(local.job_id).accepted
     release_guard.set()
-    runner.join(2)
+    runner.join(WAIT)
     assert not runner.is_alive()
     assert results[0].state.value == "cancelled" and adapter.starts == 0
 
@@ -555,19 +555,19 @@ def test_pairing_transactions_are_serialized(tmp_path, keychain):
         def request(self, operation, data):
             order.append("first-network")
             entered.set()
-            release.wait(5)
+            release.wait(HOLD)
             return PairTransport().request(operation, data)
     first = threading.Thread(target=pairing.pair, args=(tmp_path, "http://localhost:8765", "one-use"),
                              kwargs={"transport": Slow()})
     first.start()
-    assert entered.wait(5)
+    assert entered.wait(WAIT)
     second = threading.Thread(target=lambda: order.append(("unpair", pairing.unpair(tmp_path))))
     second.start()
     time.sleep(0.3)
     assert order == ["first-network"]  # unpair waits for the whole pairing transaction
     release.set()
-    first.join(5)
-    second.join(5)
+    first.join(WAIT)
+    second.join(WAIT)
     assert order == ["first-network", ("unpair", True)]
     assert not keychain and load_worker_settings(tmp_path).control_service_url is None
 

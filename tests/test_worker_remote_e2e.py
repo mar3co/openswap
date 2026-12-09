@@ -188,7 +188,7 @@ def test_configured_background_polling_loop(tmp_path, keychain, capsys, monkeypa
                 client.journal.update = observed_update
                 return client
             configured = ConfiguredRemote(runtime, client_factory=factory)
-            polling = threading.Thread(target=configured.run, args=(stop,))
+            polling = threading.Thread(target=configured.run, args=(stop,), daemon=True)
             polling.start()
             assert ready.wait(WAIT)
             assert cli.main(["submit-test", "--url", url, "--task", "Background synthetic test",

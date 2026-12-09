@@ -998,7 +998,8 @@ def test_stop_or_shutdown_just_before_start_never_launches(tmp_path, monkeypatch
         if trigger == "stop":
             assert runtime.stop(job.job_id).accepted is True
             return real_fence(job_id, shutdown_event, *authorization)
-        # Only this read sees the shutdown, through a copy that is already set.
+        # Only this read sees a shutdown: a separate event, already set; the
+        # runtime's own stays clear until the end.
         # The monitor polls the runtime's event without the lock, and a monitor
         # that read it first would abandon the launch instead: interrupted, the
         # lease released once this thread exits. That order is the abandon
@@ -1015,10 +1016,11 @@ def test_stop_or_shutdown_just_before_start_never_launches(tmp_path, monkeypatch
     runner.start()
     runner.join(WAIT)
     try:
-        # A launch the fence let through would run until its 600 s limit.
+        # A launch the fence let through on a shutdown would run until its 600 s limit.
         assert not runner.is_alive()
     finally:
         shutdown.set()  # ends such a launch
+        runner.join(WAIT)
 
     assert len(received) == 1 and received[0] is shutdown  # the runtime hands the fence its own event
     result = results[0]
