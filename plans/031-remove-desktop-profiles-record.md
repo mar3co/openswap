@@ -261,3 +261,9 @@ plan's test plan is still open.
   these fixes now change released behavior. That commit is copy only,
   describing behavior the cold seat already reviewed, so it got no review
   seat. Gate: `tests/test_release_notes.py` plus the full suite.
+- #304's test-windows run failed on one test:
+  `test_session_notice_hooks_never_recreate_a_removed_profiles_folder` now
+  runs attention's real writer, which calls `os.fchmod`, and Windows has
+  none. The test got the same POSIX-only skip the attention test modules
+  use; the other new tests ran on Windows. A one-line test marker, so no
+  review seat.

@@ -122,6 +122,7 @@ def test_removal_trashes_the_folder_under_its_name_and_takes_only_its_own_login_
     assert plistlib.loads(backup.read_bytes())["persistent-apps"] == before
 
 
+@pytest.mark.skipif(os.name != "posix", reason="the worker and its hooks are POSIX-only")
 def test_session_notice_hooks_never_recreate_a_removed_profiles_folder(mac, tmp_path, monkeypatch):
     m = mac
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
