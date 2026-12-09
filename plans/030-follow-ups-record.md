@@ -264,3 +264,16 @@ Implementers run on Opus (the session's ruling).
     - the "request timeout" wording in `remote.py` (two docstrings) and `docs/worker-protocol.md` now says per socket step.
   - Full suite: 8,403 passed, 13 skipped. That is 17 changed lines, with no seat (mechanical and test-only).
   - **F5 is review-settled.** `claude/030-fu-timing` is pushed, based on `claude/030-fu-attention`.
+- **2026-12-09: PRs open, at the owner's go-ahead ("Yes, open all six").**
+  - Before opening, every branch was rebased onto current main.
+    - OpenTag main had gained `20261211090000_mcp_oauth_source_limits` (the same version as F1's migration) and `20261212090000_mcp_oauth_device`, both already applied in production (checked read-only). F1's migration is renumbered to `20261213090000`; neither new migration touches its seven functions.
+    - Rebased F1 gates: 141 migrations; 62 pgTAP files, 3,898 assertions; types match; portal 762; core 1,213; typecheck; lint.
+    - OpenSwap main had gained plan files only. Suites: timing branch (it contains attention) 8,403; sandbox 8,378.
+  - Bookkeeping correction: the sandbox fix closes mar3co/openswap#272 and the hosted-session fixes close #273–#277. mar3co/opentag#524's body had them swapped and is fixed; the commits were always right.
+  - PRs:
+    - mar3co/opentag#566 (F1, migration `20261213090000`);
+    - mar3co/opentag#567 (F2);
+    - mar3co/opentag-plugins#9 (1.1.2, merges after #566 deploys);
+    - mar3co/openswap#296 (F4);
+    - mar3co/openswap#297 (F3);
+    - mar3co/openswap#298 (F5, stacked on #297, not yet `gh stack link`ed).
