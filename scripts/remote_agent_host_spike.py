@@ -14,7 +14,7 @@ is still found and terminated after the leader exits. A descendant that forks
 between the final snapshot and the leader's exit is reparented before it can
 be attributed to the run and can still escape, so the harness never claims
 complete process-tree cleanup; it only refuses to report ``succeeded`` or
-``cancelled`` when it did observe an escaped descendant. Signalling an escaped
+``cancelled`` when it did observe an escaped descendant. Signaling an escaped
 descendant is identity-safe only where the OS offers a non-reusable process
 handle (Linux ``pidfd``); on macOS the harness re-checks a start-time,
 group and command identity before each signal and records the cleanup as
@@ -61,7 +61,7 @@ TERMINAL_STATES = frozenset({"succeeded", "failed", "cancelled", "interrupted", 
 
 
 def _is_non_terminal(state: object) -> bool:
-    """Only a recognised terminal state proves an outcome.
+    """Only a recognized terminal state proves an outcome.
 
     Anything else (a newer worker's ``queued`` or ``waiting_for_approval``,
     a malformed string, or a non-string) stays uncertain.
@@ -181,7 +181,7 @@ def _run_probe(command: Sequence[str], *, env: dict[str, str], cwd: str,
                 process.pid, time.monotonic() + SCAN_WINDOW_S
             )
         if timed_out or overflowed or leftovers:
-            # One short bounded scan before signalling, while the leader is
+            # One short bounded scan before signaling, while the leader is
             # still the parent of a helper that detached since the last
             # periodic scan (or of any helper, for a run too short for one):
             # killing the group reparents it beyond the sweep's reach.
@@ -944,7 +944,7 @@ def _track_descendants(
     its parent was the leader or a verified descendant (re-read after opening
     a pidfd, when one is used). Group and command changes (setsid, exec) do
     not affect that proof. An unverified entry is tracked and reported but
-    never signalled, and it still forces an ``interrupted`` result if alive.
+    never signaled, and it still forces an ``interrupted`` result if alive.
     Its children are tracked too, but inherit its unverified status: a
     possibly reused pid must never vouch for an unrelated process's children.
 
@@ -1035,7 +1035,7 @@ def _track_descendants(
                         if verified:
                             # The verifying re-read is newer than the snapshot:
                             # keep its group and identity, so a child that called
-                            # setsid() meanwhile is recognised as outside our group.
+                            # setsid() meanwhile is recognized as outside our group.
                             pgid, identity = row[1], row[3]
                 tracked[pid] = (pgid, stat, birth, handle, identity, verified)
                 if pid not in known:
@@ -1096,17 +1096,17 @@ SCAN_WINDOW_S = 0.25
 # A cleanup-time scan (after a timeout or failure) is bounded too, so a slow
 # `ps` cannot let a detached helper run on; a failed scan forces "interrupted".
 CLEANUP_SCAN_BUDGET_S = 1.0
-SIGNALLING_PIDFD = "pidfd"
-SIGNALLING_IDENTITY_CHECK = "identity_check"
+SIGNALING_PIDFD = "pidfd"
+SIGNALING_IDENTITY_CHECK = "identity_check"
 
 
 def _terminate_pids(
     escaped: Mapping[int, tuple[str, int | None, bool]], *, grace_s: float
 ) -> tuple[bool, str]:
-    """TERM, then KILL, escaped descendants; return (all gone, signalling mode).
+    """TERM, then KILL, escaped descendants; return (all gone, signaling mode).
 
     An unverified entry (its pidfd could not be proven to belong to this run)
-    is never signalled; while it stays alive the result is "not all gone".
+    is never signaled; while it stays alive the result is "not all gone".
 
     With a pidfd the signal is bound to the original process, so a reused pid
     can never be hit. Without one (macOS) the identity is re-read from one
@@ -1118,11 +1118,11 @@ def _terminate_pids(
     A process counts as gone only when that is known: its pid is free, it is a
     zombie, or its start time changed (reuse). A failed snapshot, or the same
     start time with a different group or command (possibly our own exec), is
-    uncertain: never signalled, and never reported as gone.
+    uncertain: never signaled, and never reported as gone.
     """
-    mode = SIGNALLING_PIDFD if all(h is not None for _b, h, _v in escaped.values()) else SIGNALLING_IDENTITY_CHECK
+    mode = SIGNALING_PIDFD if all(h is not None for _b, h, _v in escaped.values()) else SIGNALING_IDENTITY_CHECK
     cleanup_deadline = time.monotonic() + grace_s + DESCENDANT_KILL_WAIT_S + CLEANUP_SCAN_BUDGET_S
-    needs_table = mode == SIGNALLING_IDENTITY_CHECK
+    needs_table = mode == SIGNALING_IDENTITY_CHECK
 
     def round_table():
         return _snapshot(cleanup_deadline) if needs_table else None
@@ -1397,7 +1397,7 @@ def _supervise_fake_command_locked(
     unexpected_leftovers = False
     escaped: dict[int, tuple[str, int | None, bool]] = {}
     escaped_terminated = True
-    escaped_signalling = SIGNALLING_PIDFD
+    escaped_signaling = SIGNALING_PIDFD
     tracking_complete = True
     exited_in_time = False
     try:
@@ -1460,9 +1460,9 @@ def _supervise_fake_command_locked(
             process.pid, tracked, include_grouped_pidfds=not tracking_complete
         )
         if escaped:
-            escaped_terminated, escaped_signalling = _terminate_pids(escaped, grace_s=grace_s)
+            escaped_terminated, escaped_signaling = _terminate_pids(escaped, grace_s=grace_s)
         # Journal the cancellation only after the group and every tracked
-        # escaped descendant were signalled: an fsync on stalled storage must
+        # escaped descendant were signaled: an fsync on stalled storage must
         # not keep any of them running. If the append fails, the journal
         # still holds the non-terminal "running" row, so recovery reports the
         # job as interrupted.
@@ -1508,7 +1508,7 @@ def _supervise_fake_command_locked(
             "returncode": process.returncode, "event_names": event_names,
             "escaped_descendants": sorted(escaped),
             "escaped_descendants_terminated": escaped_terminated,
-            # Tracked but never signalled: their pidfd could not be proven to
+            # Tracked but never signaled: their pidfd could not be proven to
             # belong to this run (parent changed between snapshot and open).
             "escaped_descendants_unverified": sorted(
                 pid for pid, (_i, _h, verified) in escaped.items() if not verified
@@ -1516,13 +1516,13 @@ def _supervise_fake_command_locked(
             # Only a pidfd binds the signal to the original process; the
             # identity-check path cannot rule out a pid reused between check
             # and signal, so cleanup is recorded as uncertain there.
-            "escaped_descendant_signalling": escaped_signalling,
+            "escaped_descendant_signaling": escaped_signaling,
             # False when any process-table snapshot failed during the run, so
             # an escaped descendant could have been missed.
             "descendant_tracking_complete": tracking_complete,
             "escaped_cleanup_certain": bool(escaped)
             and escaped_terminated
-            and escaped_signalling == SIGNALLING_PIDFD,
+            and escaped_signaling == SIGNALING_PIDFD,
         },
     )
     return {"job_id": job_id, "state": final_state, "returncode": process.returncode,
@@ -1556,7 +1556,7 @@ def inspect_codex(codex_bin: str | None, evidence_dir: Path) -> dict:
         raise SpikeError("Codex version/help probe failed; details were not retained.")
     # Only a bare "codex-cli <token>" line is ever written to evidence.
     if not _VERSION_OUTPUT.fullmatch(version_text):
-        raise SpikeError("Unrecognised version output")
+        raise SpikeError("Unrecognized version output")
     observed = {
         "version": version_text,
         "expected_version": DISCOVERED_CODEX_VERSION,
