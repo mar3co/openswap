@@ -66,6 +66,14 @@ UNNAMED_DENY = "The owner's assistant denied this."
 WAKE_EVENT = "wake"
 WAKE_WAIT_SECONDS = 3600
 WAKE_HOOK_TIMEOUT_SECONDS = 3660
+# A worker that stops (an update, a crash) hangs up on a waiting wake hook
+# without answering; the hook connects again, for as long as launchd may take
+# to start the next one, so its wait is not lost (#215).
+RECONNECT_SECONDS = 60.0
+RECONNECT_PAUSE_SECONDS = 1.0
+# More hang-ups than a stopping worker makes in an hour: a worker that keeps
+# taking the request and hanging up is failing, not restarting.
+MAX_RECONNECTS = 5
 WAKE_NOTE = "Reply from the owner's phone or watch:"
 ASSISTANT_NOTE = "Reply from {label}, the owner's assistant:"
 UNNAMED_NOTE = "Reply from the owner's assistant:"
@@ -629,14 +637,16 @@ def wake_main(*, backup_root: Path | None = None) -> int:
     turns that into the exit 2 that starts a turn with it. It exits 0 printing
     nothing when the worker serves no reply there or releases it (the owner
     typed, the session ended, both reply switches turned off, a newer turn's hook took
-    over), the worker is gone, or the hour passes. Never raises."""
+    over), the worker is gone, or the hour passes. A worker that hangs up
+    without answering is restarting: the hook connects again (``reconnect``).
+    Never raises."""
     try:
         data = json.loads(_read_stdin())
         session = data.get("session_id") if isinstance(data, dict) else None
         if not isinstance(session, str) or not session:
             return 0
         answer = _wait_for_worker({"command": WAKE_EVENT, "session_id": session[:200]}, backup_root,
-                                  seconds=WAKE_WAIT_SECONDS, wall=True)
+                                  seconds=WAKE_WAIT_SECONDS, wall=True, reconnect=True)
         text = answer.get("message")
         if not isinstance(text, str) or not text:
             return 0
@@ -655,12 +665,15 @@ def _sender(answer: dict) -> str | None:
 
 
 def _wait_for_worker(request: dict, backup_root: Path | None, *,
-                     seconds: float = REPLY_HOOK_TIMEOUT_SECONDS - 5, wall: bool = False) -> dict:
+                     seconds: float = REPLY_HOOK_TIMEOUT_SECONDS - 5, wall: bool = False,
+                     reconnect: bool = False) -> dict:
     """Send a waiting hook's ``request`` to the worker and wait for its one
     reply; the reply, or {} when there is no worker, it went away, Claude Code
     gave up on the hook, ``seconds`` passed (by the wall clock with ``wall``,
     which a Mac's sleep does not stop), or the request is past what the worker
-    reads (then it is never sent)."""
+    reads (then it is never sent). With ``reconnect``, a worker that was reached
+    and then hung up without a reply (it stopped) is connected to again, until
+    it has stayed away ``RECONNECT_SECONDS`` or hung up more than ``MAX_RECONNECTS`` times."""
     from openswap import paths
     from openswap.worker.ipc import IPC_VERSION, MAX_REQUEST_BYTES, socket_path
 
@@ -672,26 +685,38 @@ def _wait_for_worker(request: dict, backup_root: Path | None, *,
     path = socket_path(backup_root or paths.get_backup_root())
     clock = time.time if wall else time.monotonic
     parent, deadline = os.getppid(), clock() + seconds
-    line = b""
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        client.settimeout(1.0)
-        try:
-            client.connect(str(path))
-            client.sendall(encoded + b"\n")
-            while b"\n" not in line and len(line) <= 65536:
-                # Claude Code gave up on the hook (its wrapper was killed): stop waiting
-                # rather than take a reply nobody will read.
-                if os.getppid() != parent or clock() > deadline:
+    reached, hangups, away_since = False, 0, None
+    while True:
+        line, sent = b"", False
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(1.0)
+            try:
+                client.connect(str(path))
+                client.sendall(encoded + b"\n")
+                reached = sent = True
+                while b"\n" not in line and len(line) <= 65536:
+                    # Claude Code gave up on the hook (its wrapper was killed): stop waiting
+                    # rather than take a reply nobody will read.
+                    if os.getppid() != parent or clock() > deadline:
+                        return {}
+                    try:
+                        chunk = client.recv(65536)
+                    except TimeoutError:
+                        continue
+                    if not chunk:
+                        break
+                    line += chunk
+            except OSError:
+                if not (reconnect and reached):
                     return {}
-                try:
-                    chunk = client.recv(65536)
-                except TimeoutError:
-                    continue
-                if not chunk:
-                    break
-                line += chunk
-        except OSError:
+        if line or not reconnect:
+            break
+        if sent:
+            hangups, away_since = hangups + 1, time.monotonic()
+        if (hangups > MAX_RECONNECTS or time.monotonic() - away_since > RECONNECT_SECONDS
+                or os.getppid() != parent or clock() > deadline):
             return {}
+        time.sleep(RECONNECT_PAUSE_SECONDS)
     try:
         answer = json.loads(line)
     except (ValueError, RecursionError):

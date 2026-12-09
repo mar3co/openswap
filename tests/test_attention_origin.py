@@ -145,7 +145,7 @@ def test_the_assistants_switch_alone_keeps_the_hooks_waiting_and_served(desktop)
     switched(desktop, assistants=True)
     item = desktop.prompt(relay=False)
     waiter = desktop.permission(item)
-    assert waiter is not None and desktop.store.wake_waiter(CLAUDE, SESSION, desktop.clock.now) is not None
+    assert waiter is not None and desktop.store.wake_waiter(CLAUDE, SESSION, desktop.clock.now, PID + 8) is not None
     desktop.store.tick()
     assert not waiter.done.is_set() and desktop.actions(item) == ["allow", "deny"]
     switched(desktop)
@@ -161,7 +161,7 @@ def test_nothing_waits_for_an_assistant_until_the_service_takes_the_extension(de
     desktop.store.origin_acknowledged = False
     item = desktop.prompt(relay=False)
     assert (desktop.permission(item) is not None) is waits
-    assert (desktop.store.wake_waiter(CLAUDE, SESSION, desktop.clock.now) is not None) is waits
+    assert (desktop.store.wake_waiter(CLAUDE, SESSION, desktop.clock.now, PID + 8) is not None) is waits
     desktop.store.origin_acknowledged = True
     waiter = desktop.permission(item)
     desktop.store.origin_acknowledged = False  # capabilities accepted without it

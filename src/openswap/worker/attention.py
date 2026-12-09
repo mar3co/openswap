@@ -701,6 +701,9 @@ class Waiter:
     item_id: str = ""  # the item it waits for, once seen
     reply_id: str = ""  # the reply whose result it holds
     launched: float = 0.0  # a wake hook's: when the process Claude Code started for it began
+    launch_pid: int = 0  # a wake hook's: that process's PID
+    # A wake hook a restart let back in: its session file's status time when the last worker let it go.
+    status_at: float | None = None
     sender: str | None = None  # the assistant whose reply it holds (its safe label); None: the owner's
 
 
@@ -864,14 +867,14 @@ def read_session(home: str, pid: int) -> SessionRecord | None:
         return None
 
 
-def _prompts_saved(prompted: dict) -> list:
-    return [[list(k) if isinstance(k, tuple) else k, at] for k, at in prompted.items()]
+def _times_saved(times: dict) -> list:
+    return [[list(k) if isinstance(k, tuple) else k, at] for k, at in times.items()]
 
 
-def _saved_prompts(entries: object) -> dict:
-    """``AttentionStore._prompted`` (or ``_local_prompted``) from its saved form:
-    ``[key, time]`` pairs, oldest first, a Claude key as ``[session, pid]`` and a
-    Codex one its thread ID."""
+def _saved_times(entries: object) -> dict:
+    """``AttentionStore._prompted`` (or ``_local_prompted``, ``_stopped``,
+    ``_stop_launch``) from its saved form: ``[key, time]`` pairs, oldest first,
+    a Claude key as ``[session, pid]`` and a Codex one its thread ID."""
     if not isinstance(entries, list):
         raise ValueError("invalid attention state")
     prompted = {}
@@ -885,6 +888,21 @@ def _saved_prompts(entries: object) -> dict:
             raise ValueError("invalid attention state")
         prompted[key] = at
     return prompted
+
+
+def _saved_wakers(entries: object) -> dict:
+    """``AttentionStore._wake_saved`` from its saved form: ``[session, Claude Code
+    PID, launch PID, launched, registered at, status time]`` lists."""
+    if not isinstance(entries, list):
+        raise ValueError("invalid attention state")
+    saved = {}
+    for entry in entries:
+        if (not isinstance(entry, list) or len(entry) != 6 or not isinstance(entry[0], str)
+                or type(entry[1]) is not int or type(entry[2]) is not int
+                or any(type(value) not in (int, float) for value in entry[3:])):
+            raise ValueError("invalid attention state")
+        saved[tuple(entry[:4])] = tuple(entry[4:])
+    return saved
 
 
 def _new_id() -> str:
@@ -964,6 +982,10 @@ class AttentionStore:
         self._stopped: dict[tuple[str, int], float] = {}  # (session, Claude Code PID) -> its latest Stop
         # The same -> when the process Claude Code started for that Stop's own hook began, when known.
         self._stop_launch: dict[tuple[str, int], float] = {}
+        # (session, Claude Code PID, launch PID, launched) -> (when a wake hook registered, its
+        # ``Waiter.status_at``), for a hook whose worker stopped while it waited: it connects
+        # again and keeps its place (#215).
+        self._wake_saved: dict[tuple[str, int, int, float], tuple[float, float]] = {}
         self._busy_at: dict[tuple[str, int], float] = {}  # (session, PID) -> its latest busy status
         self._read_at = 0.0  # when the session files were last read whole (0 while the last read was not)
         self._sent: dict[str, Sent] = {}  # item ID -> the reply delivered to it, until the item closes
@@ -1043,8 +1065,8 @@ class AttentionStore:
         through what only this worker holds: a Claude Code hook's, a channel's
         permission request while a reply can come (the channel never sends it
         again), or a Codex prompt that only this worker's app-server connection
-        can answer. Wake hooks don't count: every idle session has one (a
-        restart drops it, #215)."""
+        can answer. Wake hooks don't count: every idle session has one, and it
+        connects again to the next worker (#215)."""
         switches = self.switches()
         # Unreadable settings keep the hooks waiting too (``tick``).
         replies = not switches.readable or self._replies_on(switches)
@@ -1084,8 +1106,10 @@ class AttentionStore:
             inflight, codex_seen = data.get("inflight", {}), data.get("codex_seen", {})
             held, suppressed, unread = data.get("held", []), data.get("suppressed", []), data.get("unread", [])
             hosted_closed = data.get("hosted_closed", [])
-            prompted = _saved_prompts(data.get("prompted", []))
-            local_prompted = _saved_prompts(data.get("local_prompted", []))
+            prompted = _saved_times(data.get("prompted", []))
+            local_prompted = _saved_times(data.get("local_prompted", []))
+            stopped, stop_launch = _saved_times(data.get("stopped", [])), _saved_times(data.get("stop_launch", []))
+            wake_saved = _saved_wakers(data.get("wakers", []))
             if (not isinstance(saved, dict) or not isinstance(handled, dict) or not isinstance(acks, dict)
                     or not isinstance(inflight, dict) or not all(isinstance(v, str) for v in inflight.values())
                     or not isinstance(codex_seen, dict)
@@ -1138,6 +1162,7 @@ class AttentionStore:
         self._suppressed = {i for i in suppressed if i in open_ids}
         self._hosted_closed = set(hosted_closed).intersection(c["id"] for c in closed)
         self._prompted, self._local_prompted = prompted, local_prompted
+        self._stopped, self._stop_launch, self._wake_saved = stopped, stop_launch, wake_saved
         self.ready = True
         self.note_problem("state", None)
 
@@ -1150,7 +1175,9 @@ class AttentionStore:
                 "handled": self._handled, "inflight": self._inflight, "codex_seen": self._codex_seen,
                 "held": sorted(self._held), "unread": sorted(self._unread), "suppressed": sorted(self._suppressed),
                 "hosted_closed": sorted(self._hosted_closed),
-                "prompted": _prompts_saved(self._prompted), "local_prompted": _prompts_saved(self._local_prompted)}
+                "prompted": _times_saved(self._prompted), "local_prompted": _times_saved(self._local_prompted),
+                "stopped": _times_saved(self._stopped), "stop_launch": _times_saved(self._stop_launch),
+                "wakers": self._wakers_saved()}
         with self._ack_lock:
             data["acks"] = dict(self._acks)
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1167,6 +1194,24 @@ class AttentionStore:
             except OSError:
                 pass
             raise
+
+    def _wakers_saved(self) -> list:
+        """The wake hooks a restart must let back in: those waiting now and
+        those a stopping worker let go, the newest ``MAX_WAKERS`` within their hour."""
+        waiting = {(w.session, w.claude_pid, w.launch_pid, w.launched): (w.at, self._seen_status(w))
+                   for w in self._wakers if not w.done.is_set()}
+        since = self.clock() - WAKE_SECONDS
+        newest = sorted([entry for entry in {**self._wake_saved, **waiting}.items() if entry[1][0] > since],
+                        key=lambda entry: entry[1][0])[-MAX_WAKERS:]
+        return [[*identity, *times] for identity, times in newest]
+
+    def _seen_status(self, waker: Waiter) -> float:
+        """The status time to save with a wake hook: its session file's now, or
+        for a hook a restart let back in, the one the worker before saw."""
+        if waker.status_at is not None:
+            return waker.status_at
+        record = self._record_for(waker.session, waker.claude_pid)
+        return record.status_at if record is not None else 0.0
 
     def _keep(self) -> None:
         """Save; a failure only loses restart survival."""
@@ -1319,8 +1364,10 @@ class AttentionStore:
         with self._lock:
             if self._apply(notice, publishes, launched):
                 self._commit()
-            elif notice["event"] == "UserPromptSubmit":
-                self._keep()  # the prompt's time: a turn ending with no Stop after a restart still opens its item
+            elif notice["event"] in ("UserPromptSubmit", "Stop"):
+                # The prompt's time: a turn ending with no Stop after a restart still opens its item.
+                # The Stop's: a wake hook reconnecting after a restart still pairs with it.
+                self._keep()
         if publishes:
             self._settle(enabled=True)
 
@@ -2537,10 +2584,13 @@ class AttentionStore:
         return channel or (record.entrypoint in HOOK_REPLY_SURFACES and (
             not record.proc_start or record.proc_start == " ".join(claude.started.split())))
 
-    def wake_waiter(self, claude, session: str, launched: float | None) -> Waiter | None:
+    def wake_waiter(self, claude, session: str, launched: float | None, launch_pid: int) -> Waiter | None:
         """A waiter for the wake hook of ``session`` under Claude Code process
         ``claude`` (a ``peers.Process``), run at a turn's ``Stop``, whose process
-        Claude Code started began at ``launched`` (None: not known); or None
+        Claude Code started (``launch_pid``) began at ``launched`` (None: not
+        known). A hook a stopping worker let go (``_wake_saved``) connecting again
+        from that same process keeps the time it first registered, so it pairs as
+        it did before the restart. Or None
         (the hook then exits at once): replies off, a channel registered for
         that process (it takes messages), the session not served there as for
         the other hooks (``waiter``), a hook that can pair with no ``Stop`` from
@@ -2566,8 +2616,11 @@ class AttentionStore:
             self._release(others[:max(0, len(others) - MAX_UNPAIRED_WAKERS + 1)])
             if sum(not w.done.is_set() for w in self._wakers) >= MAX_WAKERS:
                 return None
-            waker = Waiter("wake", session, "", "", claude.pid, self.clock(), home, "", launched=launched)
+            at, status_at = self._wake_saved.pop((session, claude.pid, launch_pid, launched), (self.clock(), None))
+            waker = Waiter("wake", session, "", "", claude.pid, at, home, "", launched=launched,
+                           launch_pid=launch_pid, status_at=status_at)
             self._wakers.append(waker)
+            self._keep()  # a worker that crashes still lets it back in
             self.changed.set()
         return waker
 
@@ -2587,8 +2640,19 @@ class AttentionStore:
         if at is None or at <= self._prompted.get(key, 0.0):
             return None
         hooks = [w for w in self._wakers_of(session, pid)
-                 if abs(w.at - at) <= PAIR_SECONDS and self._started_for_stop(key, w.launched)]
+                 if abs(w.at - at) <= PAIR_SECONDS and self._started_for_stop(key, w.launched) and self._unmoved(w)]
         return hooks[0] if len(hooks) == 1 else None
+
+    def _unmoved(self, waker: Waiter) -> bool:
+        """Whether a wake hook a restart let back in may still pair: its session
+        file, read by this worker, shows the status it did when the worker
+        before let the hook go. A later one is a turn no worker heard of (its
+        notices found none listening), so the saved ``Stop`` is no longer the latest.
+        A file with no status time shows neither, so the hook pairs with nothing."""
+        if waker.status_at is None:
+            return True
+        record = self._record_for(waker.session, waker.claude_pid)
+        return record is not None and record.status_at > 0 and record.status_at == waker.status_at
 
     def _started_for_stop(self, key: tuple[str, int], launched: float) -> bool:
         """Whether a wake hook whose process under Claude Code began at
@@ -2717,14 +2781,20 @@ class AttentionStore:
         return (item.id not in self._tainted and waiter.whole and bool(waiter.shown)
                 and item.detail.get(SHOWN_DETAIL[item.kind]) == waiter.shown)
 
-    def end_waiter(self, waiter: Waiter, *, handed: bool = False) -> None:
+    def end_waiter(self, waiter: Waiter, *, handed: bool = False, detached: bool = False) -> None:
         """A waiting hook's connection ended. A reply set for it that never
-        reached the hook settles as not delivered, and its item takes a reply again."""
+        reached the hook settles as not delivered, and its item takes a reply again.
+        ``detached``: a stopping worker let a wake hook go unanswered, to connect
+        to the next worker and keep its place there (``wake_waiter``)."""
         with self._lock:
             for waiters in (self._waiters, self._wakers):
                 if waiter in waiters:
                     waiters.remove(waiter)
                     self.changed.set()
+            if detached and waiter.kind == "wake":
+                identity = (waiter.session, waiter.claude_pid, waiter.launch_pid, waiter.launched)
+                self._wake_saved[identity] = (waiter.at, self._seen_status(waiter))
+                self._keep()
             if waiter.reply_id and not handed:
                 self._not_handed_over(waiter.reply_id)
 

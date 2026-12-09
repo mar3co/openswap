@@ -19,7 +19,8 @@ opensoft.me/swap/changelog shows this file.
 - An answer you or an assistant send to a prompt of a session an assistant started now shows as applied only once Claude Code acts on it. Before, a prompt Claude Code withdrew at that moment could show as answered.
 - When this Mac stops offering assistant-started sessions while one is open, for example after you pin another account, your own session notices on iPhone and Apple Watch no longer lose their details or disappear for 15 minutes.
 - While OpenTag refuses this Mac's session notices, a permission prompt in a session an assistant started is denied at once instead of waiting 30 minutes for a reply that can't come.
-- After you upgrade OpenSwap, the Remote tasks worker restarts on the new version as soon as no task is running and no question or permission is waiting for your reply. Before, it kept running the old version until you turned it off and on, or logged out. As after any worker restart, a Claude Code session that was idle waiting for a typed reply from your phone takes one again after its next turn at the Mac.
+- After you upgrade OpenSwap, the Remote tasks worker restarts on the new version as soon as no task is running and no question or permission is waiting for your reply. Before, it kept running the old version until you turned it off and on, or logged out.
+- A Claude Code session waiting for a typed reply from your phone or watch still takes one after OpenSwap's worker restarts, for example after an update. Before, it took none until your next turn at the Mac. This starts with the restart after the one that installs this version, since sessions already waiting then run the earlier code.
 
 ## 0.4.6 (2026-12-08)
 

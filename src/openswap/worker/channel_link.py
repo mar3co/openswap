@@ -154,7 +154,7 @@ def _serve_waiter(store, connection, request, kind, stop_event, release) -> None
         # own Stop (``_paired``).
         launch = peers.hook_launch(pid)
         if launch is not None:
-            waiter = store.wake_waiter(launch[0], request["session_id"], peers.started_at(launch[1]))
+            waiter = store.wake_waiter(launch[0], request["session_id"], peers.started_at(launch[1]), launch[1].pid)
     elif ours:
         claude = peers.hook_claude(pid)
         extra = {"tool_name": request["tool_name"]} if kind == "permission" else {}
@@ -166,7 +166,7 @@ def _serve_waiter(store, connection, request, kind, stop_event, release) -> None
         _reply(connection, {field: None})
         return
     release()
-    handed = False
+    handed = detached = False
     try:
         while not stop_event.is_set() and not store.waiter_over(waiter):
             if waiter.done.wait(POLL_SECONDS):
@@ -174,6 +174,10 @@ def _serve_waiter(store, connection, request, kind, stop_event, release) -> None
             readable, _, _ = select.select([connection], [], [], 0)
             if readable and not connection.recv(1, socket.MSG_PEEK):
                 return  # the hook is gone (Claude Code moved on)
+        if stop_event.is_set() and kind == "wake" and not waiter.done.is_set():
+            # The worker is stopping: no answer, so the wake hook connects to the next one (#215).
+            detached = True
+            return
         result = waiter.result if waiter.done.is_set() else None
         named = {"from": waiter.sender} if result is not None and waiter.sender is not None else {}
         if _reply(connection, {field: result, **named}) and result is not None:
@@ -182,4 +186,4 @@ def _serve_waiter(store, connection, request, kind, stop_event, release) -> None
     except OSError:
         return
     finally:
-        store.end_waiter(waiter, handed=handed)
+        store.end_waiter(waiter, handed=handed, detached=detached)

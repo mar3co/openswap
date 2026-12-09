@@ -41,10 +41,13 @@ def stop(env, offset=0.0, launched=None, **fields):
                      launched=launched)
 
 
+LAUNCH = PID + 8  # the process Claude Code started for the turn's wake hook
+
+
 def wake(env, claude=CLAUDE, session=SESSION, launched=None):
     """A wake hook registering now, whose process under Claude Code started at
     ``launched`` (by default now: Claude Code started it for this ``Stop``)."""
-    return env.store.wake_waiter(claude, session, env.clock.now if launched is None else launched)
+    return env.store.wake_waiter(claude, session, env.clock.now if launched is None else launched, LAUNCH)
 
 
 def finished(env, *, slack=0.0):
@@ -420,12 +423,138 @@ def _restart(desktop, tmp_path):
     desktop.status("idle", desktop.clock.now - 70)
 
 
-def test_t10_after_a_restart_the_item_takes_no_message_until_the_next_stops_hook(desktop, tmp_path):
-    item, _ = finished(desktop)
+def _own_hook(env, launched, launch_pid=LAUNCH):
+    return env.store.wake_waiter(CLAUDE, SESSION, launched, launch_pid)
+
+
+def _waiting_across_a_restart(desktop, tmp_path, how, status_at=None):
+    """A finished turn whose wake hook was waiting when the worker stopped
+    (``how``: "stopped" detaches it, "crashed" leaves only what was saved), and
+    a new worker that has not read the session file yet. Returns (item, hook, its launch)."""
+    t = desktop.clock.now
+    desktop.status("idle", t if status_at is None else status_at)
+    stop(desktop, launched=t)
+    waker = _own_hook(desktop, t)
+    desktop.clock.now = t + 61
+    desktop.store.tick()
+    [item] = [i for i in desktop.store._items if i.kind == "idle"]
+    assert desktop.actions(item) == ["message"]
+    if how == "stopped":
+        desktop.store.end_waiter(waker, detached=True)
+    desktop.store = AttentionStore(tmp_path / "root", clock=desktop.clock, switches=lambda: desktop.switches,
+                                   homes=lambda: [desktop.home])
+    return item, waker, t
+
+
+@pytest.mark.parametrize("how", ["stopped", "crashed"])
+def test_t10_its_own_wake_hook_reconnecting_after_a_restart_takes_the_message(desktop, tmp_path, how):
+    item, waker, launched = _waiting_across_a_restart(desktop, tmp_path, how)
+    desktop.status("idle", launched)  # the session file, as it was
+    assert desktop.actions(item) == []  # until it reconnects
+    again = _own_hook(desktop, launched)
+    assert again.at == waker.at and desktop.actions(item) == ["message"]
+    desktop.reply(item.id, "message", text="Run the tests")
+    assert again.result == "Run the tests"
+
+
+def test_t10_a_reconnected_hook_waits_for_the_new_worker_to_read_the_session_file(desktop, tmp_path):
+    item, _, launched = _waiting_across_a_restart(desktop, tmp_path, "stopped")
+    assert _own_hook(desktop, launched) is not None and desktop.actions(item) == []
+    desktop.status("idle", launched)
+    assert desktop.actions(item) == ["message"]
+
+
+@pytest.mark.parametrize(("status", "offset"), [("busy", 20), ("idle", 30)],
+                         ids=["a turn running", "a turn that ended"])
+def test_t10_a_turn_no_worker_heard_of_takes_a_reconnected_hook_off_its_old_stop(desktop, tmp_path, status, offset):
+    item, _, launched = _waiting_across_a_restart(desktop, tmp_path, "stopped")
+    desktop.status(status, launched + offset)  # its prompt and Stop came while no worker listened
+    assert _own_hook(desktop, launched) is not None and desktop.actions(item) == []
+
+
+def test_t10_a_session_file_with_no_status_time_lets_no_hook_back_in(desktop, tmp_path):
+    item, _, launched = _waiting_across_a_restart(desktop, tmp_path, "stopped", status_at=0.0)
+    desktop.status("idle", 0.0)
+    assert _own_hook(desktop, launched) is not None and desktop.actions(item) == []
+
+
+def test_t10_a_hook_let_back_in_keeps_the_status_the_first_worker_saw(desktop, tmp_path):
+    item, _, launched = _waiting_across_a_restart(desktop, tmp_path, "stopped")
+    desktop.status("idle", launched + 30)  # a turn while the first restart was under way
+    again = _own_hook(desktop, launched)
+    desktop.store.end_waiter(again, detached=True)
+    desktop.store = AttentionStore(tmp_path / "root", clock=desktop.clock, switches=lambda: desktop.switches,
+                                   homes=lambda: [desktop.home])
+    desktop.status("idle", launched + 30)
+    assert _own_hook(desktop, launched) is not None and desktop.actions(item) == []
+
+
+@pytest.mark.parametrize(("launch_pid", "offset"), [(LAUNCH + 1, 0), (LAUNCH, 1)],
+                         ids=["another process", "the same PID started again"])
+def test_t10_no_other_process_takes_a_waiting_hooks_place_after_a_restart(desktop, tmp_path, launch_pid, offset):
+    item, _, launched = _waiting_across_a_restart(desktop, tmp_path, "stopped")
+    desktop.status("idle", launched)
+    other = _own_hook(desktop, launched + offset, launch_pid)
+    assert other is not None and other.at == desktop.clock.now and desktop.actions(item) == []
+
+
+def test_t10_a_hook_waiting_when_the_worker_crashed_keeps_its_place(desktop, tmp_path):
+    t = desktop.clock.now
+    desktop.status("idle", t)
+    stop(desktop, launched=t)
+    waker = _own_hook(desktop, t)
+    desktop.clock.now = t + 30
+    _restart(desktop, tmp_path)  # nothing else was saved after the hook registered
+    assert _own_hook(desktop, t).at == waker.at
+
+
+def test_t10_a_place_unclaimed_for_its_hour_is_not_saved_again(desktop, tmp_path):
+    _, waker, launched = _waiting_across_a_restart(desktop, tmp_path, "stopped")
+    desktop.clock.now = waker.at + store_module.WAKE_SECONDS
+    desktop.status("idle", launched)
+    desktop.store._keep()
     _restart(desktop, tmp_path)
-    item = next(i for i in desktop.store._items if i.id == item.id)
-    assert desktop.actions(item) == []
-    assert wake(desktop) is not None and desktop.actions(item) == []  # pairs with no Stop
+    assert _own_hook(desktop, launched).at == desktop.clock.now
+
+
+def test_t10_the_latest_stop_and_its_hooks_launch_survive_a_restart(desktop, tmp_path):
+    t = desktop.clock.now
+    desktop.status("idle", t)
+    stop(desktop, launched=t - 3)  # a slow-starting Stop hook
+    _restart(desktop, tmp_path)
+    assert _own_hook(desktop, t - 5) is None  # started during the turn, not for its Stop
+    assert _own_hook(desktop, t - 3) is not None  # started with the Stop's own hook
+
+
+def test_t10_a_stop_that_changes_no_item_still_survives_a_restart(desktop, tmp_path):
+    t = desktop.clock.now
+    desktop.status("idle", t)
+    desktop.store.notice(hook("UserPromptSubmit", prompt="next") | desktop.at(1))
+    stop(desktop, launched=t)  # dated before that prompt: it ends no turn
+    _restart(desktop, tmp_path)
+    assert _own_hook(desktop, t - 5) is None
+
+
+def test_t10_a_hook_detached_by_a_stopping_worker_hears_nothing_and_stays_saved(desktop, monkeypatch):
+    process = Process(PID + 9, LAUNCH, "Fri Jan 15 08:00:00 2027", ("openswap", "attention", "wake"))
+    shell = Process(LAUNCH, PID, "Fri Jan 15 08:00:00 2027", ("/bin/sh", "-c", "..."))
+    monkeypatch.setattr(peers, "peer_pid", lambda _c: process.pid)
+    monkeypatch.setattr(peers, "hook_launch", lambda pid: (CLAUDE, shell) if pid == process.pid else None)
+    _running(monkeypatch, process)
+    desktop.status("idle", desktop.clock.now)
+    stop(desktop, launched=desktop.clock.now)
+    a, b, serving, stop_serving = _serve(desktop.store, {"version": 1, "command": "wake", "session_id": SESSION})
+    with a, b:
+        deadline = time.monotonic() + 5
+        while not desktop.store._wakers and serving.is_alive() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        [waker] = desktop.store._wakers
+        stop_serving.set()
+        serving.join(5)
+        a.close()
+        assert b.recv(4096) == b""  # no answer: the hook tries again
+    assert desktop.store._wakers == []
+    assert desktop.store._wake_saved == {(SESSION, PID, LAUNCH, waker.launched): (waker.at, waker.at)}
 
 
 def test_t10_a_text_sent_before_a_restart_is_never_handed_over_again(desktop, tmp_path):
@@ -439,6 +568,107 @@ def test_t10_a_text_sent_before_a_restart_is_never_handed_over_again(desktop, tm
     assert current.id != item.id
     desktop.reply(item.id, "message", text="Run the tests")
     assert again is not None and not again.done.is_set() and desktop.outcomes() == {"r1": "sent"}
+
+
+def _restarting_worker(tmp_path, answers, hold=0.0):
+    """A worker socket that answers each waiting hook in turn with ``answers``
+    (None: hangs up without answering, as a stopping worker does, after
+    ``hold`` seconds), taking its socket away and binding it again in between.
+    Requests go to ``seen``."""
+    root = tmp_path / "w"
+    path = ipc.socket_path(root)
+    path.parent.mkdir(parents=True, mode=0o700)
+    seen = []
+
+    def listen():
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(str(path))
+        server.listen(1)
+        return server
+
+    def serve(server):
+        for n, answer in enumerate(answers, 1):
+            connection, _ = server.accept()
+            with connection:
+                seen.append(json.loads(connection.makefile("rb").readline()))
+                if answer is not None:
+                    connection.sendall(json.dumps(answer).encode() + b"\n")
+                else:
+                    time.sleep(hold)
+            server.close()
+            path.unlink()
+            if n < len(answers):
+                time.sleep(0.05)  # down for a moment, as between a worker's exit and launchd starting it
+                server = listen()
+
+    threading.Thread(target=serve, args=(listen(),), daemon=True).start()
+    return root, seen
+
+
+def _wait(root, *, reconnect):
+    return attention._wait_for_worker({"command": "wake", "session_id": SESSION}, root,
+                                      seconds=30, wall=True, reconnect=reconnect)
+
+
+@pytest.fixture
+def quick_retries(monkeypatch):
+    monkeypatch.setattr(attention, "RECONNECT_PAUSE_SECONDS", 0.01)
+
+
+def test_a_wake_hook_reconnects_through_a_worker_restart_and_takes_the_message(tmp_path, quick_retries):
+    root, seen = _restarting_worker(tmp_path, [None, None, {"message": "Run the tests"}])
+    assert _wait(root, reconnect=True) == {"message": "Run the tests"}
+    assert seen == [{"version": 1, "command": "wake", "session_id": SESSION}] * 3
+
+
+@pytest.mark.parametrize("answer", [{"message": None}, {}])
+def test_a_wake_hook_the_worker_answers_never_reconnects(tmp_path, quick_retries, answer):
+    root, seen = _restarting_worker(tmp_path, [answer, {"message": "late"}])
+    assert _wait(root, reconnect=True) == answer and len(seen) == 1
+
+
+def test_only_a_wake_hook_reconnects(tmp_path, quick_retries):
+    root, seen = _restarting_worker(tmp_path, [None, {"message": "late"}])
+    assert _wait(root, reconnect=False) == {} and len(seen) == 1
+
+
+def test_the_wake_hook_command_reconnects_through_a_worker_restart(tmp_path, quick_retries, monkeypatch):
+    root, seen = _restarting_worker(tmp_path, [None, {"message": "Run the tests"}])
+    read, write = os.pipe()
+    monkeypatch.setattr(attention, "WAKE_FD", write)
+    try:
+        assert _wake_hook(monkeypatch, {"session_id": SESSION}, root) == attention.WAKE_STATUS
+    finally:
+        os.close(write)
+    with os.fdopen(read, "rb") as out:
+        assert out.read() == f"{NOTE}\nRun the tests".encode()
+    assert len(seen) == 2
+
+
+def test_each_worker_restart_gets_its_own_time_to_come_back(tmp_path, quick_retries, monkeypatch):
+    monkeypatch.setattr(attention, "RECONNECT_SECONDS", 0.3)
+    root, seen = _restarting_worker(tmp_path, [None, None, {"message": "Run the tests"}], hold=0.5)
+    assert _wait(root, reconnect=True) == {"message": "Run the tests"} and len(seen) == 3
+
+
+def test_a_wake_hook_that_never_reached_a_worker_does_not_wait_for_one(tmp_path):
+    began = time.monotonic()
+    assert _wait(tmp_path / "none", reconnect=True) == {}
+    assert time.monotonic() - began < attention.RECONNECT_PAUSE_SECONDS
+
+
+def test_a_wake_hook_leaves_a_worker_that_keeps_hanging_up(tmp_path, quick_retries, monkeypatch):
+    monkeypatch.setattr(attention, "MAX_RECONNECTS", 2)
+    root, seen = _restarting_worker(tmp_path, [None, None, None, {"message": "late"}])
+    assert _wait(root, reconnect=True) == {} and len(seen) == 3
+
+
+def test_a_wake_hook_gives_up_when_the_worker_stays_away(tmp_path, quick_retries, monkeypatch):
+    monkeypatch.setattr(attention, "RECONNECT_SECONDS", 0.3)
+    root, seen = _restarting_worker(tmp_path, [None])
+    began = time.monotonic()
+    assert _wait(root, reconnect=True) == {} and len(seen) == 1
+    assert time.monotonic() - began < 5
 
 
 # --- T11: what the hook gives Claude Code -----------------------------------------------------
@@ -472,7 +702,7 @@ def test_t11_a_message_reaches_claude_code_as_the_note_and_the_text_verbatim(tmp
     assert seen == [{"version": 1, "command": "wake", "session_id": SESSION}]
 
 
-@pytest.mark.parametrize("answer", [{"message": None}, {}, {"message": ""}, {"message": 3}, None])
+@pytest.mark.parametrize("answer", [{"message": None}, {}, {"message": ""}, {"message": 3}])
 def test_t11_anything_but_a_message_ends_the_hook_silently(tmp_path, answer):
     root, _ = _worker(tmp_path, answer)
     ran = _run_wrapped(_program(tmp_path, root))

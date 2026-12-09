@@ -1179,8 +1179,8 @@ launchd's `KeepAlive` then starts the installed version, and the settings,
 pause included, stay as they were. Until the worker is quiet it checks again
 each minute. A version it can't read (mid-swap) waits for the next check. A
 wake hook waiting for a typed reply doesn't hold the restart off, since every
-idle session has one: as after any worker restart, that session takes a typed
-reply again from its next turn (#215). A worker started by hand
+idle session has one: it connects to the next worker and keeps its place
+(#215). A worker started by hand
 (`openswap worker run`) never exits for an update.
 
 ### Guided setup after pairing
@@ -2311,13 +2311,28 @@ questions (details off, or the detail cut for size):
   as `answered_on_mac`), the session ends, `/clear`s or its session file goes
   away, its Claude Code process ends, a newer `Stop` or newcomer releases it
   (above), both reply switches or notices are turned off (unreadable settings keep it
-  waiting and refuse messages), the worker is gone (a worker restart ends
-  every wake hook, and an idle session takes no `message` until its next
-  turn's hook, mar3co/openswap#215), or an hour passes on the wall clock (a
+  waiting and refuse messages), the worker is gone when the hook starts or
+  stays away a minute after hanging up, or an hour passes on the wall clock (a
   Mac's sleep counts); never because no idle item is recorded yet, since a
   terminal's comes a minute after its `Stop`. The worker stops offering and
   handing over messages a minute before that hour, and the item then stays
   open with no `message`.
+  A worker restart keeps the wait (mar3co/openswap#215). A stopping worker
+  hangs up on each waiting wake hook without answering, and the hook connects
+  again each second, until the worker has stayed away a minute
+  (`RECONNECT_SECONDS`) or hung up more than `MAX_RECONNECTS` times. The
+  worker saves each session's latest `Stop` with its hook's launch, and the
+  wake hooks waiting, also when one registers, so a crash keeps them too: each
+  with when it registered, the PID and start time of the process Claude Code
+  started for it, and the time of the status its session file showed. The next
+  worker gives a hook connecting from that same process the place it had, so it
+  pairs with its `Stop` as before and the idle item takes a `message` again,
+  while the file it reads shows that same status time. A later one is a turn
+  whose notices no worker heard, and a file with none shows nothing either way,
+  so that hook pairs with nothing. Any other hook registers as new. A hook let
+  back in also loses its place at any later status change, and a crash in the
+  minute after a `Stop` can save it with the turn's `busy` time
+  (mar3co/openswap#288).
   A `message` whose text is blank once whitespace and byte order marks are
   trimmed from its ends, is not strict UTF-8 (a lone surrogate) or holds
   `</system-reminder>` is `refused`. One to an item after whose `Stop` a turn
