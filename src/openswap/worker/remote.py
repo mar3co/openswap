@@ -402,6 +402,7 @@ class RemoteClient:
         self.last_seen_at = None
         self._skew = timedelta(0)  # service clock minus local clock, from the last heartbeat
         self._lock = threading.Lock()
+        self._report_lock = threading.Lock()  # an attention report on its way (``sync_attention``)
         self._admitted = None  # claim whose lease the renewal thread keeps renewing
         self._cancels = set()  # remote IDs the service asked to cancel, enforced off the heartbeat thread
         self.artifact_names = tuple(artifact_names)
@@ -422,7 +423,8 @@ class RemoteClient:
         self._readiness_unsupported_epoch = None
         # Optional capabilities extension: sent once per registration, and again
         # when the offered set changes (``_capabilities_sent`` is the acknowledged
-        # ``(worker epoch, features)``). ``_origin_epoch`` is the registration
+        # ``(worker epoch, features)``, its features None until a later send in that
+        # registration is acknowledged: it goes again). ``_origin_epoch`` is the registration
         # whose "origin" the service accepted (durable in the remote journal); a
         # claim may carry `origin` only while it is the current one.
         self._capabilities_sent = None
@@ -593,6 +595,12 @@ class RemoteClient:
         (``unsupported_version``, or ``not_found`` from reference servers that
         predate the extension) records that the backend has no capabilities
         support, until the next registration.
+
+        The service replaces the set as the request arrives, and refuses a
+        report naming a job from then on: no report counts on "hosted_sessions"
+        from the send until the service answers. A send that withdraws it waits
+        for no report on its way (it would wait with this thread): it goes on a
+        later pass instead.
         """
         try:
             epoch = self.worker_epoch
@@ -600,6 +608,13 @@ class RemoteClient:
             if (epoch is None or epoch == self._capabilities_unsupported_epoch
                     or self._capabilities_sent == (epoch, features)):
                 return
+            if self._hosted_sessions_epoch == epoch:
+                if not self._report_lock.acquire(blocking=False):
+                    return
+                self._hosted_sessions_epoch = None
+                self._report_lock.release()
+            if self._capabilities_sent is not None and self._capabilities_sent[0] == epoch:
+                self._capabilities_sent = (epoch, None)
             try:
                 response = self.transport.request(
                     "capabilities", {"worker_epoch": epoch, "features": list(features)})
@@ -641,11 +656,13 @@ class RemoteClient:
         """Whether a report will carry the items of the hosted session running ``local_id``,
         now or once the service is reachable again: the pairing is not final, this
         registration holds the service's acknowledgements of "attention",
-        "attention_origin" and "hosted_sessions", its attention reports are supported, and
-        the job is bound in this pairing's journal."""
+        "attention_origin" and "hosted_sessions", its attention reports are supported and
+        not held after a refusal (``_ReportShape.held``), and the job is bound in this
+        pairing's journal."""
         epoch = self.worker_epoch
         if (epoch is None or self.state in FINAL or self._attention_unsupported_epoch == epoch
-                or not (self._attention_epoch == self._attention_origin_epoch == self._hosted_sessions_epoch == epoch)):
+                or not (self._attention_epoch == self._attention_origin_epoch == self._hosted_sessions_epoch == epoch)
+                or self._attention_shape.held()):
             return False
         try:
             return self._remote_job(local_id) is not None
@@ -860,7 +877,14 @@ class RemoteClient:
         Returns False when this registration cannot report yet (not online, not
         registered or advertised, unsupported, or waiting out a refusal), so the
         caller keeps the change; True once it had its turn, sent or not.
+
+        A report is built and sent under ``_report_lock``, so ``capabilities``
+        that may withdraw "hosted_sessions" never overtake one naming a job.
         """
+        with self._report_lock:
+            return self._sync_attention()
+
+    def _sync_attention(self) -> bool:
         try:
             store = getattr(self.runtime, "attention", None)
             epoch = self.worker_epoch
@@ -1272,8 +1296,10 @@ class RemoteClient:
 
     @staticmethod
     def _session_superseded(claim, exc: ProtocolError) -> bool:
-        """Whether a renew's ``exc`` says a session's registration was superseded: it never
-        comes back, so it is a lost lease and the session stops, not a connection failure."""
+        """Whether a renew's ``exc`` says a session never comes back (its registration was
+        superseded, or, from the OpenTag release that fixes mar3co/opentag#531, OpenTag ended
+        it once every key of the Mac expired): a lost lease, so the session stops, not a
+        connection failure."""
         return exc.code == "stale_epoch" and claim.submission.mode == SESSION_MODE
 
     def _reconcile(self, claim, state, *, stopped, unlaunched):
@@ -1557,6 +1583,11 @@ class _ReportShape:
             self.trying = self.suspects.pop(0)
         if self.closes_only and time.monotonic() >= self.items_at:
             self.closes_only = False
+
+    def held(self) -> bool:
+        """Whether no report carries an item now: a 403 not yet asked again, or only closes going."""
+        now = time.monotonic()
+        return now < self.retry_at or (self.closes_only and now < self.items_at)
 
     def only_closes(self) -> None:
         """Send only the closes for a while: the service refuses every item."""

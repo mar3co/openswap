@@ -45,14 +45,19 @@ earlier events. Each call gets its own copy of the event.
   question)``: a ``can_use_tool`` request waits for an answer; ``question`` is
   true for ``AskUserQuestion``. Several can wait at once.
 - :class:`PromptWithdrawn` ``(job_id, request_id)``: Claude Code canceled that
-  request.
-- :class:`Ended` ``(job_id)``: the session ended, however it ended.
+  request, waiting or answered but not yet acted on.
+- :class:`PromptApplied` ``(job_id, request_id)``: Claude Code acted on the
+  answer written to that request: it reported the result of the call the
+  request asked for, or it went on (``running`` or ``idle``).
+- :class:`Ended` ``(job_id)``: the session ended, however it ended. An answer
+  not yet acted on then gets neither event.
 
 ``get(job_id)`` is the running :class:`HostedSession` (None once it ended),
 whose ``cwd`` is the folder it runs in. Its inputs return whether they were
-applied; False when there is nothing to apply them to (no such waiting
-request, not idle), the session ends or is about to (past its wait, a turn
-ended in an error), or Claude Code could not be reached:
+written to Claude Code (a message is then applied; an answer to a request
+only once ``PromptApplied`` says so); False when there is nothing to apply
+them to (no such waiting request, not idle), the session ends or is about to
+(past its wait, a turn ended in an error), or Claude Code could not be reached:
 
 - ``message(text)``: the next turn's user message.
 - ``allow(request_id)``: the tool runs with its original input (never a question).
@@ -123,6 +128,12 @@ class PromptWithdrawn:
 
 
 @dataclass(frozen=True)
+class PromptApplied:
+    job_id: str
+    request_id: str
+
+
+@dataclass(frozen=True)
 class Ended:
     job_id: str
 
@@ -143,6 +154,16 @@ def _encode(frame: dict) -> bytes:
 
 def _request_id(value: object) -> str | None:
     return value if isinstance(value, str) and 0 < len(value) <= MAX_ID_LENGTH else None
+
+
+def _tool_results(record: dict) -> set:
+    """The tool use IDs a ``user`` frame reports results for."""
+    message = record.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, list):
+        return set()
+    return {block.get("tool_use_id") for block in content
+            if isinstance(block, dict) and block.get("type") == "tool_result"}
 
 
 class SessionHub:
@@ -200,7 +221,9 @@ class HostedSession:
         self._state: str | None = None  # what Claude Code last reported
         self._message_sent = False  # since the last idle
         self._waiting_since: float | None = None
-        self._prompts: dict[str, tuple[str, dict]] = {}  # request ID: (tool name, original input)
+        # Request ID: (tool name, original input, tool use ID or None).
+        self._prompts: dict[str, tuple[str, dict, str | None]] = {}
+        self._held: dict[str, str | None] = {}  # answered, not yet acted on: request ID -> tool use ID
         self._last_message: str | None = None
         self._broken = False
         self._errored = False  # a turn ended in an error: the job fails with it
@@ -247,7 +270,9 @@ class HostedSession:
                 self._request(record)
             elif kind == "control_cancel_request":
                 request_id = _request_id(record.get("request_id"))
-                if request_id is not None and self._prompts.pop(request_id, None) is not None:
+                if request_id is not None and (self._prompts.pop(request_id, None) is not None
+                                               or request_id in self._held):
+                    self._held.pop(request_id, None)
                     self._outbox.append(PromptWithdrawn(self.job_id, request_id))
             elif kind == "control_response":
                 response = record.get("response")
@@ -265,10 +290,19 @@ class HostedSession:
                     self._errored = True
                 else:
                     self._last_message = answer or None
-            elif kind in ("assistant", "user") and self._state == "requires_action":
-                # A turn still makes progress beside the waiting prompt.
-                self._waiting_since = self._monotonic()
+            elif kind in ("assistant", "user"):
+                if kind == "user" and self._held:
+                    done = _tool_results(record)
+                    self._acted([r for r, tool_use in self._held.items() if tool_use is not None and tool_use in done])
+                if self._state == "requires_action":
+                    # A turn still makes progress beside the waiting prompt.
+                    self._waiting_since = self._monotonic()
         self._flush()
+
+    def _acted(self, request_ids) -> None:
+        for request_id in list(request_ids):
+            del self._held[request_id]
+            self._outbox.append(PromptApplied(self.job_id, request_id))
 
     def _flush(self) -> None:
         """Publish the outbox in order, one event at a time, without the lock held. A thread
@@ -302,7 +336,7 @@ class HostedSession:
         if isinstance(request, dict) and request.get("subtype") == "can_use_tool":
             tool, tool_input = request.get("tool_name"), request.get("input")
             if isinstance(tool, str) and 0 < len(tool) <= MAX_ID_LENGTH and isinstance(tool_input, dict):
-                self._prompts[request_id] = (tool, tool_input)
+                self._prompts[request_id] = (tool, tool_input, _request_id(request.get("tool_use_id")))
                 self._outbox.append(PromptAsked(self.job_id, request_id, tool, tool_input, tool == QUESTION_TOOL))
                 return
         # No hooks, MCP servers or other host services are offered.
@@ -311,6 +345,9 @@ class HostedSession:
 
     def _state_changed(self, state: str) -> None:
         previous, self._state = self._state, state
+        if state != "requires_action":
+            # No request waits any more: Claude Code took every answer written to one.
+            self._acted(self._held)
         if state == "running":
             self._waiting_since = None
         elif self._waiting_since is None:
@@ -406,11 +443,12 @@ class HostedSession:
         return sent
 
     def _verdict(self, request_id: str, decision: dict) -> bool:
-        self._prompts.pop(request_id, None)
+        prompt = self._prompts.pop(request_id, None)
         sent = self._write({"type": "control_response", "response": {
             "subtype": "success", "request_id": request_id, "response": decision}})
         if sent:
             self._waiting_since = self._monotonic()
+            self._held[request_id] = prompt[2] if prompt is not None else None
         return sent
 
     def _write(self, frame: dict) -> bool:

@@ -56,7 +56,6 @@ import os
 import stat
 from pathlib import Path
 
-from openswap.settings import load_live_execution
 from openswap.worker import claude_cli
 from openswap.worker.adapter import ProviderLaunchRefused
 from openswap.worker.claude_session import STATE_EVENTS_ENV, SessionHub, answer_of
@@ -70,7 +69,7 @@ from openswap.worker.codex_exec import (
 )
 from openswap.worker.containment import STDIN_FILE, write_private
 from openswap.worker.leases import LeaseStateError, stable_account_identity
-from openswap.worker.live import execution_mode
+from openswap.worker.live import execution_mode, sessions_available
 from openswap.worker.models import SESSION_MODE, JobState, ResolvedWorkspace, SafeEventKind
 from openswap.worker.permissions import (
     CLAUDE_PROFILE_CONFIG,
@@ -508,8 +507,9 @@ class ClaudeCodeAdapter(CodexExecAdapter):
         return profile
 
     def _session_refusal(self) -> str | None:
-        if self._bind_to_opt_in and not load_live_execution(self.backup_root, self.provider).sessions:
-            # No live check on this binary passed the session gate.
+        if self._bind_to_opt_in and not sessions_available(self.backup_root):
+            # The gate "hosted_sessions" is advertised on does not hold now (a claim may still come:
+            # its poll response was lost, or the pin switched to Codex while it names a Claude account).
             return "live_adapter_disabled"
         return None
 
