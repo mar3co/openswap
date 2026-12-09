@@ -423,7 +423,8 @@ class RemoteClient:
         self._readiness_unsupported_epoch = None
         # Optional capabilities extension: sent once per registration, and again
         # when the offered set changes (``_capabilities_sent`` is the acknowledged
-        # ``(worker epoch, features)``). ``_origin_epoch`` is the registration
+        # ``(worker epoch, features)``, its features None while a later send in that
+        # registration has no answer: it goes again). ``_origin_epoch`` is the registration
         # whose "origin" the service accepted (durable in the remote journal); a
         # claim may carry `origin` only while it is the current one.
         self._capabilities_sent = None
@@ -594,6 +595,12 @@ class RemoteClient:
         (``unsupported_version``, or ``not_found`` from reference servers that
         predate the extension) records that the backend has no capabilities
         support, until the next registration.
+
+        The service replaces the set as the request arrives, and refuses a
+        report naming a job from then on: no report counts on "hosted_sessions"
+        from the send until the service answers. A send that withdraws it waits
+        for no report on its way (it would wait with this thread): it goes on a
+        later pass instead.
         """
         try:
             epoch = self.worker_epoch
@@ -601,10 +608,13 @@ class RemoteClient:
             if (epoch is None or epoch == self._capabilities_unsupported_epoch
                     or self._capabilities_sent == (epoch, features)):
                 return
-            with self._report_lock:
-                # The service replaces the set as this request arrives, and refuses a report naming
-                # a job from then on: no report counts on "hosted_sessions" until it answers.
+            if self._hosted_sessions_epoch == epoch:
+                if not self._report_lock.acquire(blocking=False):
+                    return
                 self._hosted_sessions_epoch = None
+                self._report_lock.release()
+            if self._capabilities_sent is not None and self._capabilities_sent[0] == epoch:
+                self._capabilities_sent = (epoch, None)
             try:
                 response = self.transport.request(
                     "capabilities", {"worker_epoch": epoch, "features": list(features)})
@@ -1287,8 +1297,9 @@ class RemoteClient:
     @staticmethod
     def _session_superseded(claim, exc: ProtocolError) -> bool:
         """Whether a renew's ``exc`` says a session never comes back (its registration was
-        superseded, or OpenTag ended it once every key of the Mac expired): a lost lease, so
-        the session stops, not a connection failure."""
+        superseded, or, from the OpenTag release that fixes mar3co/opentag#531, OpenTag ended
+        it once every key of the Mac expired): a lost lease, so the session stops, not a
+        connection failure."""
         return exc.code == "stale_epoch" and claim.submission.mode == SESSION_MODE
 
     def _reconcile(self, claim, state, *, stopped, unlaunched):

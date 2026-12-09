@@ -1458,36 +1458,86 @@ def test_a_hold_whose_time_passed_denies_no_prompt(reporting, hold):
     assert _written(reporting.reader) == [] and len(remote.runtime.attention._items) == 2
 
 
-@pytest.mark.parametrize("race", ["response_lost", "report_in_flight"])
-def test_no_report_names_a_job_from_the_moment_hosted_sessions_are_withdrawn(reporting, race):
+def test_no_report_names_a_job_from_the_moment_hosted_sessions_are_withdrawn(reporting):
     remote, transport, service = reporting.remote, reporting.transport, reporting.service
     remote.sync_attention()
     _ask(reporting.session, "r2")
     reporting.available[0] = False  # a re-pin, say
-    if race == "response_lost":
-        transport.drop_response = "capabilities"
-        remote.sync_capabilities()
-    else:
-        request = transport.request
-        withdrawal = threading.Thread(target=remote.sync_capabilities)
-
-        def in_flight(operation, data):
-            if operation == "attention" and withdrawal.ident is None:
-                withdrawal.start()
-                withdrawal.join(0.5)  # the withdrawal starts while this report is on its way
-            return request(operation, data)
-
-        transport.request = in_flight
-        remote.sync_attention()
-        withdrawal.join(5)
-        transport.request = request
-        assert [op for op in transport.calls if op in ("attention", "capabilities")][-2:] == [
-            "attention", "capabilities"]
+    transport.drop_response = "capabilities"
+    remote.sync_capabilities()
     remote.sync_attention()
     report = service.attention(reporting.worker)
     assert report["items"] == [] and "details_enabled" not in report
     shape = remote._attention_shape
     assert (shape.plain, shape.bare, shape.closes_only) == (set(), set(), False)  # nothing was refused
+
+
+def test_a_stalled_report_never_stalls_the_sync_thread(reporting):
+    remote, transport, service = reporting.remote, reporting.transport, reporting.service
+    request, stalled, release = transport.request, threading.Event(), threading.Event()
+
+    def stalling(operation, data):
+        if operation == "attention" and not release.is_set():
+            stalled.set()
+            release.wait(10)  # a session folder on an unresponsive volume, say
+        return request(operation, data)
+
+    transport.request = stalling
+    reporter = threading.Thread(target=remote.sync_attention)
+    syncing = threading.Thread(target=remote.sync_tick)
+    sends = transport.calls.count("capabilities")
+    try:
+        reporter.start()
+        assert stalled.wait(5)  # this report names the job
+        reporting.available[0] = False  # a re-pin, say
+        syncing.start()
+        syncing.join(5)
+        went_on, sent_meanwhile = not syncing.is_alive(), transport.calls.count("capabilities") > sends
+    finally:
+        release.set()
+        reporter.join(10)
+        syncing.join(10)
+        transport.request = request
+    assert went_on and not sent_meanwhile
+    remote.sync_capabilities()  # a later pass
+    assert [op for op in transport.calls if op in ("attention", "capabilities")][-2:] == [
+        "attention", "capabilities"]
+    remote.sync_attention()
+    report = service.attention(reporting.worker)
+    assert report["items"] == [] and "details_enabled" not in report
+    assert remote._attention_shape.closes_only is False and not remote._attention_shape.plain  # nothing refused
+
+
+@pytest.mark.parametrize("back_on", [True, False], ids=["gate_back_on", "gate_still_off"])
+@pytest.mark.parametrize("failure", ["unavailable", "response_lost"])
+def test_a_capabilities_send_that_failed_goes_again_with_the_set_current_then(reporting, failure, back_on):
+    remote, transport, service = reporting.remote, reporting.transport, reporting.service
+    remote.sync_attention()
+    reporting.available[0] = False  # a re-pin, say
+    if failure == "unavailable":
+        transport.reject["capabilities"] = ProtocolError("service_unavailable", 503)
+    else:
+        transport.drop_response = "capabilities"
+    remote.sync_capabilities()
+    remote.sync_attention()
+    report = service.attention(reporting.worker)
+    assert report["items"] == [] and "details_enabled" not in report  # no hosted fields meanwhile
+    reporting.available[0] = back_on  # pinned back before the next pass, or not
+    sends = transport.calls.count("capabilities")
+    remote.sync_capabilities()
+    assert transport.calls.count("capabilities") == sends + 1
+    assert remote.hosted_sessions_accepted() is back_on
+    _written(reporting.reader)
+    _ask(reporting.session, "r2")
+    written = _written(reporting.reader)
+    remote.sync_attention()
+    report = service.attention(reporting.worker)
+    if back_on:
+        assert written == [] and [i["job_id"] for i in report["items"]] == [reporting.job_id] * 2
+    else:
+        assert [(f["response"]["request_id"], f["response"]["response"]["behavior"]) for f in written] == [
+            ("r2", "deny")]
+        assert report["items"] == [] and "details_enabled" not in report
 
 
 @pytest.mark.parametrize("resent, outcome", [(False, "item_closed"), (True, "sent")], ids=["first", "resent"])

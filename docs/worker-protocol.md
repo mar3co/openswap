@@ -881,7 +881,9 @@ succeeds): `sent` (handed to
 the session), `applied` (the session acted on it: the call ran or was denied,
 the question took that answer, the message started a turn), `item_closed` (the
 item had closed, or its prompt was answered at the Mac, before the reply could
-reach it; nothing was handed over), `expired`, or `refused` (replies off, an
+reach it; nothing was handed over; or, in a [hosted
+session](#optional-hosted-sessions-v1-extension), Claude Code withdrew the
+prompt before acting on the reply written to it), `expired`, or `refused` (replies off, an
 action the item does not take now, an answer that does not fit, or a session
 the Mac cannot reach). The Mac acts on each reply ID at most once, across restarts as
 well, and acknowledges it again with the same outcome if the reply comes back. A reply
@@ -1011,9 +1013,10 @@ registration whose `capabilities` the backend acknowledged with it.
   holds the Mac's one admission, `renew` answers `lease_lost` and the session
   is not re-admitted. A session job interrupted by a new registration answers
   `stale_epoch` until the worker reconciled it, and after that either
-  `stale_epoch` or `lease_lost` (see the fence rule above). OpenTag also
-  answers `stale_epoch` to the same registration once the session ended
-  because every key of its Mac expired. Either way the worker takes
+  `stale_epoch` or `lease_lost` (see the fence rule above). From the OpenTag
+  release that fixes mar3co/opentag#531, OpenTag also answers `stale_epoch` to
+  the same registration once the session ended because every key of its Mac
+  expired. Either way the worker takes
   `stale_epoch` as a lost lease for good: it stops that session, and its
   connection state stays as it was, since the new registration still reports
   that job's `events`, `upload` and `reconcile`. A revoked Mac's `renew` is
