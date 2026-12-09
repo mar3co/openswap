@@ -192,3 +192,15 @@ Implementers run on Opus (the session's ruling).
   - Walkthroughs: 9 of 24 fail, all timed waits, at machine load of 58–195. They run in mock mode and never reach this code. The controller re-runs them on a quiet machine.
   - The implementer found that stale callers can sign out a newer sign-in: contacts `fail()` has no generation check, and there is the `signIn()` store gap. The fix is caller-side and outside this change. It was added to mar3co/opentag#428 as item 7, next to item 3's related race, rather than filed separately.
   - Review: a cold seat plus a silent-failure seat (sign-out and concurrency) on `a152859d..b8ec4b75` (57 lines).
+- **F2 review.**
+  - **Cold seat:** one Important, three Minors.
+    - Important (older code, partly fixed by the diff): a sign-out waiting up to 30 s on the revoke then runs `becomeSignedOut`/`showRefusal` against a sign-in that changed meanwhile. That loses the refusal message after `confirmSignIn` or the owner's own "could not be reached" message, and it signs out a new sign-in (mar3co/opentag#428 item 3 for this path). Reachable on a 401 after a successful refresh.
+    - Minors: the guard decision is untested; the mock-mode doc overstates; the `keepsOnPassingFailure` doc wording.
+  - **Silent-failure seat:** the same race, plus one Important. A kept detail hides refresh failures, including lasting URLErrors (cellular off, certificate, captive portal), and plain tasks never retry.
+- **R11 (2026-12-09), controller, revisits the controller's earlier call (keep the detail silently, which #535's fix direction also implied):**
+  - A kept detail shows a "Couldn’t refresh" line with the error's message, cleared on the next good read. The draft stays.
+  - Evidence: `isPassing` counts lasting URLErrors, and plain tasks have no 5-second loop.
+  - The copy follows the existing "Couldn’t load tasks". The owner can overrule.
+- **F2 fix round:** `followups/f2-fix3-notes.md`, same implementer, resumed at 256,594 tokens.
+  - No pre-dispatch check: there is no money or entitlement ruling, and the round is small.
+  - A scoped re-review follows.
