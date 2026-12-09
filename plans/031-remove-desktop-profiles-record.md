@@ -92,5 +92,7 @@ above, and every line in its "Copy for the owner to approve" section.
 
 ## Execution ledger
 
-Not started. Before the first implementer dispatch: ask the owner which
-implementer model to use (Opus or Fable).
+- 2026-12-09: the owner chose **Opus** as the implementer model for this
+  effort (Task 1 and every fix round). Build branch:
+  `claude/031-remove-profile-build`.
+- 2026-12-09: Task 1 dispatched to an Opus implementer.
