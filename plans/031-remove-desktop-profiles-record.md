@@ -128,7 +128,51 @@ above, and every line in its "Copy for the owner to approve" section.
   <name> first.", "Pass --yes to confirm.", "Canceled.", the busy label
   "Removing profile…", and the CLI success line "Profile removed. <name>'s
   files are in the Trash." followed by any warnings.
-- **Pending the review seats:** D2 (the shared Dock unpin changes two
-  uninstall warnings on a managed Dock) and D5 (the readable Trash name
-  goes through a hidden `.remove-*` folder in the store root, and a failed
-  rename back would leave the files there).
+- **D2, accepted: the shared Dock `unpin` changes two uninstall warnings
+  on a managed Dock.** With no matching tile pinned, uninstall no longer
+  warns that the organization manages the Dock; that warning was false.
+  When the Dock's apps can't be read, it says it could not remove the
+  tiles instead. Both review seats rated this benign.
+- **D5, superseded by F2 below.**
+
+### Review round 1 (2026-12-09): cold and silent-failure seats, Opus
+
+No Critical findings from either seat. The pre-dispatch ruling check was
+skipped: no ruling touches money or entitlement, and the notes give the
+outcome for each state, which the next seat checks.
+
+- **F1, Important, fix:** if the profile list can't be saved after the
+  folder went to the Trash, the generic storage error hides that the files
+  are already in the Trash and that Remove again finishes. Reachable on a
+  full disk. (Silent-failure seat.)
+- **F2, Important, fix:** a removal killed between the rename into the
+  hidden staging folder and the Trash, or a failed rename back, leaves the
+  files in `<root>/.remove-*`. The next Remove then drops the row and says
+  they're in the Trash. Both seats reproduced it. The window is short, but
+  it hides user data, and the fix is cheap, so it is folded in under the
+  bug rule. Closes D5.
+- **F3, Important, fix:** shortcut and Dock warnings reach the owner only
+  by notification, which is dropped when notifications are off. They will
+  show in the app, as Create shortcut's notice does. The approved
+  notification stays for the clean case. (Silent-failure seat.)
+- **Rejected:** launchers outside Applications → OpenSwap Profiles get no
+  warning (silent-failure seat). This is a stated default of the approved
+  plan.
+- **Rejected:** the CLI prompt and the CHANGELOG line don't mention the
+  Keychain (cold seat). Both are approved copy.
+- **Accepted as is:** Remove holds the registry lock for up to about 13 s
+  with a locked Keychain, and another profile's Open fails with a lock
+  error in that window; a retry works (silent-failure seat, residual).
+  Holding the lock is what keeps the Restore race safe.
+- **Minors riding in the round (cold seat):** m1, a test that can't fail
+  for the reason in its name (renamed and trimmed); m2, an unused
+  `dock=None` parameter; m3, log the launcher and Dock errors that are
+  swallowed; m5, "→" instead of "›" in the shortcut warning, matching the
+  app's other strings; m6, docs gaps (the README CLI table, the ••• menu
+  and Archived profiles text); m7, British "cancelled" in a log event and
+  the Keychain reason value.
+- **Filed:** the worker protocol's `cancelled` state is a wire value shared
+  with OpenTag, so it is mar3co/openswap#289, not part of this change.
+- Fix round 1 sent to the same Opus implementer (its context was about
+  137k of the 400k threshold). Notes: the round-1 notes file in the
+  session scratchpad, summarized above.
