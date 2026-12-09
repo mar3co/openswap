@@ -883,7 +883,8 @@ the question took that answer, the message started a turn), `item_closed` (the
 item had closed, or its prompt was answered at the Mac, before the reply could
 reach it; nothing was handed over; or, in a [hosted
 session](#optional-hosted-sessions-v1-extension), Claude Code withdrew the
-prompt before acting on the reply written to it), `expired`, or `refused` (replies off, an
+prompt before acting on the reply written to it, unless the backend already
+took `sent`), `expired`, or `refused` (replies off, an
 action the item does not take now, an answer that does not fit, or a session
 the Mac cannot reach). The Mac acts on each reply ID at most once, across restarts as
 well, and acknowledges it again with the same outcome if the reply comes back. A reply

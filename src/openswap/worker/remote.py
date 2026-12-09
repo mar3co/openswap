@@ -423,8 +423,8 @@ class RemoteClient:
         self._readiness_unsupported_epoch = None
         # Optional capabilities extension: sent once per registration, and again
         # when the offered set changes (``_capabilities_sent`` is the acknowledged
-        # ``(worker epoch, features)``, its features None while a later send in that
-        # registration has no answer: it goes again). ``_origin_epoch`` is the registration
+        # ``(worker epoch, features)``, its features None until a later send in that
+        # registration is acknowledged: it goes again). ``_origin_epoch`` is the registration
         # whose "origin" the service accepted (durable in the remote journal); a
         # claim may carry `origin` only while it is the current one.
         self._capabilities_sent = None
