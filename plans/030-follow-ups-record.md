@@ -186,3 +186,9 @@ Implementers run on Opus (the session's ruling).
 - **R10 (2026-12-09), controller:** fold in the implementer's reported gap. A `forgetSignIn` that starts after another finished clears the refusal message; it is reachable through contacts `fail()`.
   - Round 3: `followups/f2-fix2-notes.md`, same implementer, resumed at 234,542 tokens.
   - The review seats run on all three commits.
+- **F2 round 3.** Commit `b8ec4b75`.
+  - `forgetSignIn` returns at once when the app is signed out and nothing is stored. An unreadable keychain still gets the full sign-out.
+  - Unit tests: 323 pass.
+  - Walkthroughs: 9 of 24 fail, all timed waits, at machine load of 58–195. They run in mock mode and never reach this code. The controller re-runs them on a quiet machine.
+  - The implementer found that stale callers can sign out a newer sign-in: contacts `fail()` has no generation check, and there is the `signIn()` store gap. The fix is caller-side and outside this change. It was added to mar3co/opentag#428 as item 7, next to item 3's related race, rather than filed separately.
+  - Review: a cold seat plus a silent-failure seat (sign-out and concurrency) on `a152859d..b8ec4b75` (57 lines).
