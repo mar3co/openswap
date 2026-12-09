@@ -51,8 +51,8 @@ earlier events. Each call gets its own copy of the event.
 ``get(job_id)`` is the running :class:`HostedSession` (None once it ended),
 whose ``cwd`` is the folder it runs in. Its inputs return whether they were
 applied; False when there is nothing to apply them to (no such waiting
-request, not idle), the session ends or is about to (stopped, past its wait,
-a turn ended in an error), or Claude Code could not be reached:
+request, not idle), the session ends or is about to (past its wait, a turn
+ended in an error), or Claude Code could not be reached:
 
 - ``message(text)``: the next turn's user message.
 - ``allow(request_id)``: the tool runs with its original input (never a question).
@@ -60,7 +60,9 @@ a turn ended in an error), or Claude Code could not be reached:
 - ``answer(request_id, positions)``: ``AskUserQuestion`` answered with one
   ``[question, option]`` pair per question, positions in the questions as
   :func:`~openswap.worker.attention.question_entries` lists them.
-- ``stop()``: ends the session; the job ends ``cancelled``.
+
+A cancel reaches the session through the adapter's ``interrupt()``, which
+ends it (``end()``); the job ends ``cancelled``.
 
 A listener may call these inputs, and must not block. An exception it raises
 ends the session ``failed`` (``provider_unavailable``).
@@ -202,11 +204,10 @@ class HostedSession:
         self._last_message: str | None = None
         self._broken = False
         self._errored = False  # a turn ended in an error: the job fails with it
-        self._stop = False
         self._ended = False
         self._outbox: deque = deque()  # events not yet published, in order
         self._publishing = False  # a thread is publishing the outbox
-        # Why the worker ended the session: "stopped", "timed_out" or "broken" (None: it did not).
+        # Why the worker ended the session: "timed_out" or "broken" (None: it did not).
         self.ending: str | None = None
 
     # -- the worker's side ------------------------------------------------------------
@@ -328,17 +329,15 @@ class HostedSession:
     def _closed(self) -> bool:
         """Whether the session takes no more input: it ended, or is about to. An input
         refused for the deadline ends it, whatever frame resets the clock next."""
-        if self.ending is None and not (self._stop or self._broken) and self._timed_out():
+        if self.ending is None and not self._broken and self._timed_out():
             self.ending = "timed_out"
-        return self._ended or self._stop or self._broken or self._errored or self.ending is not None
+        return self._ended or self._broken or self._errored or self.ending is not None
 
     def due(self) -> str | None:
         """Why the worker ends the session now (``ending``), or None while it goes on."""
         with self._lock:
             if self.ending is None:
-                if self._stop:
-                    self.ending = "stopped"
-                elif self._broken:
+                if self._broken:
                     self.ending = "broken"
                 elif self._timed_out():
                     self.ending = "timed_out"
@@ -395,10 +394,6 @@ class HostedSession:
                 return False
             return self._verdict(request_id, {"behavior": "allow",
                                               "updatedInput": {**prompt[1], "answers": answers}})
-
-    def stop(self) -> None:
-        with self._lock:
-            self._stop = True
 
     # -- frames ------------------------------------------------------------------------
 

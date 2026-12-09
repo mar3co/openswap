@@ -447,10 +447,16 @@ class RemoteClient:
                                         else None)
         # ...and the one whose "hosted_sessions" it accepted: only then may a claim carry `mode`.
         self._hosted_sessions_epoch = recorded[0] if recorded is not None and SESSION_FEATURE in recorded[1] else None
+        # ...and the one whose "hosted_sessions" it accepted at least once: a session claimed under
+        # it comes again when its poll response was lost, even after the gate turned off.
+        self._session_claims_epoch = self._hosted_sessions_epoch
         self._tell_origin()
         self._message_epoch = None
         self._message_read = None
+        # The last report the service took, as (epoch, gaps, fingerprint): ``_attention_gaps`` counts the
+        # returns from a gap (heartbeat_tick), so one during a report's request still has it go again.
         self._attention_sent = None
+        self._attention_gaps = 0
         self._attention_unsupported_epoch = None
         # How reports are shaped after the service refused one (``_attention_refused``).
         self._attention_shape = _ReportShape()
@@ -458,7 +464,7 @@ class RemoteClient:
         self.runtime.remote_launch_guard = self.launch_allowed
         self.runtime.remote_account_ref = self.requested_account_ref
         if getattr(self.runtime, "attention", None) is not None:
-            self.runtime.attention.sessions_acknowledged = self.sessions_acknowledged
+            self.runtime.attention.reports_session = self.reports_session
 
     def _fence(self, claim):
         return {"job_id": claim.job_id, "epoch": claim.epoch, "worker_epoch": self.worker_epoch}
@@ -617,6 +623,8 @@ class RemoteClient:
             self._attention_epoch = epoch if "attention" in accepted else None
             self._attention_origin_epoch = epoch if "attention_origin" in accepted else None
             self._hosted_sessions_epoch = epoch if SESSION_FEATURE in accepted else None
+            if SESSION_FEATURE in accepted:
+                self._session_claims_epoch = epoch
             self._capabilities_sent = (epoch, features)
             self._tell_origin()
         except Exception:
@@ -629,12 +637,20 @@ class RemoteClient:
         if store is not None:
             store.origin_acknowledged = self._attention_origin_epoch is not None
 
-    def sessions_acknowledged(self) -> bool:
-        """Whether this registration holds the service's acknowledgements of "attention",
-        "attention_origin" and "hosted_sessions", reachable now or not."""
+    def reports_session(self, local_id: str) -> bool:
+        """Whether a report will carry the items of the hosted session running ``local_id``,
+        now or once the service is reachable again: the pairing is not final, this
+        registration holds the service's acknowledgements of "attention",
+        "attention_origin" and "hosted_sessions", its attention reports are supported, and
+        the job is bound in this pairing's journal."""
         epoch = self.worker_epoch
-        return (epoch is not None
-                and self._attention_epoch == self._attention_origin_epoch == self._hosted_sessions_epoch == epoch)
+        if (epoch is None or self.state in FINAL or self._attention_unsupported_epoch == epoch
+                or not (self._attention_epoch == self._attention_origin_epoch == self._hosted_sessions_epoch == epoch)):
+            return False
+        try:
+            return self._remote_job(local_id) is not None
+        except (sqlite3.Error, OSError):
+            return False
 
     def attention_origin_accepted(self) -> bool:
         """Whether this registration advertised "attention_origin" and the service accepted it."""
@@ -878,7 +894,9 @@ class RemoteClient:
             if not switches.readable and not body["items"] and not closed_ids:
                 return True  # nothing to keep the service up to date with
             fingerprint = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
-            if not closed_ids and self._attention_sent == (epoch, fingerprint):
+            with self._lock:
+                gaps = self._attention_gaps
+            if not closed_ids and self._attention_sent == (epoch, gaps, fingerprint):
                 shape.accepted()  # the very report the service took last: what it would say again
                 return True
             try:
@@ -901,7 +919,7 @@ class RemoteClient:
             store.note_problem("refused", None)
             # Without the closes the same open set needs no resend.
             body["closed"] = []
-            self._attention_sent = (epoch, hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest())
+            self._attention_sent = (epoch, gaps, hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest())
         except Exception as exc:  # noqa: BLE001 - retried on the next pass
             log_limited("attention_sync", "Session notices could not be reported: %s", exc)
             return True
@@ -1025,7 +1043,7 @@ class RemoteClient:
                 # unknown: the next report goes whole.
                 if (self.last_seen_at is None
                         or seen - self.last_seen_at > timedelta(seconds=HEARTBEAT_SECONDS * MISSED_HEARTBEATS)):
-                    self._attention_sent = None
+                    self._attention_gaps += 1
                 self.last_seen_at = seen
                 # Measured against the send time, the offset can only overstate the
                 # service clock by the round trip: deadlines err early, never late.
@@ -1155,11 +1173,13 @@ class RemoteClient:
             if response["claim"] is not None:
                 # account_ref is accepted only once this enrollment advertised accounts,
                 # origin only once this registration's "origin" was accepted, and mode
-                # its "hosted_sessions"; otherwise each is a malformed claim, as before
-                # the extensions.
+                # once its "hosted_sessions" was (since withdrawn, the session is admitted
+                # and fails unlaunched, as any session the Mac can't run); otherwise each is
+                # a malformed claim, as before the extensions.
+                epoch = self.worker_epoch
                 claim = Claim.from_dict(response["claim"], allow_account_ref=self._accounts_advertised,
                                         allow_origin=self.origin_accepted(),
-                                        allow_mode=self.hosted_sessions_accepted())
+                                        allow_mode=epoch is not None and self._session_claims_epoch == epoch)
                 self.journal.remember(claim)  # persist before local admission
                 pending = self.journal.pending()
                 if pending:  # a re-offered claim that already ended here has nothing to sync

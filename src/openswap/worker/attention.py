@@ -932,10 +932,9 @@ class AttentionStore:
         # Whether the last registration whose capabilities the service accepted took
         # "attention_origin" (set by the remote client): only then can an assistant's reply come.
         self.origin_acknowledged = False
-        # Whether the current registration holds the service's acknowledgements of "attention",
-        # "attention_origin" and "hosted_sessions" (set by the remote client): only then does a
-        # hosted session's prompt open an item.
-        self.sessions_acknowledged = lambda: False
+        # Whether a report will carry the items of the hosted session running a job, now or on
+        # reconnect (set by the remote client): only then does that session's prompt open an item.
+        self.reports_session = lambda job_id: False
         self._read_codex_answers = codex_answers
         self._codex_seen: dict[str, float] = {}  # Codex log rows already applied, with their times
         self._records: dict[str, list[SessionRecord]] = {}  # by session ID: its live processes' records
@@ -2060,19 +2059,20 @@ class AttentionStore:
 
     def _hosted_prompt(self, event) -> None:
         """A hosted session's prompt opens an item only while notices, details and
-        assistant replies are on and the current registration holds the
-        service's acknowledgements of "attention", "attention_origin" and
-        "hosted_sessions" (``sessions_acknowledged``), whether or not the service
-        can be reached now. Otherwise it is denied at once and opens no item,
-        even while the owner's own replies are on. Once open, it waits whatever
-        goes off later, until it is answered or the session ends."""
+        assistant replies are on and a report will carry the item, whether or
+        not the service can be reached now (``reports_session``: a pairing
+        that is not final, a registration holding the service's acknowledgements of
+        "attention", "attention_origin" and "hosted_sessions" whose reports the service
+        takes, and the job bound in that pairing's journal). Otherwise it is denied at once
+        and opens no item, even while the owner's own replies are on. Once open, it
+        waits whatever goes off later, until it is answered or the session ends."""
         from openswap.redact import holds_credential
 
         session = self.hosted.get(event.job_id) if self.hosted is not None else None
         if session is None:
             return  # it ends, denying what waits
         switches = self.switches()
-        if not (self.sessions_acknowledged() and self._ensure_ready() and switches.readable and switches.notices
+        if not (self.reports_session(event.job_id) and self._ensure_ready() and switches.readable and switches.notices
                 and switches.details and switches.assistant_replies):
             session.deny(event.request_id)
             return

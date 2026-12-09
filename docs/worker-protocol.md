@@ -764,7 +764,9 @@ with [Reply origin](#reply-origin) also `answered_by_assistant`. An ID never
 appears in both arrays of one request. A backend ignores a close for an item
 it never saw (an earlier report may have been lost). An item that leaves
 `items` without a close (notices turned off, or past the 50-item cap) ended
-without an answer to show.
+without an answer to show, except a hosted session's (see [Optional hosted
+sessions](#optional-hosted-sessions-v1-extension)): with notices off it is only
+withheld, and it comes back, with the same ID, once notices are on again.
 
 Text is counted in Unicode code points. Escaped non-ASCII text could take 50
 full items past the 1,500,000-byte body limit, so the worker leaves out the
@@ -965,15 +967,19 @@ registration whose `capabilities` the backend acknowledged with it.
   backend accepts `mode` on a new `submit` only for a worker whose current
   registration advertised `"hosted_sessions"` and had it accepted, otherwise 400
   `invalid_request`; `poll` offers a job carrying it only to such a
-  registration (as for `origin`). A claim carrying `mode` before the
-  acknowledgement is a malformed claim.
+  registration (as for `origin`). A claim carrying `mode` on a registration
+  never acknowledged with it is a malformed claim. Once acknowledged, a session
+  claim stays well-formed for the rest of the registration: a claim whose
+  `poll` response was lost comes again, even after the worker withdrew
+  `"hosted_sessions"`, and the worker then takes it and fails it without
+  starting anything (`unlaunched=true`), as any session the Mac can't run.
 - **Running.** A session job is claimed, leased, run and contained like a task,
   with the same account, folder and `runtime_limit_s`. It runs only on a Claude
   account: on a Codex account it fails `provider_unavailable` without starting
   anything (`unlaunched=true`). It waits for the next message or a prompt's
   answer after each turn; after 30 minutes of waiting with no reply the worker
   denies its waiting prompts, interrupts it and stops it, so nothing runs after
-  that.
+  that. The wait counts the Mac's awake time, not time it spent asleep.
 - **Endings.** 30 minutes waiting: `succeeded`, `result.md` being the last
   answer a turn finished with (`failed` `job_expired` when none did; an empty
   answer is none). A turn
@@ -1015,9 +1021,12 @@ registration whose `capabilities` the backend acknowledged with it.
   `deny`, and `allow` (a permission) or `answer` (a question) only while
   details are on and the item shows the whole call or every question exactly.
   A prompt opens an item only while the Mac's notices, details and assistant
-  replies are on and its registration holds the backend's acknowledgements of
-  `"attention"`, `"attention_origin"` and `"hosted_sessions"`, reachable or
-  not; otherwise it is denied at once and opens no item. Once open, it waits
+  replies are on and a report will carry the item, now or once the backend is
+  reachable again: the pairing is not revoked or expired, its registration
+  holds the backend's acknowledgements of `"attention"`, `"attention_origin"`
+  and `"hosted_sessions"`, the backend has not answered `attention` with a 404
+  for it, and the session's job was claimed through the current pairing.
+  Otherwise it is denied at once and opens no item. Once open, it waits
   whatever goes off later: with notices off a session's open items go
   unreported and take no reply, and they are reported again, with the actions
   the switches allow then, once notices are back on (a turn that ends

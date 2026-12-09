@@ -604,8 +604,6 @@ class ClaudeCodeAdapter(CodexExecAdapter):
         ending = state.session.ending if state.session is not None else None
         if state.failure is not None or ending is None:
             return super()._outcome(state, exit_status, proof)
-        if ending == "stopped":
-            return JobState.CANCELLED, "cancel_requested"
         # A timed-out session nobody replied to succeeded with the last answer a turn finished with.
         if ending == "timed_out" and not state.turn_completed:
             return JobState.FAILED, "job_expired"

@@ -146,11 +146,11 @@ class ConfiguredRemote:
         re-pair retired it."""
         self.runtime.remote_launch_guard = self.launch_allowed
         if getattr(self.runtime, "attention", None) is not None:
-            self.runtime.attention.sessions_acknowledged = self._sessions_acknowledged
+            self.runtime.attention.reports_session = self._reports_session
 
-    def _sessions_acknowledged(self):
+    def _reports_session(self, local_id):
         client = self._attention_client()
-        return client is not None and client.sessions_acknowledged()
+        return client is not None and client.reports_session(local_id)
 
     def launch_allowed(self, job_id):
         if not self.runtime.get(job_id).idempotency_key.startswith("remote:"):
