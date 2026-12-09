@@ -1161,6 +1161,28 @@ performs no network or Keychain access. The production adapter refuses jobs
 (`live_adapter_disabled`) until the owner enables live execution; see
 [Running jobs live](#running-jobs-live-codex).
 
+**After an upgrade.** Upgrading OpenSwap (the cask, a DMG, or a source
+install) replaces the program under a running worker, and nothing else
+restarts it. So the worker launchd started (`worker run --managed`) checks
+once a minute whether the installed OpenSwap version differs from the one it
+runs (`runtime.installed_version` reads the package metadata again, past its
+caches). When it does and the worker is quiet (`WorkerRuntime.quiet`: no job
+or provider call running, no account lease left unsettled, which holds it off
+until `openswap worker lease release` frees the account, and no question or
+permission waiting for a reply from the phone or watch, `AttentionStore.answering`:
+a Claude Code hook's, a channel's permission request while a reply can come,
+which lives only in this worker since the channel never sends it again, or a
+Codex prompt only this worker's app-server connection can answer), the worker
+stops as it does on `SIGTERM` and exits with status 3
+(`WORKER_RESTART_FOR_UPDATE`).
+launchd's `KeepAlive` then starts the installed version, and the settings,
+pause included, stay as they were. Until the worker is quiet it checks again
+each minute. A version it can't read (mid-swap) waits for the next check. A
+wake hook waiting for a typed reply doesn't hold the restart off, since every
+idle session has one: as after any worker restart, that session takes a typed
+reply again from its next turn (#215). A worker started by hand
+(`openswap worker run`) never exits for an update.
+
 ### Guided setup after pairing
 
 Pairing does not start the worker or choose an account or folder, so right

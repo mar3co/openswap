@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import sqlite3
 import threading
 import time
 from dataclasses import replace
@@ -27,7 +28,14 @@ from openswap.worker.models import (
     SafeEventKind,
 )
 from openswap.worker import cli as worker_cli
-from openswap.worker.runtime import WorkerRuntime, read_worker_snapshot, run_worker
+from openswap.worker.runtime import (
+    WORKER_RESTART_FOR_UPDATE,
+    WorkerRuntime,
+    read_worker_snapshot,
+    installed_version,
+    restart_for_update,
+    run_worker,
+)
 from openswap.worker.leases import AccountLeaseStore, stable_account_identity
 
 
@@ -1353,3 +1361,151 @@ def test_the_worker_confirms_a_pause_only_when_it_is_saved_and_never_writes_it(t
     assert (runtime.set_paused(True).accepted, runtime.set_paused(True).diagnostic_code) == (True, "admission_paused")
     refused = runtime.set_paused(False)
     assert (refused.accepted, refused.diagnostic_code) == (False, "pause_not_saved")
+
+
+@pytest.mark.parametrize(
+    ("installed", "quiet", "restart", "asked"),
+    [
+        (None, True, False, False),  # unreadable, as in the middle of an upgrade
+        ("1.0", True, False, False),  # the version this worker runs
+        ("1.1", False, False, True),
+        ("1.1", True, True, True),
+        ("0.9", True, True, True),  # a downgrade is another version too
+    ],
+)
+def test_a_worker_restarts_for_another_installed_version_only_when_quiet(installed, quiet, restart, asked):
+    calls = []
+
+    def ask():
+        calls.append(True)
+        return quiet
+
+    assert restart_for_update("1.0", installed, ask) is restart
+    assert bool(calls) is asked
+
+
+def _dist_info(site, version):
+    info = site / f"openswap-{version}.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: openswap\nVersion: {version}\n")
+    return info
+
+
+def test_the_installed_version_is_read_again_after_an_upgrade_replaces_it(tmp_path, monkeypatch):
+    site = tmp_path / "site"
+    site.mkdir()
+    old = _dist_info(site, "1.0")
+    monkeypatch.syspath_prepend(str(site))
+    assert installed_version() == "1.0"
+
+    stamp = site.stat().st_mtime_ns
+    for path in old.iterdir():
+        path.unlink()
+    old.rmdir()
+    _dist_info(site, "1.1")
+    os.utime(site, ns=(stamp, stamp))  # an app moved into place keeps its build's times
+    assert installed_version() == "1.1"
+
+
+class _Answering:
+    def __init__(self, answering):
+        self.waiting = answering
+
+    def answering(self):
+        return self.waiting
+
+
+def test_a_worker_is_quiet_only_with_nothing_a_restart_would_cut_short(tmp_path):
+    update_worker_settings(tmp_path, enabled=True)
+    runtime = WorkerRuntime(tmp_path, adapter=_FakeAdapter())
+    assert runtime.quiet()
+
+    runtime.attention = _Answering(True)
+    assert not runtime.quiet()
+    runtime.attention = _Answering(False)
+    assert runtime.quiet()
+
+    reader = threading.Thread(target=threading.Event().wait, args=(5,), daemon=True)
+    reader.start()
+    runtime._event_reader = reader
+    assert not runtime.quiet()
+    runtime._event_reader = None
+
+    job = runtime.submit(_submission())
+    runtime.store.claim(job.job_id, worker_epoch=runtime.worker_epoch, expected_generation=job.generation)
+    assert not runtime.quiet()
+
+
+def test_a_worker_whose_journal_or_lease_cannot_be_read_as_settled_is_not_quiet(tmp_path, monkeypatch):
+    update_worker_settings(tmp_path, enabled=True)
+    runtime = WorkerRuntime(tmp_path, adapter=_FakeAdapter())
+
+    def unreadable():
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(runtime.store, "active", unreadable)
+    assert not runtime.quiet()
+    monkeypatch.undo()
+
+    token = AccountLeaseStore(tmp_path, "claude").acquire(
+        job_id="kickoff-" + "e" * 32,
+        account_identity=stable_account_identity("claude", "a@example.test", ""),
+        worker_pid=os.getpid(), worker_epoch=1, ttl_s=60,
+    )
+    assert not runtime.quiet()
+    AccountLeaseStore(tmp_path, "claude").mark_uncertain(token, "kickoff_timeout")
+    assert not runtime.quiet()
+
+
+def _serve_until_stopped(_path, _control, stop_event, *, ready_event=None, notices=None):
+    if ready_event is not None:
+        ready_event.set()
+    stop_event.wait(30)
+
+
+@pytest.mark.parametrize("paused", [False, True])
+def test_a_managed_worker_exits_for_launchd_to_start_the_installed_version_keeping_its_pause(
+    tmp_path, monkeypatch, paused,
+):
+    update_worker_settings(tmp_path, enabled=True, paused=paused)
+    monkeypatch.setattr("openswap.worker.runtime.UPDATE_CHECK_SECONDS", 0.05)
+    monkeypatch.setattr("openswap.worker.ipc.serve", _serve_until_stopped)
+
+    result = run_worker(
+        tmp_path,
+        runtime_factory=lambda root: WorkerRuntime(root, adapter=_FakeAdapter()),
+        remote_factory=lambda _runtime: None,
+        read_installed_version=lambda: "999.0",
+    )
+
+    assert result == WORKER_RESTART_FOR_UPDATE
+    assert read_worker_snapshot(tmp_path).process_state.value == "stopped"
+    policy = load_worker_settings(tmp_path)
+    assert (policy.enabled, policy.paused) == (True, paused)
+
+
+def test_a_worker_started_by_hand_never_exits_for_an_update(tmp_path, monkeypatch):
+    update_worker_settings(tmp_path, enabled=True)
+    monkeypatch.setattr("openswap.worker.runtime.UPDATE_CHECK_SECONDS", 0.01)
+    monkeypatch.setattr("openswap.worker.ipc.serve", _serve_until_stopped)
+    reads, results = [], []
+    passes = threading.Semaphore(0)
+
+    class CountingRuntime(WorkerRuntime):
+        def reconcile_once(self, **kwargs):
+            passes.release()
+            return super().reconcile_once(**kwargs)
+
+    worker = threading.Thread(target=lambda: results.append(run_worker(
+        tmp_path, runtime_factory=lambda root: CountingRuntime(root, adapter=_FakeAdapter()),
+        remote_factory=lambda _runtime: None, managed=False,
+        read_installed_version=lambda: reads.append(True) or "999.0",
+    )), daemon=True)
+    worker.start()
+    for _ in range(3):  # past the interval, where a managed worker would have checked
+        assert passes.acquire(timeout=15)
+    update_worker_settings(tmp_path, enabled=False)
+    worker.join(timeout=15)
+
+    assert results == [0]
+    assert reads == []
