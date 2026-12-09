@@ -255,3 +255,9 @@ plan's test plan is still open.
   round added, and the Important fails the reach test, so the loop stops
   here: all four are filed as mar3co/openswap#303.
 
+- Before the PR opened, main gained the 0.4.7 release (#301), which
+  shipped Remove. The branch was rebased onto it without conflicts, and the
+  commit added two Fixed lines under Unreleased in CHANGELOG.md, since
+  these fixes now change released behavior. That commit is copy only,
+  describing behavior the cold seat already reviewed, so it got no review
+  seat. Gate: `tests/test_release_notes.py` plus the full suite.
