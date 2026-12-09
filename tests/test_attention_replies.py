@@ -21,7 +21,7 @@ from openswap.settings import AttentionSettings, configure_worker_service, updat
     write_attention_settings
 from openswap.worker import channel_link, ipc, peers
 from openswap.worker.attention import (
-    HOOK_WAIT_SECONDS, SESSION_END_GRACE_SECONDS, AttentionStore, SessionRecord, answers_at, questions_whole,
+    HOOK_WAIT_SECONDS, REQUEST_SECONDS, SESSION_END_GRACE_SECONDS, AttentionStore, SessionRecord, answers_at, questions_whole,
     shown_questions, validate_notice,
 )
 from openswap.worker.peers import Process
@@ -271,6 +271,22 @@ def test_row8_allow_is_offered_only_while_details_show_the_call(env):
     assert "detail" not in env.report()["items"][0]
     env.reply(item.id, "allow")
     assert env.outcomes() == {"r1": "refused"} and env.link.sent == []
+
+
+def test_a_channel_permission_request_holds_off_a_worker_restart_until_its_prompt_closes(env):
+    env.relay(bash("npm test"))
+    assert env.store.answering()  # its prompt's notice is still to come
+    env.clock.now += REQUEST_SECONDS + 1
+    assert not env.store.answering()  # it never paired
+    item = env.prompt("npm test")
+    assert env.actions(item) and env.store.answering()  # the channel never sends it again
+    env.switches = AttentionSettings(notices=True, details=True, replies=False)
+    assert not env.store.answering()  # no reply can come
+    env.switches = AttentionSettings(notices=False, details=False, replies=False, readable=False)
+    assert env.store.answering()  # unreadable settings keep it, as they keep the hooks
+    env.switches = AttentionSettings(notices=True, details=True, replies=True)
+    env.store.notice(hook("PostToolUse", tool_name="Bash", tool_input=bash("npm test")) | env.at(0))
+    assert env.closes() == {item.id: "answered_on_mac"} and not env.store.answering()
 
 
 # --- row 9: a request ID never carries over ---------------------------------------------------

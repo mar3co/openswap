@@ -1168,10 +1168,12 @@ once a minute whether the installed OpenSwap version differs from the one it
 runs (`runtime.installed_version` reads the package metadata again, past its
 caches). When it does and the worker is quiet (`WorkerRuntime.quiet`: no job
 or provider call running, no account lease left unsettled, which holds it off
-until `openswap worker lease release` frees the account, and no question or permission
-waiting for a reply from the phone or watch, `AttentionStore.answering`: a
-Claude Code hook's, or a Codex prompt only this worker's app-server connection
-can answer), the worker stops as it does on `SIGTERM` and exits with status 3
+until `openswap worker lease release` frees the account, and no question or
+permission waiting for a reply from the phone or watch, `AttentionStore.answering`:
+a Claude Code hook's, a channel's permission request while a reply can come,
+which lives only in this worker since the channel never sends it again, or a
+Codex prompt only this worker's app-server connection can answer), the worker
+stops as it does on `SIGTERM` and exits with status 3
 (`WORKER_RESTART_FOR_UPDATE`).
 launchd's `KeepAlive` then starts the installed version, and the settings,
 pause included, stay as they were. Until the worker is quiet it checks again

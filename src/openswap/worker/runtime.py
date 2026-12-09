@@ -675,7 +675,7 @@ class WorkerRuntime:
     def quiet(self) -> bool:
         """Nothing a restart would cut short: no job or provider call still
         running, no account lease left unsettled, and no question or permission
-        hook waiting for its reply. Unreadable counts as busy."""
+        waiting for its reply (``AttentionStore.answering``). Unreadable counts as busy."""
         with self._event_reader_lock:
             if self._event_reader is not None and self._event_reader.is_alive():
                 return False
