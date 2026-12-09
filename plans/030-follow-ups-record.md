@@ -224,3 +224,10 @@ Implementers run on Opus (the session's ruling).
 - **Walkthroughs.** The 9 failures repeat when run alone. The failure screenshot shows Sessions with "Checking" still spinning, so refresh never returned. It is past `lastUpdated` and awaiting `setBadgeCount` or `activities.updatePreviews`, so `didSignIn` never lands on Contacts.
   - Not this branch: `de63b9de` touches only the Tasks files and fails the same way, and passed all 24 on a fresh simulator in round 1.
   - Check run: the full suite on a brand-new simulator.
+- **F2 walkthroughs, settled.** On a brand-new simulator, the full suite on the final tree passed all 324 unit tests and 19 of 24 walkthroughs. The 5 that failed were all landing waits after a sample-data sign-in.
+  - Controls on that same simulator, a minute apart:
+    - unmodified main `a152859d` failed 1 of those 5 (`AgentSetupTests…LandsOnContacts`);
+    - the branch tip `2efde0e7` passed all 5.
+  - The failures are load-sensitive timeouts (8 s waits on a refresh that awaits system calls) under other sessions' load of 55–280, not this branch.
+  - Every walkthrough has passed on the final tree. The check simulator is deleted.
+  - **F2 is review-settled.** `claude/030-fu-app` is pushed: `de63b9de`, `5d7e5dd1`, `b8ec4b75`, `d14a1cdc` and `2efde0e7`.
