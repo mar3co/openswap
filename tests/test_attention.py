@@ -3922,3 +3922,22 @@ def test_away_settings_row_follows_the_notices_switch_and_explains_the_wait():
         rows = remote_attention_rows({"attention": switches}, enabled=True)
         assert not any(r["id"] == "remote_attention_away_note" for r in rows)
     assert rows[2]["disabled"] is True
+
+
+def test_only_a_question_or_permission_waiting_for_its_reply_holds_off_a_worker_restart(store):
+    items, clock = store
+    assert not items.answering()
+    items._wakers.append(Waiter("wake", SESSION, "", "", os.getpid(), clock.now, ""))
+    assert not items.answering()  # every idle session has one, and a restart already drops it
+    for kind in ("question", "permission"):
+        waiter = Waiter(kind, SESSION, "", "", os.getpid(), clock.now, "")
+        items._waiters.append(waiter)
+        assert items.answering()
+        waiter.done.set()
+        assert not items.answering()
+    prompt = Item("codex-prompt", "permission", "codex", "thread", "/tmp", clock.now, entrypoint="codex-rpc")
+    items._items.append(prompt)
+    assert items.answering()  # only this worker's app-server connection can answer it
+    items._items.remove(prompt)
+    items._items.append(Item("claude-prompt", "permission", "claude", SESSION, "/tmp", clock.now))
+    assert not items.answering()  # its hook is gone, so no reply reaches it

@@ -1038,6 +1038,15 @@ class AttentionStore:
         except Exception as exc:  # noqa: BLE001 - tried again on the next pass
             log_limited("install", "Session notice hooks could not be checked: %s", exc)
 
+    def answering(self) -> bool:
+        """A question or permission waits for its reply from the phone or watch:
+        a Claude Code hook's, or a Codex prompt that only this worker's app-server
+        connection can answer. Wake hooks don't count: every idle session has one
+        (a restart drops it, #215)."""
+        with self._lock:
+            return (any(not waiter.done.is_set() for waiter in self._waiters)
+                    or any(item.entrypoint == "codex-rpc" for item in self._items))
+
     def open_ids(self) -> set[str]:
         with self._lock:
             return {item.id for item in self._items}

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from dataclasses import replace
+import importlib
+from importlib.metadata import PackageNotFoundError, version as package_version
 import logging
 import os
 from pathlib import Path
@@ -18,6 +20,7 @@ import threading
 import time
 from urllib.parse import quote
 
+from openswap import __version__
 from openswap.settings import load_worker_settings
 from openswap.worker.accounts import account_in_roster, provider_of
 from openswap.worker.adapter import ProviderAdapter, ProviderLaunchRefused, production_adapter
@@ -668,6 +671,23 @@ class WorkerRuntime:
             enabled=policy.enabled, paused=policy.paused, store=self.store,
             worker_pid=self.worker_pid,
         )
+
+    def quiet(self) -> bool:
+        """Nothing a restart would cut short: no job or provider call still
+        running, no account lease left unsettled, and no question or permission
+        hook waiting for its reply. Unreadable counts as busy."""
+        with self._event_reader_lock:
+            if self._event_reader is not None and self._event_reader.is_alive():
+                return False
+        try:
+            if self.store.active() is not None:
+                return False
+        except (OSError, sqlite3.Error, RuntimeError, ValueError):
+            return False
+        if _lease_is_quarantined(self.backup_root):
+            return False
+        attention = getattr(self, "attention", None)
+        return attention is None or not attention.answering()
 
     def stop(self, job_id: str | None) -> ControlResult:
         with self._launch_lock:
@@ -1765,6 +1785,27 @@ def _raise_for_output_problem(problem: str | None) -> None:
 
 
 WORKER_REFUSED_MANAGED = 2
+# Not 0: launchd's KeepAlive starts the worker again only after a failed exit.
+WORKER_RESTART_FOR_UPDATE = 3
+UPDATE_CHECK_SECONDS = 60.0
+
+
+def installed_version() -> str | None:
+    """The OpenSwap version installed now, or None while it can't be read
+    (an upgrade swapping the app). Upgrading replaces it under a running
+    worker, whose metadata caches would still name the version it started as."""
+    importlib.invalidate_caches()
+    try:
+        found = package_version("openswap")
+    except (PackageNotFoundError, OSError, ValueError):
+        return None
+    return found or None
+
+
+def restart_for_update(running: str, installed: str | None, quiet) -> bool:
+    """Whether a managed worker should exit for launchd to start the version
+    installed: it differs from the running one and ``quiet()`` holds."""
+    return installed is not None and installed != running and quiet()
 
 
 def _mark_stopped_quietly(runtime) -> None:
@@ -1836,6 +1877,7 @@ def run_worker(
     remote_factory=None,
     managed: bool = True,
     service_loaded=None,
+    read_installed_version=installed_version,
 ) -> int:
     """Run the default-off worker daemon with a process-lifetime singleton lock.
 
@@ -1844,6 +1886,11 @@ def run_worker(
     refuses with ``WORKER_REFUSED_MANAGED`` while it is, and the check runs
     under the same lifecycle lock as the policy check and singleton
     acquisition, so a concurrent enable cannot leave two competing workers.
+
+    A managed worker checks every ``UPDATE_CHECK_SECONDS`` whether another
+    OpenSwap version is installed. Once it is quiet it stops and returns
+    ``WORKER_RESTART_FOR_UPDATE``, so launchd starts the installed one with
+    the settings (pause included) as they were.
     """
     from openswap.worker.ipc import serve, socket_path
 
@@ -1903,6 +1950,8 @@ def run_worker(
                 original_handlers[signum] = signal.signal(signum, lambda *_: stop_event.set())
             except ValueError:
                 pass  # Embedded/test callers may not run in the main thread.
+        restart = False
+        next_update_check = time.monotonic() + UPDATE_CHECK_SECONDS
         try:
             while not stop_event.is_set():
                 if not server.is_alive():
@@ -1917,6 +1966,13 @@ def run_worker(
                     break
                 runtime.heartbeat()
                 runtime.reconcile_once(shutdown_event=stop_event)
+                if managed and time.monotonic() >= next_update_check:
+                    next_update_check = time.monotonic() + UPDATE_CHECK_SECONDS
+                    installed = read_installed_version()
+                    if restart_for_update(__version__, installed, runtime.quiet):
+                        logger.warning("worker_restart_for_update running=%s installed=%s", __version__, installed)
+                        restart = True
+                        break
                 stop_event.wait(0.2)
         finally:
             stop_event.set()
@@ -1926,7 +1982,7 @@ def run_worker(
             runtime.mark_stopped()
             for signum, handler in original_handlers.items():
                 signal.signal(signum, handler)
-        return 0
+        return WORKER_RESTART_FOR_UPDATE if restart else 0
     except Exception:
         # An ambiguous in-flight run remains quarantined by the lease store;
         # process shutdown is never treated as proof that it stopped. Only the
