@@ -216,3 +216,13 @@ stray tiles. The Keychain, Trash and Dock were faked in that run.
 
 Review settled. The branch is ready for a PR; the manual Mac check in the
 plan's test plan is still open.
+
+### Merge (2026-12-09)
+
+- Owner approved the merge. PR #292's CI passed (test, test-windows,
+  macos-keychain), and the external reviewer reported no findings.
+- Main had moved by seven commits (worker and attention work). The rebase
+  conflicted only in CHANGELOG.md's Unreleased section. Resolved by
+  keeping both sides, with New before Fixed as in earlier releases. No
+  conflict review seat: the hunk is changelog text with no code. The full
+  suite ran again on the rebased tree before the merge.
