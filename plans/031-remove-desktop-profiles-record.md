@@ -193,3 +193,26 @@ outcome for each state, which the next seat checks.
   - Re-review: one cold seat on Opus over the fix commit. Under the hard
     budget, any non-Critical finding becomes a tracked issue, not another
     round.
+
+### Final cold seat on fix round 1 (2026-12-09, Opus)
+
+No Critical findings. Under the hard budget, its three Important findings
+(all low reach) and four Minors are filed as one issue,
+mar3co/openswap#290, not given another round:
+- a quit between the row save and the shortcut cleanup strands the
+  launcher and Dock tile;
+- the success message says "in the Trash" when nothing was moved;
+- the save-failure message can name a Trash item macOS renamed;
+- the Minors: doubled punctuation, tracebacks in the log, a test that can't
+  fail for its stated reason, and the docs' storage list omits
+  `.remove-<id>/`.
+
+Incident: the seat's first probe ran outside `tests/`, so the repo's
+`_isolate_real_home` fixture didn't load. It wrote three fake launchers
+into the owner's real `~/Applications/OpenSwap Profiles`, then moved them
+to the session scratchpad. Checked afterwards: that folder holds only the
+owner's own launchers (Default, Dover, VS Personal), and the Dock has no
+stray tiles. The Keychain, Trash and Dock were faked in that run.
+
+Review settled. The branch is ready for a PR; the manual Mac check in the
+plan's test plan is still open.
