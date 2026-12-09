@@ -1005,3 +1005,5 @@ Cleanup wave, ledger so far:
   - Ruling 5: the approval row is deleted 30 days after creation, once its job has ended.
   - Ruling 7: a replay in a killed or suspended workspace now answers `workspace_disabled`. Today the replay returns the existing request before the kill-switch check. This changes only for that case, to match the rule for grants that aren't live.
   The notes are final.
+- 2026-12-08: Task 3 fix round 1 committed (`1d4fa31e`, +135/−27; iOS scheme 309 unit tests and 24 walkthroughs, all passed). The implementer added sign-in renewal to the temporary failures that keep the detail on screen, and fixed the 5-second refresh not restarting after Try again recovers. The controller checked the new screenshots: the idle item's own last message, and exactly one Last message on a waiting session. The fix round's cold seat is dispatched. Under the convergence rule, findings in this round's own code go to issues, not another round.
+- 2026-12-08: OpenTag cleanup wave dispatched to a fresh Opus implementer, with the final notes, on `claude/030-app-tasks` over `1d4fa31e`, plus the plugins repository.
