@@ -1011,3 +1011,14 @@ Cleanup wave, ledger so far:
   - a sign-out started by an automatic read can be cut short by the new task id. This is a regression in the round's own code, with narrow reach: a freshly renewed token refused, which usually means the grant was already revoked.
   - a re-read on return or reappearance still wipes the detail and draft on a passing failure. This predates the round.
   - the keep-or-show decision is untested (the Minor).
+- 2026-12-08: OpenTag cleanup wave committed: OpenTag `33b09f35` (new migration `20261210090000_assistant_session_follow_ups.sql`), plugins `2c80130`.
+  - Gates: pgTAP 59 files, 3,585 assertions from a fresh build; portal 732; core 1,209; typecheck clean; lint 0 errors; plugin checks pass.
+  - Mechanisms:
+    - Allow is keyed on an open item under 24 hours old that has a detail.
+    - Wakes are judged by the report's own notices switch, which is saved before items close or reopen, plus answerability and "no unattempted wake to that destination".
+    - The purge keeps `{"mode":"session"}`, and a replay matches on the hash.
+    - A late `starting` leaves a readmitted job alone.
+    - `sessions_start` checks `mcp_grant_live` before a replay.
+  - Items 10 (fenced and suspension tests) and 11 (formatting) were already fixed in `b613900a`.
+  - Implementer's call: the scheduled Grok routine prompt keeps "item IDs", because `sessions_list` carries no event ids; only the webhook prompt says event IDs.
+  - Final seats (cold and silent-failure, Opus) are dispatched. Under the hard budget, any non-Critical finding they raise becomes an issue.
