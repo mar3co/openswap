@@ -231,3 +231,12 @@ Implementers run on Opus (the session's ruling).
   - The failures are load-sensitive timeouts (8 s waits on a refresh that awaits system calls) under other sessions' load of 55–280, not this branch.
   - Every walkthrough has passed on the final tree. The check simulator is deleted.
   - **F2 is review-settled.** `claude/030-fu-app` is pushed: `de63b9de`, `5d7e5dd1`, `b8ec4b75`, `d14a1cdc` and `2efde0e7`.
+- **F5 (mar3co/openswap#143, #250).** Commit `6b57073a` on `claude/030-fu-timing`, based on `0aa70aef`.
+  - 14 failures traced, each to a fixed wait, a timing bound or a loopback wall-clock window. No worker race.
+  - Fakes now hold until released, waits share `WAIT = 20`, and a `patient_loopback` fixture stretches the reference service's bounds.
+  - The only `src` change is a `REQUEST_TIMEOUT_SECONDS` constant, with the same value of 5.
+  - Gates: full suite 8,403 passed and 13 skipped. Under forced load, 50 repeats of each target gave 897 passes and 3 failures. The 3 are background polling's `WAIT` waits on a starved runner, with no wrong outcome; accepted.
+  - Its evidence supports making `test-windows` blocking after a run of green jobs. That is the owner's decision.
+  - **Filed as mar3co/openswap#291** (Important, reachable, a status ruling): one transient failure marks the worker offline, and a launch in that window fails the job for good as `worker_disabled`. Verified in `remote.py` `_record` and `launch_allowed`, and in `runtime.py` `_finish_unlaunched`.
+  - **Suggestion declined:** finishing a job abandoned before commit as unlaunched rather than INTERRUPTED. It is low value, and it changes pinned outcomes in concurrency-sensitive code.
+  - Review: one cold seat on the diff (262 lines, mostly tests).
