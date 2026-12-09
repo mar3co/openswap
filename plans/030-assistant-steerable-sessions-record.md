@@ -1064,3 +1064,21 @@ Cleanup wave, ledger so far:
   - Plugins: opentag-plugins#6.
   - OpenSwap stack #281: #279 and #280.
   - Production read-only: the latest migration is 20261207090000, and no live grant holds `jobs:start`.
+
+## Rollout (2026-12-08)
+
+The owner approved the rollout in the order below. Each OpenTag migration was applied to production when its PR merged, and its portal deploy finished before the next merge. Production checks were read-only.
+
+- OpenTag #541 (validator) was merged as `7152e4d` and the portal deployed.
+- OpenTag #542 was merged as `816224b`. Migration 20261208090000 is applied, the portal deployed, and `mcp_assistant_call` carries `sessions_start`.
+- opentag-plugins#6 was merged as `a415c90`. Plugin versions stay at 1.0.0, as they have since the first commit. Submitting to the assistant directories is the owner's step.
+- OpenSwap #279 and #280 were merged as `b255743` and `077a4bc`.
+- OpenSwap #283 (release 0.4.6) was merged as `d0c1ceb`, with the version-only lockfile change, as in 0.4.5. Tag `v0.4.6` produced the signed arm64 and x86_64 builds. The release is published as Latest and the Homebrew cask update succeeded.
+- OpenTag #543 was merged as `cb87525`. Migration 20261209090000 is applied and the portal deployed.
+- OpenTag #544 was merged as `76d6fb8`. Migration 20261210090000 is applied and the portal deployed.
+  - After #543's squash, GitHub's stack rebase left #544 carrying #543's original commits, which conflicted with the squash.
+  - Main's tree matched #543's tip exactly, so main was merged into #544 taking #544's side in the nine conflicted files (`b82114e`, a normal push).
+  - The resulting PR diff was byte-identical to #544's own change. CI passed on it.
+- TestFlight: 1.0.2 (22) was archived from main `76d6fb8` (Release: live service, no sample data) and uploaded. Build 21 was the highest found locally.
+- This PR (#282): both Windows runs failed on timing tests in main's code from before 030, a different pair each run, and were logged on #143. It is docs only.
+- All 030 branches and worktrees are deleted, in OpenTag, OpenSwap and the plugins repo.
