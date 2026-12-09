@@ -1000,3 +1000,8 @@ Cleanup wave, ledger so far:
   - **Ruling 6:** narrowed. A Stop's working-to-null is unchanged.
   - **Ruling 7:** a disabled workspace keeps `workspace_disabled`, and a replay from a grant that isn't live is refused.
   - One re-pass is running, because ruling 2, on the allow path, changed.
+- 2026-12-08: the re-pass (the one allowed) found:
+  - Ruling 3: "never attempted" instead of "unclaimed", because a retry resets `claimed_at` to null.
+  - Ruling 5: the approval row is deleted 30 days after creation, once its job has ended.
+  - Ruling 7: a replay in a killed or suspended workspace now answers `workspace_disabled`. Today the replay returns the existing request before the kill-switch check. This changes only for that case, to match the rule for grants that aren't live.
+  The notes are final.
