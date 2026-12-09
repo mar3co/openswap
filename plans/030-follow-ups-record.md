@@ -240,3 +240,11 @@ Implementers run on Opus (the session's ruling).
   - **Filed as mar3co/openswap#291** (Important, reachable, a status ruling): one transient failure marks the worker offline, and a launch in that window fails the job for good as `worker_disabled`. Verified in `remote.py` `_record` and `launch_allowed`, and in `runtime.py` `_finish_unlaunched`.
   - **Suggestion declined:** finishing a job abandoned before commit as unlaunched rather than INTERRUPTED. It is low value, and it changes pinned outcomes in concurrency-sensitive code.
   - Review: one cold seat on the diff (262 lines, mostly tests).
+- **F5 review (cold seat).** No production change and no fixture leaks.
+  - **Important, test-only:** the shutdown branch's wrapper swaps in its own pre-set event. It no longer pins that the runtime passes its shutdown event to `_launch_fence`, and a fence that ignored shutdown would hang until `runtime_limit_s=600`. This counts as a lost regression guard and gets a round, because the fix is cheap.
+  - **Six Minors, riding along:**
+    - fakes that hold for exactly `WAIT`;
+    - four comments that say more than the code (the guard consequence, `WAIT`'s scope, urllib's per-socket timeout, and the e2e fixture's scope);
+    - the e2e `finally` skipping `server.shutdown()`.
+  - **Accepted:** the cadence tests drop the per-gap bounds and keep only "no coupling to the stalled request".
+  - Fix round 1: `followups/f5-fix1-notes.md`, same implementer, resumed at 315,082 tokens.
