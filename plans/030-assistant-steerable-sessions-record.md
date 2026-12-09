@@ -808,6 +808,38 @@ at 357,483 tokens. Pre-dispatch check skipped: the rulings deny more or fail a c
 both fail-safe, with no money or entitlement. The wave's seats will be cold plus silent-failure,
 because item 1 is on the prompt gate.
 
+#### Task 3 (iPhone app), implemented 2026-12-08
+
+`1b0b7481` on `claude/030-app-tasks` from `045237f8`. 11 files, +311/−63, all under `apps/apple/`.
+Full iOS scheme: 305 unit tests and 24 walkthroughs, 0 failures. Suggestions: none.
+
+Beyond the brief:
+- The session detail reloads every 5 seconds until the job finishes. Without it, reply results
+  and the session state never update on screen.
+- `ItemSections` and `LastMessageSection` were pulled out of the Sessions item detail, so both
+  screens share them.
+- "Answer this one on the Mac." is hidden for items with a `job_id`.
+
+Controller's screenshot check (light and dark Tasks tab and session detail):
+- The copy matches the approved table.
+- Stop sits below the prompt and scrolls clear of the tab bar.
+- More screenshots requested: Stop clear of the tab bar, the confirmation, and the waiting
+  session's last message.
+
+Review: one cold seat (Opus).
+- Silent-failure seat skipped: the app holds no gate of its own, since the server enforces every
+  scope, state and answerability check.
+- Task 3's diff is left out of OpenTag's final review, because its own seat runs now and a fix
+  round could change it.
+
+OpenTag whole-branch final review (main `27309b26`..`045237f8`, plus plugins `b1c5bb5`):
+- About 3,000 changed lines outside tests, across two entry-point families, so each family gets
+  its own seats:
+  - SQL (worker protocol, reports, items, jobs, wakes, purge): cold and silent-failure;
+  - API (MCP tools, attention API, deliveries, core validator and scopes, plugins, docs): cold
+    with the API-surface lens, and silent-failure with authorization.
+- Each seat gets the list of already-queued findings, so it doesn't re-report them.
+
 Cleanup wave, ledger so far:
 - the OpenTag migration's comment at :682 overclaims;
 - the Task 4 and Task 1 Minors already ledgered;
@@ -860,3 +892,4 @@ Cleanup wave, ledger so far:
 - 2026-12-08: Task 5 settled at `b3f3b0d4` and pushed; its two last findings go to the cleanup wave.
 - 2026-12-08: Task 2 settled at `045237f8` and pushed. Task 3 dispatched; OpenSwap's whole-branch review dispatched.
 - 2026-12-08: OpenSwap whole-branch review done (two seats, no Critical); OpenSwap cleanup wave dispatched.
+- 2026-12-08: Task 3 committed (`1b0b7481`); its cold seat and OpenTag's final review (four seats) dispatched.
