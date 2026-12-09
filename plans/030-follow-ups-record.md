@@ -167,3 +167,14 @@ Implementers run on Opus (the session's ruling).
   - The seat's mutation check confirms that putting back c7c062ac's rule fails the cancel-list test.
   - **F1 is review-settled.** It rebased cleanly onto `origin/main` (`a152859d`, iOS-only commits) and is pushed: OpenTag `claude/030-fu-sql` and plugins `claude/030-fu-skill`.
   - mar3co/opentag#525's body now states R8. It closes when the F1 PR merges.
+- **F2 (mar3co/opentag#535).** Commit `de63b9de` on `claude/030-fu-app`, cut from `a152859d`.
+  - The keep-or-show decision is extracted as `TaskRead.keepsValue` and tested over 13 errors × 3 states. It fails on a stub of the old rule, and two mutations fail too.
+  - Every re-read of a shown detail now keeps the detail and the draft on a passing failure.
+  - The Tasks tab's sign-out runs in its own task.
+  - Gates: 323 Swift tests and 24 UI walkthroughs pass.
+  - The implementer found an older bug: overlapping `forgetSignIn` calls can lose "OpenTag signed you out".
+- **R9 (2026-12-09), controller:** the implementer's suggestion is adopted and folded in, not filed.
+  - `AppModel` runs one sign-out at a time, and every caller waits on it. This fixes #535's first item for all 12 callers, where it was fixed only for the Tasks tab before, and the lost message too.
+  - Round 2: `followups/f2-fix1-notes.md`, same implementer, resumed at 158,385 tokens.
+  - No pre-dispatch check: there is no money or entitlement ruling, and the outcome table preserves today's messages.
+  - Review: a cold seat plus a silent-failure seat (sign-out and concurrency), on both commits.
