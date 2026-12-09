@@ -832,6 +832,38 @@ Review: one cold seat (Opus).
 - Task 3's diff is left out of OpenTag's final review, because its own seat runs now and a fix
   round could change it.
 
+Task 3 screenshots, second set, checked by the controller:
+- Stop scrolls fully clear of the tab bar.
+- The confirmation reads "Stop this session? Claude can't continue it." On iOS 27 it opens as a
+  popover with no Cancel button; tapping outside dismisses it.
+- The waiting session shows its last message with Read more, then the quick replies and the
+  message field. Light and dark both match.
+
+Task 3 review (cold, Opus). No Critical. Four Important, all reachable and in Task 3's own code,
+so it gets fix round 1 (`task3-fix1-notes.md`):
+1. One failed automatic refresh stops refreshing for good, and replaces the screen with the error
+   view, losing a half-typed reply.
+2. Refreshing, and "Notify me", never stop for an `ended` session the Mac never confirmed (Mac
+   removed, interrupted past its limit). Each refresh writes two or three dispatch audit rows.
+3. An open idle item's last message is hidden outside `waiting`.
+4. A reply refused as `item_closed`/`session_ended` while the item still reads open shows
+   "already answered or gone".
+- Minor (rides in the round): a walkthrough assertion that can't fail.
+
+Rulings:
+- **Stop states (controller correction, which the seat raised as a product question).** The
+  spec's Stop "cancels the job as `jobs_cancel` does". The brief's narrower rule (working,
+  waiting, needs_answer) was the controller's own amendment, not the owner's, and the seat showed
+  it leaves a session queued on an offline Mac unstoppable from the phone. Withdrawn: Stop shows
+  exactly when `task_stop` would cancel (queued, claimed, starting, working, waiting, needs an
+  answer, interrupted and able to come back). It's hidden while stopping, ended or finished.
+- **Audit volume of the 5-second refresh.** No change. Refreshing runs only while the detail is
+  open, in the foreground and the session is live (after item 2). `remote_worker_audit` is purged
+  after 90 days (`20261002162724:407`).
+- Pre-dispatch check skipped: no money or entitlement. Stop shows only where the server already
+  accepts it, and the server enforces scope and state.
+- Implementer resumed (context measured at 96,328 tokens).
+
 OpenTag whole-branch final review (main `27309b26`..`045237f8`, plus plugins `b1c5bb5`):
 - About 3,000 changed lines outside tests, across two entry-point families, so each family gets
   its own seats:
