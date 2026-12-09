@@ -16,6 +16,9 @@ opensoft.me/swap/changelog shows this file.
 ### Fixed
 
 - A remote Claude Code task or session can no longer pause or end OpenSwap's worker, your apps or your other Claude Code sessions. Before, a shell command it was allowed to run could freeze the worker, so the task never reached its time limit and the Mac took no other task until someone restarted the worker.
+- An answer you or an assistant send to a prompt of a session an assistant started now shows as applied only once Claude Code acts on it. Before, a prompt Claude Code withdrew at that moment could show as answered.
+- When this Mac stops offering assistant-started sessions while one is open, for example after you pin another account, your own session notices on iPhone and Apple Watch no longer lose their details or disappear for 15 minutes.
+- While OpenTag refuses this Mac's session notices, a permission prompt in a session an assistant started is denied at once instead of waiting 30 minutes for a reply that can't come.
 
 ## 0.4.6 (2026-12-08)
 

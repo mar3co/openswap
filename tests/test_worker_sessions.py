@@ -31,6 +31,7 @@ from openswap.settings import (
     configure_worker_service,
     load_attention_settings,
     load_live_execution,
+    set_worker_pinned_account,
     settings_path,
     update_worker_settings,
     write_attention_settings,
@@ -229,6 +230,12 @@ class Clock:
 def session_adapter(root, launch, *, sessions=True, clock=None):
     write_live_execution(root, LiveExecutionSettings(True, "ab" * 32, SHA, "now", (IDENTITY,), "4e" * 32,
                                                      sessions=sessions), "claude")
+    # The session gate as the worker advertises it: a Claude pin, on the binary the check ran.
+    set_worker_pinned_account(root, IDENTITY)
+    pin = claude_cli.pin_path(root)
+    pin.parent.parent.mkdir(mode=0o700, exist_ok=True)
+    pin.parent.mkdir(mode=0o700, exist_ok=True)
+    pin.write_text(json.dumps({"binary_sha256": SHA}))
     return ClaudeCodeAdapter(
         root, containment=launch, verify=lambda **kw: pinned(), mode=lambda: "live", managed=lambda p: [],
         live_sessions=lambda p: False, home=root.parent / "home", monotonic=clock or time.monotonic,
@@ -487,6 +494,13 @@ def test_sessions_run_only_with_the_session_gate_and_only_on_claude(tmp_path, la
     with pytest.raises(ProviderLaunchRefused) as refused:
         adapter.start(session_job(), workspace(root), worker_epoch=1)
     assert refused.value.diagnostic_code == "live_adapter_disabled" and launcher.launches == []
+    # The gate passed, but the pin switched to Codex: a session on the Claude account a claim names
+    # (its account_ref) runs no more than one on the pin would.
+    adapter = session_adapter(root, launcher)
+    set_worker_pinned_account(root, CODEX_IDENTITY)
+    with pytest.raises(ProviderLaunchRefused) as refused:
+        adapter.start(session_job(), workspace(root), worker_epoch=1)
+    assert refused.value.diagnostic_code == "live_adapter_disabled" and launcher.launches == []
     # A task still runs on the same opt-in.
     adapter.start(job_record(), workspace(root), worker_epoch=1)
     assert launcher.launches[0]["stdin"] is not None
@@ -521,8 +535,14 @@ def _state(session, value):
 
 def _ask(session, request_id, tool="Bash", tool_input=None):
     session.handle({"type": "control_request", "request_id": request_id, "request": {
-        "subtype": "can_use_tool", "tool_name": tool,
+        "subtype": "can_use_tool", "tool_name": tool, "tool_use_id": "toolu-" + request_id,
         "input": tool_input or ({"questions": QUESTION} if tool == "AskUserQuestion" else {"command": "ls"})}})
+
+
+def _result(session, request_id):
+    """The result of the call ``request_id`` asked for, as Claude Code reports it."""
+    session.handle({"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "toolu-" + request_id, "content": "done"}]}})
 
 
 def _written(reader) -> list[dict]:
@@ -781,17 +801,24 @@ class Steered:
         _state(self.session, "idle")
         return self.store._items[-1]
 
-    def reply(self, item, action, sender=None, offer=True, **extra):
+    def reply(self, item, action, sender=None, offer=True, acted=False, **extra):
         """The outcome of a reply to ``item`` from the owner's app (``sender`` None) or an
-        assistant, the service having taken the report as it stands now (unless not ``offer``)."""
+        assistant, the service having taken the report as it stands now (unless not ``offer``);
+        with ``acted``, once Claude Code reported the result of the call the prompt asked for."""
         if offer:
             self.store.acknowledge([], self.report()["items"])
         origin = {"kind": "app"} if sender is None else {"kind": "assistant", "label": sender}
-        reply_id = secrets.token_hex(4)
+        self.last = reply_id = secrets.token_hex(4)
         self.store.queue_replies([{"id": reply_id, "item_id": item if isinstance(item, (list, dict)) else item.id,
                                    "action": action, "expires_at": stamp(NOW + 600), "origin": origin, **extra}],
                                  origin=True)
         self.store.apply_replies(NOW)
+        if acted:
+            _result(self.session, item.tool_key)
+        return self.outcome(reply_id)
+
+    def outcome(self, reply_id):
+        """The outcome the Mac would acknowledge now for ``reply_id`` (None: none yet)."""
         return {ack["id"]: ack["outcome"] for ack in self.store.take_acks()}.get(reply_id)
 
     def close(self):
@@ -816,7 +843,7 @@ def test_a_sessions_prompts_and_turns_are_items_of_its_job_that_the_away_switch_
         ("permission", "remote-job", ["allow", "deny"]), ("question", "remote-job", ["answer", "deny"]),
         ("permission", "remote-job", ["allow", "deny"])]
     assert report["items"][0]["detail"] == {"tool_name": "Bash", "input_preview": '{ "command": "ls" }'}
-    assert report["items"][2]["detail"]["tool_name"] == "ExitPlanMode"
+    assert report["items"][2]["detail"] == {"tool_name": "ExitPlanMode", "input_preview": '{ "plan": "Ship it" }'}
     assert report["items"][1]["detail"]["questions"][0]["question"] == "Pick one"
     for request_id in ("r1", "q1", "x1"):
         steered.session.deny(request_id)
@@ -873,7 +900,7 @@ def test_a_sessions_items_wait_while_notices_are_off_and_come_back_with_them(ste
     assert steered.report()["items"] == [] and steered.reply(item, action, **extra) == "refused"
     write_attention_settings(steered.root, notices=True)
     assert steered.actions() == [["allow", "deny"] if opened == "prompt" else ["message"]]
-    assert steered.reply(item, action, **extra) == "applied"
+    assert steered.reply(item, action, acted=opened == "prompt", **extra) == "applied"
     assert len(_written(steered.reader)) == 1  # only the reply: nothing was denied meanwhile
 
 
@@ -886,7 +913,7 @@ def test_with_details_turned_off_an_allow_or_answer_already_offered_is_refused(s
     steered.store.acknowledge([], steered.report()["items"])  # offered while details were on
     write_attention_settings(steered.root, details=False)
     assert steered.reply(item, action, offer=False, **extra) == "refused"
-    assert steered.reply(item, "deny", offer=False) == "applied"
+    assert steered.reply(item, "deny", offer=False, acted=True) == "applied"
 
 
 @pytest.mark.parametrize("tool, tool_input, switches, actions", [
@@ -932,15 +959,86 @@ def test_a_verdict_or_answer_goes_to_its_own_prompt_only_where_offered(steered):
     _ask(steered.session, "q1", "AskUserQuestion")
     allowed, long_call, question = steered.store._items
     assert steered.reply(long_call, "allow") == "refused"
-    assert steered.reply(question, "answer", "ChatGPT", answers=[{"question": 0, "option": 1}]) == "applied"
-    assert steered.reply(allowed, "allow") == "applied"
-    assert steered.reply(long_call, "deny") == "applied"
+    assert steered.reply(question, "answer", "ChatGPT", acted=True, answers=[{"question": 0, "option": 1}]) == "applied"
+    assert steered.reply(allowed, "allow", acted=True) == "applied"
+    assert steered.reply(long_call, "deny", acted=True) == "applied"
     responses = {f["response"]["request_id"]: f["response"]["response"] for f in _written(steered.reader)}
     assert responses == {"q1": {"behavior": "allow", "updatedInput": {"questions": QUESTION,
                                                                       "answers": {"Pick one": "B"}}},
                          "r1": {"behavior": "allow", "updatedInput": edit},
                          "r2": {"behavior": "deny", "message": claude_session.DENY_MESSAGE}}
     assert steered.store._items == []
+
+
+@pytest.mark.parametrize("signal", ["result", "running", "idle"])
+def test_a_verdict_is_applied_once_claude_code_acts_on_it(steered, signal):
+    _ask(steered.session, "r1")
+    _ask(steered.session, "r2")
+    _state(steered.session, "requires_action")
+    allowed, waiting = steered.store._items
+    assert steered.reply(allowed, "allow", "ChatGPT") == "sent"  # written; Claude Code has not acted on it yet
+    first = steered.last
+    assert steered.actions() == [[], ["allow", "deny"]] and steered.closes() == []
+    if signal == "result":
+        _result(steered.session, "r1")  # its call ran, while r2 still waits
+        assert steered.store._items == [waiting] and steered.closes() == ["answered_by_assistant"]
+    else:
+        assert steered.reply(waiting, "deny") == "sent"
+        if signal == "running":
+            _state(steered.session, "running")  # no prompt waits any more
+        else:
+            steered.turn()
+        assert steered.outcome(steered.last) == "applied"
+        assert steered.closes() == ["answered_by_assistant", "answered_from_watch"]
+    assert steered.outcome(first) == "applied"
+
+
+@pytest.mark.parametrize("ending, outcome, close", [
+    ("withdrawn", "item_closed", "superseded"),
+    ("stopped", "sent", "session_ended"),
+    ("turn_error", "sent", "session_ended"),
+    ("gone", "sent", "session_ended"),
+])
+def test_a_verdict_claude_code_did_not_act_on_is_never_applied(steered, ending, outcome, close):
+    _ask(steered.session, "r1")
+    _state(steered.session, "requires_action")
+    assert steered.reply(steered.store._items[0], "allow", "ChatGPT") == "sent"
+    if ending == "withdrawn":
+        # A parallel call failed: Claude Code withdraws the request before it reads the allow.
+        steered.session.handle({"type": "control_cancel_request", "request_id": "r1"})
+    elif ending == "gone":
+        steered.hub._remove(steered.session.job_id)  # gone before its end is heard
+        steered.store.tick()
+    else:
+        if ending == "turn_error":
+            steered.session.handle({"type": "result", "subtype": "success", "is_error": True,
+                                    "result": "API Error: 500"})
+            _state(steered.session, "running")  # past the error, nothing counts
+        steered.session.end()
+    assert steered.outcome(steered.last) == outcome
+    assert steered.closes() == [close]
+
+
+@pytest.mark.parametrize("back_on", [False, True], ids=["notices_still_off", "notices_back_on"])
+@pytest.mark.parametrize("ending, close", [
+    ("stopped", "session_ended"), ("withdrawn", "superseded"), ("acted", "answered_by_assistant"),
+])
+def test_a_close_while_notices_are_off_goes_out_with_its_real_reason(steered, ending, close, back_on):
+    _ask(steered.session, "r1")
+    _state(steered.session, "requires_action")
+    if ending == "acted":
+        assert steered.reply(steered.store._items[0], "allow", "ChatGPT") == "sent"  # before notices went off
+    write_attention_settings(steered.root, notices=False)
+    steered.store.clear()  # as the attention thread does on each pass while notices are off
+    if ending == "stopped":
+        steered.session.end()
+    elif ending == "withdrawn":
+        steered.session.handle({"type": "control_cancel_request", "request_id": "r1"})
+    else:
+        _result(steered.session, "r1")
+    steered.store.clear()
+    write_attention_settings(steered.root, notices=back_on)
+    assert steered.closes() == [close]
 
 
 @pytest.mark.parametrize("sender, note", [
@@ -1184,9 +1282,11 @@ def test_the_service_takes_a_job_id_only_for_a_session_job_of_its_worker_once_ac
         with pytest.raises(ProtocolError, match="invalid_request"):
             report(job_id)
     service.advertise("attention")
-    for job_id, extra in ((session_id, {}), (None, {"details_enabled": True})):
-        with pytest.raises(ProtocolError, match="invalid_request"):
-            report(job_id, **extra)
+    with pytest.raises(ProtocolError, match="invalid_request"):
+        report(session_id)
+    # A switch, which OpenTag takes from any registration that reports.
+    report(None, details_enabled=True)
+    assert service.store.attention(service.worker_id)["details_enabled"] is True
     report(None)
     assert "details_enabled" not in service.store.attention(service.worker_id)
 
@@ -1310,7 +1410,7 @@ def test_a_prompt_after_an_unpair_is_denied_at_once(reporting, tmp_path):
     assert len(remote.runtime.attention._items) == 2
 
 
-@pytest.mark.parametrize("state", ["revoked", "attention_unsupported", "repaired"])
+@pytest.mark.parametrize("state", ["revoked", "attention_unsupported", "repaired", "forbidden", "closes_only"])
 def test_a_prompt_no_report_will_carry_is_denied_at_once(reporting, state):
     from tests.test_worker_remote import StoreTransport
 
@@ -1322,6 +1422,11 @@ def test_a_prompt_no_report_will_carry_is_denied_at_once(reporting, state):
     elif state == "attention_unsupported":
         reporting.transport.reject["attention"] = ProtocolError("not_found", 404)
         remote.sync_attention()
+    elif state == "forbidden":  # the owner left the workspace: asked again in 15 minutes
+        reporting.transport.reject["attention"] = ProtocolError("forbidden", 403)
+        remote.sync_attention()
+    elif state == "closes_only":  # every item refused: only closes go for a while
+        remote._attention_shape.only_closes()
     else:  # paired again as another worker while the old pairing's session runs
         paired = service.request("pair", {"code": service.issue_code()})
         again = remote_module.RemoteClient(remote.runtime, remote.url, paired["device_key"],
@@ -1332,8 +1437,80 @@ def test_a_prompt_no_report_will_carry_is_denied_at_once(reporting, state):
     items = list(remote.runtime.attention._items)
     _written(reporting.reader)
     _ask(reporting.session, "r2")
-    assert _written(reporting.reader)[0]["response"]["response"]["behavior"] == "deny"
+    # Only the new prompt is denied: the one already open waits.
+    assert [(f["response"]["request_id"], f["response"]["response"]["behavior"])
+            for f in _written(reporting.reader)] == [("r2", "deny")]
     assert remote.runtime.attention._items == items
+
+
+@pytest.mark.parametrize("hold", ["forbidden", "closes_only"])
+def test_a_hold_whose_time_passed_denies_no_prompt(reporting, hold):
+    remote, shape = reporting.remote, reporting.remote._attention_shape
+    if hold == "forbidden":
+        reporting.transport.reject["attention"] = ProtocolError("forbidden", 403)
+        remote.sync_attention()
+        shape.retry_at = time.monotonic() - 1
+    else:
+        shape.only_closes()
+        shape.items_at = time.monotonic() - 1  # still set until the next report clears it
+    _written(reporting.reader)
+    _ask(reporting.session, "r2")
+    assert _written(reporting.reader) == [] and len(remote.runtime.attention._items) == 2
+
+
+@pytest.mark.parametrize("race", ["response_lost", "report_in_flight"])
+def test_no_report_names_a_job_from_the_moment_hosted_sessions_are_withdrawn(reporting, race):
+    remote, transport, service = reporting.remote, reporting.transport, reporting.service
+    remote.sync_attention()
+    _ask(reporting.session, "r2")
+    reporting.available[0] = False  # a re-pin, say
+    if race == "response_lost":
+        transport.drop_response = "capabilities"
+        remote.sync_capabilities()
+    else:
+        request = transport.request
+        withdrawal = threading.Thread(target=remote.sync_capabilities)
+
+        def in_flight(operation, data):
+            if operation == "attention" and withdrawal.ident is None:
+                withdrawal.start()
+                withdrawal.join(0.5)  # the withdrawal starts while this report is on its way
+            return request(operation, data)
+
+        transport.request = in_flight
+        remote.sync_attention()
+        withdrawal.join(5)
+        transport.request = request
+        assert [op for op in transport.calls if op in ("attention", "capabilities")][-2:] == [
+            "attention", "capabilities"]
+    remote.sync_attention()
+    report = service.attention(reporting.worker)
+    assert report["items"] == [] and "details_enabled" not in report
+    shape = remote._attention_shape
+    assert (shape.plain, shape.bare, shape.closes_only) == (set(), set(), False)  # nothing was refused
+
+
+@pytest.mark.parametrize("resent, outcome", [(False, "item_closed"), (True, "sent")], ids=["first", "resent"])
+def test_a_reply_claude_code_withdrew_is_item_closed_unless_sent_was_acknowledged(reporting, resent, outcome):
+    remote, service, store = reporting.remote, reporting.service, reporting.remote.runtime.attention
+    remote.sync_attention()
+    item_id = service.attention(reporting.worker)["items"][0]["id"]
+    service.attention_reply(reporting.worker, item_id, "allow", assistant="ChatGPT")
+
+    def heartbeat():
+        assert remote.heartbeat_tick()
+        store.apply_replies(remote._server_now().timestamp(), remote)
+
+    heartbeat()  # written to Claude Code, which has not acted on it yet
+    if resent:
+        heartbeat()  # nothing acknowledged: the service sends it again, and the Mac answers sent
+        heartbeat()
+        assert service.attention(reporting.worker)["replies"][0]["outcome"] == "sent"
+    reporting.session.handle({"type": "control_cancel_request", "request_id": "r1"})
+    heartbeat()
+    remote.sync_attention()
+    report = service.attention(reporting.worker)
+    assert report["replies"][0]["outcome"] == outcome and report["closed"][item_id] == "superseded"
 
 
 def test_a_session_claim_offered_again_after_the_gate_turned_off_fails_unlaunched(tmp_path, monkeypatch):
@@ -1384,9 +1561,10 @@ def test_a_prompt_while_the_service_is_unreachable_opens_an_item_reported_on_rec
     assert [i["job_id"] for i in reporting.service.attention(reporting.worker)["items"]] == [reporting.job_id] * 2
 
 
+@pytest.mark.parametrize("cause", ["registration", "keys_expired"])
 @pytest.mark.parametrize("path", ["renewal", "synchronization"])
-def test_a_session_whose_registration_was_superseded_stops_and_the_worker_stays_online(tmp_path, monkeypatch,
-                                                                                         path):
+def test_a_session_whose_renew_answers_stale_epoch_stops_and_the_worker_stays_online(tmp_path, monkeypatch,
+                                                                                        path, cause):
     from tests.test_worker_origin import _setup
 
     monkeypatch.setattr(remote_module, "sessions_available", lambda root: True)
@@ -1400,14 +1578,21 @@ def test_a_session_whose_registration_was_superseded_stops_and_the_worker_stays_
     runner = threading.Thread(target=runtime.reconcile_once)
     runner.start()
     assert adapter.entered.wait(15)
-    service.request("register", {}, paired["device_key"])  # this Mac registered anew since
+    if cause == "registration":
+        service.request("register", {}, paired["device_key"])  # this Mac registered anew since
+    else:
+        # OpenTag ended the session while every key of the Mac had expired: the same registration's
+        # renew answers stale_epoch (the reference service refuses an expired key instead).
+        transport.reject["renew"] = ProtocolError("stale_epoch", 409)
     if path == "renewal":
         remote.renew_admitted()
         assert remote._admitted is None
         remote.enforce_cancellations()
     else:
-        assert remote.heartbeat_tick() or remote.heartbeat_tick()  # registered anew
+        if cause == "registration":
+            assert remote.heartbeat_tick() or remote.heartbeat_tick()  # registered anew
         remote.sync_tick()
+    assert "renew" not in transport.reject  # its renew was the one answered
     assert remote.state == "online"
     assert runtime.get(local_id).state in (JobState.CANCELLED, JobState.CANCEL_REQUESTED)
     adapter.finish.set()

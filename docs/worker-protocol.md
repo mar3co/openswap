@@ -729,7 +729,10 @@ exactly these fields, and optionally `session_id` and `detail`:
   with at least one of `tool_name` (1–100 characters), `description` (1–1,000),
   `input_preview` (1–4,000; the call as Claude Code itself previews it to
   OpenSwap's channel or, in a session without the channel, as the prompt's own
-  permission hook previews it in the same form; never for a call that may hold
+  permission hook previews it in the same form, or, in a [hosted
+  session](#optional-hosted-sessions-v1-extension), as the worker builds the
+  hook's preview, limits included, from the input of Claude Code's permission
+  request; never for a call that may hold
   a credential, Claude's or Codex's, whose `description` is then "Preview
   withheld: it may contain a credential.", with or without the channel; sent
   only for a permission that takes replies), `last_message`
@@ -766,7 +769,9 @@ it never saw (an earlier report may have been lost). An item that leaves
 `items` without a close (notices turned off, or past the 50-item cap) ended
 without an answer to show, except a hosted session's (see [Optional hosted
 sessions](#optional-hosted-sessions-v1-extension)): with notices off it is only
-withheld, and it comes back, with the same ID, once notices are on again.
+withheld, and it comes back, with the same ID, once notices are on again,
+unless it closes meanwhile: its close then goes in the next report the
+backend accepts, with its reason, whether notices are on or off.
 
 Text is counted in Unicode code points. Escaped non-ASCII text could take 50
 full items past the 1,500,000-byte body limit, so the worker leaves out the
@@ -793,8 +798,9 @@ each back one report at a time and keeps out for good the one refused again;
 failing that, generic labels; failing that, the report carries only closes.
 Closes always get through: at most 50 a report, the next report follows at
 once while more wait. A close is dropped on the Mac once a report carrying it
-was accepted, when notices are turned off, or, past 200 waiting while no
-report gets through, oldest first; its item still leaves `items`. An
+was accepted, when notices are turned off (except a hosted session item's),
+or, past 200 waiting while no report gets through, oldest first; its item
+still leaves `items`. An
 unreadable settings file is not "off": the worker keeps its open items and
 sends waiting closes, with no detail and no actions, and its status says so.
 Each hook event is applied as usual meanwhile (one read of the settings
@@ -972,7 +978,10 @@ registration whose `capabilities` the backend acknowledged with it.
   claim stays well-formed for the rest of the registration: a claim whose
   `poll` response was lost comes again, even after the worker withdrew
   `"hosted_sessions"`, and the worker then takes it and fails it without
-  starting anything (`unlaunched=true`), as any session the Mac can't run.
+  starting anything (`unlaunched=true`), as any session the Mac can't run: a
+  session reaching launch while the Mac would not advertise
+  `"hosted_sessions"` now, for any reason (a pin switched to Codex while the
+  claim names a Claude account included), fails `live_adapter_disabled`.
 - **Running.** A session job is claimed, leased, run and contained like a task,
   with the same account, folder and `runtime_limit_s`. It runs only on a Claude
   account: on a Codex account it fails `provider_unavailable` without starting
@@ -1002,7 +1011,9 @@ registration whose `capabilities` the backend acknowledged with it.
   holds the Mac's one admission, `renew` answers `lease_lost` and the session
   is not re-admitted. A session job interrupted by a new registration answers
   `stale_epoch` until the worker reconciled it, and after that either
-  `stale_epoch` or `lease_lost` (see the fence rule above); the worker takes
+  `stale_epoch` or `lease_lost` (see the fence rule above). OpenTag also
+  answers `stale_epoch` to the same registration once the session ended
+  because every key of its Mac expired. Either way the worker takes
   `stale_epoch` as a lost lease for good: it stops that session, and its
   connection state stays as it was, since the new registration still reports
   that job's `events`, `upload` and `reconcile`. A revoked Mac's `renew` is
@@ -1013,9 +1024,12 @@ registration whose `capabilities` the backend acknowledged with it.
   `job_id`, the remote job's ID. A backend accepts `job_id` for a session job
   of the same worker in any state (a report racing a cancel is not refused);
   another worker's job or a task's ID is malformed, as any malformed item is. A
-  worker sends neither without the acknowledgement, and never reports a hosted
-  session's item without its `job_id`: it withholds the item instead. Its
-  items are published at once (**Only when I'm away** never holds them).
+  worker sends neither without the acknowledgement, nor from the moment it
+  sends `capabilities` again until the backend answers (a backend replaces the
+  set as the request arrives; a report already on its way goes first), and
+  never reports a hosted session's item without its `job_id`: it withholds the
+  item instead. Its items are published at once (**Only when I'm away** never
+  holds them).
 - **Replies and close reasons.** Replies are bound to the session's items,
   with `origin`, as before. An `idle` item offers `message`; a prompt offers
   `deny`, and `allow` (a permission) or `answer` (a question) only while
@@ -1024,25 +1038,37 @@ registration whose `capabilities` the backend acknowledged with it.
   replies are on and a report will carry the item, now or once the backend is
   reachable again: the pairing is not revoked or expired, its registration
   holds the backend's acknowledgements of `"attention"`, `"attention_origin"`
-  and `"hosted_sessions"`, the backend has not answered `attention` with a 404
-  for it, and the session's job was claimed through the current pairing.
-  Otherwise it is denied at once and opens no item. Once open, it waits
-  whatever goes off later: with notices off a session's open items go
-  unreported and take no reply, and they are reported again, with the actions
-  the switches allow then, once notices are back on (a turn that ends
-  meanwhile keeps its `idle` item for then). Slash commands are off, and a
-  `message` always follows its sender's note, so text starting with `/` is
-  plain text to Claude Code. A reply that reaches the Mac after its session
-  ended, or once it is about to end, is acknowledged `item_closed` and never
-  extends it. `superseded` closes a prompt Claude
-  Code withdrew and an `idle` item when a turn starts without a message;
-  `session_ended` closes what is open when the job ends.
+  and `"hosted_sessions"` (and has not sent `capabilities` since without an
+  answer), the backend has not answered `attention` with a 404 for it, no
+  refusal holds its reports (a 403 not yet asked again, or only closes going
+  after every item was refused), and the session's job was claimed through
+  the current pairing. Otherwise it is denied at once and opens no item. Once
+  open, it waits whatever goes off later: with notices off a session's open
+  items go unreported and take no reply, and they are reported again, with
+  the actions the switches allow then, once notices are back on (a turn that
+  ends meanwhile keeps its `idle` item for then); one that closes meanwhile
+  has its close reported at once, with its reason. Slash commands are off,
+  and a `message` always follows its sender's note, so text starting with `/`
+  is plain text to Claude Code. A `message` is acknowledged `applied` once
+  written to Claude Code; an `allow`, `deny` or `answer` is acknowledged
+  `sent` once written and `applied` once Claude Code acts on it (it reports
+  the call's result, or goes on), and its item then closes as answered. If
+  Claude Code withdraws the prompt first, the reply is acknowledged
+  `item_closed` (which a backend ignores once it took `sent`, so the reply
+  stays `sent`); if the session ends first, it stays `sent`. A reply that
+  reaches the Mac after its session ended, or once it is about to end, is
+  acknowledged `item_closed` and never extends it. `superseded` closes a
+  prompt Claude Code withdrew and an `idle` item when a turn starts without a
+  message; `session_ended` closes what is open when the job ends.
 
 The reference service accepts `"hosted_sessions"`, stores `mode`, offers a
 session job only to a registration that acknowledged it, re-admits a session
-job on renew as above, and takes `details_enabled` and `job_id` only from a
-registration whose `"hosted_sessions"` it acknowledged, `job_id` only for a
-session job of that worker.
+job on renew as above, takes `details_enabled` from any registration that
+reports `attention` (as OpenTag does), and takes `job_id` only from a
+registration whose `"hosted_sessions"` it acknowledged, only for a session job
+of that worker. It never ends a session because the Mac's keys expired (it
+refuses an expired key at authentication), so its session renews answer
+`stale_epoch` only after a new registration.
 
 ## Errors, persistence, and operating the reference service
 

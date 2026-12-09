@@ -464,9 +464,10 @@ def attention_item(value: object) -> dict:
 def attention_report(value: object, *, origin: bool = False, sessions: bool = False) -> dict:
     """Validate an ``attention`` request body (without its ``worker_epoch`` check);
     ``origin`` only for a registration whose "attention_origin" was acknowledged,
-    ``sessions`` (``details_enabled``, an item's ``job_id``) for one whose "hosted_sessions" was."""
+    ``sessions`` (an item's ``job_id``) for one whose "hosted_sessions" was. ``details_enabled``
+    is a switch any registration may send, as OpenTag takes it."""
     switches = {"notices_enabled", "replies_enabled", *({"assistant_replies_enabled"} if origin else ())}
-    data = fields(value, {"worker_epoch", "items", "closed", *switches}, {"details_enabled"} if sessions else set())
+    data = fields(value, {"worker_epoch", "items", "closed", *switches}, {"details_enabled"})
     if any(type(data[name]) is not bool for name in switches | (data.keys() & {"details_enabled"})):
         raise ProtocolError("invalid_request")
     items, closed = data["items"], data["closed"]

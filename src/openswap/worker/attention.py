@@ -915,6 +915,7 @@ class AttentionStore:
         self._lock = threading.Lock()
         self._items: list[Item] = []
         self._closed: list[dict] = []  # {"id", "reason"} not yet acknowledged by the service
+        self._hosted_closed: set[str] = set()  # those of hosted sessions' items: kept while notices are off
         # By (Claude session ID, Claude Code PID): one session can run in several
         # processes. (hook time, start of the last reply), when the owner last
         # submitted a prompt, and when that process's session last left ``waiting``.
@@ -1066,13 +1067,14 @@ class AttentionStore:
             saved, handled, acks = data.get("channels", {}), data.get("handled", {}), data.get("acks", {})
             inflight, codex_seen = data.get("inflight", {}), data.get("codex_seen", {})
             held, suppressed, unread = data.get("held", []), data.get("suppressed", []), data.get("unread", [])
+            hosted_closed = data.get("hosted_closed", [])
             prompted = _saved_prompts(data.get("prompted", []))
             local_prompted = _saved_prompts(data.get("local_prompted", []))
             if (not isinstance(saved, dict) or not isinstance(handled, dict) or not isinstance(acks, dict)
                     or not isinstance(inflight, dict) or not all(isinstance(v, str) for v in inflight.values())
                     or not isinstance(codex_seen, dict)
                     or not all(isinstance(ids, list) and all(isinstance(i, str) for i in ids)
-                               for ids in (held, suppressed, unread))
+                               for ids in (held, suppressed, unread, hosted_closed))
                     or not all(type(v) in (int, float) for v in codex_seen.values())):
                 raise ValueError("invalid attention state")
             channels = {int(pid): Channel.from_saved(int(pid), entry) for pid, entry in saved.items()}
@@ -1118,6 +1120,7 @@ class AttentionStore:
         self._held = {i for i in held if i in open_ids}
         self._unread = self._held.intersection(unread)
         self._suppressed = {i for i in suppressed if i in open_ids}
+        self._hosted_closed = set(hosted_closed).intersection(c["id"] for c in closed)
         self._prompted, self._local_prompted = prompted, local_prompted
         self.ready = True
         self.note_problem("state", None)
@@ -1130,6 +1133,7 @@ class AttentionStore:
                 "channels": {str(pid): c.saved() for pid, c in self._channels.items()},
                 "handled": self._handled, "inflight": self._inflight, "codex_seen": self._codex_seen,
                 "held": sorted(self._held), "unread": sorted(self._unread), "suppressed": sorted(self._suppressed),
+                "hosted_closed": sorted(self._hosted_closed),
                 "prompted": _prompts_saved(self._prompted), "local_prompted": _prompts_saved(self._local_prompted)}
         with self._ack_lock:
             data["acks"] = dict(self._acks)
@@ -1192,7 +1196,10 @@ class AttentionStore:
                 self._closed.append({"id": item.id, "reason": reason if item.id not in won_ids else
                                      "answered_by_assistant" if sent is not None and sent.sender is not None
                                      else "answered_from_watch"})
+                if item.job:
+                    self._hosted_closed.add(item.id)
         del self._closed[:-MAX_PENDING_CLOSES]
+        self._hosted_closed.intersection_update(c["id"] for c in self._closed)
         return True
 
     def _open(self, kind: str, provider: str, session: str, notice: dict, *, published: bool,
@@ -1982,13 +1989,15 @@ class AttentionStore:
 
     def clear(self) -> None:
         """Notices were turned off: drop every item of the owner's own sessions,
-        and every close, without reporting them. A hosted session's items stay,
+        and their closes, without reporting them. A hosted session's items stay,
         unreported: its prompts still wait (it ends at its deadline), and they
-        are reported again once notices are back on."""
+        are reported again once notices are back on. Their closes stay too, and
+        go out with their reasons, notices on or off."""
         with self._lock:
             hosted = [i for i in self._items if i.job]
-            if len(self._items) > len(hosted) or self._closed or self._last_message or self._prompted:
-                self._items, self._closed, self._last_message, self._due = hosted, [], {}, {}
+            kept = [c for c in self._closed if c["id"] in self._hosted_closed]
+            if len(self._items) > len(hosted) or len(self._closed) > len(kept) or self._last_message or self._prompted:
+                self._items, self._closed, self._last_message, self._due = hosted, kept, {}, {}
                 # Hooks are dropped while off: what is known of a turn goes stale.
                 self._prompted, self._local_prompted, self._stopped, self._stop_launch = {}, {}, {}, {}
                 self._due_exit = {}
@@ -2015,9 +2024,13 @@ class AttentionStore:
         open published at once (the away switch never holds them): an ``idle``
         item at each turn's end, one ``question`` or ``permission`` item per
         prompt, several at once. The ``idle`` item closes ``superseded`` when a
-        turn starts without a message, a prompt's when Claude Code withdraws it,
-        and all of them ``session_ended`` when the session ends."""
-        from openswap.worker.claude_session import Ended, Idle, PromptAsked, PromptWithdrawn, TurnStarted
+        turn starts without a message, a prompt's when Claude Code withdraws it
+        (its reply, written but not acted on, is then ``item_closed``) or as
+        answered once Claude Code acts on its reply (``applied``), and all of
+        them ``session_ended`` when the session ends."""
+        from openswap.worker.claude_session import (
+            Ended, Idle, PromptApplied, PromptAsked, PromptWithdrawn, TurnStarted,
+        )
 
         if isinstance(event, Idle):
             self._hosted_idle(event)
@@ -2028,9 +2041,17 @@ class AttentionStore:
                 items = [i for i in self._items if i.job == event.job_id]
                 if isinstance(event, TurnStarted):
                     items = [i for i in items if i.kind == "idle"]
-                elif isinstance(event, PromptWithdrawn):
+                elif isinstance(event, (PromptWithdrawn, PromptApplied)):
                     items = [i for i in items if i.kind != "idle" and i.tool_key == event.request_id]
-                if self._close(items, "session_ended" if isinstance(event, Ended) else "superseded"):
+                if isinstance(event, PromptApplied):
+                    changed = self._close(items, "answered_from_watch", won=items)
+                else:
+                    if isinstance(event, PromptWithdrawn):
+                        for item in items:
+                            if item.id in self._sent:
+                                self._record(self._sent[item.id].reply_id, "item_closed")
+                    changed = self._close(items, "session_ended" if isinstance(event, Ended) else "superseded")
+                if changed:
                     self._commit()
 
     def _hosted_idle(self, event) -> None:
@@ -3071,7 +3092,10 @@ class AttentionStore:
         its sender's note (an assistant's quoted), a verdict or the answers for
         the prompt the item stands for (allow: the call as Claude Code asked it).
         One its session no longer takes (it ended or ends, a turn began, the
-        prompt went) is ``item_closed``; never one that extends the session."""
+        prompt went) is ``item_closed``; never one that extends the session. A
+        message is ``applied`` once written. A verdict or answer is ``sent``
+        until Claude Code acts on it (``session_event``), and stays ``sent``
+        when the session ends first."""
         session = self.hosted.get(item.job) if self.hosted is not None else None
         if session is None:
             return "item_closed"
@@ -3095,9 +3119,14 @@ class AttentionStore:
                 if self._sent.get(item.id) is not None and self._sent[item.id].reply_id == reply["id"]:
                     del self._sent[item.id]
                 return "item_closed"
-            self._record(reply["id"], "applied")
-            if item in self._items:
-                self._close([item], "answered_from_watch", won=[item])
+            if action == "message":
+                self._record(reply["id"], "applied")
+                if item in self._items:
+                    self._close([item], "answered_from_watch", won=[item])
+            elif self._handled.get(reply["id"], [""])[0] == "sent":
+                # Claude Code has not settled it yet: the service learns it was handed over, so that
+                # stands if the session ends first.
+                self._record(reply["id"], "sent")
             self._commit()
         return None
 
@@ -3306,6 +3335,7 @@ class AttentionStore:
         with self._lock:
             sent = set(closed_ids)
             self._closed = [c for c in self._closed if c["id"] not in sent]
+            self._hosted_closed -= sent
             self._keep()
             if self._closed:
                 self.changed.set()  # more closes wait: the next report carries them at once
