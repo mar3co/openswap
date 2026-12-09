@@ -73,6 +73,11 @@ is the default button. Also: Remove refuses while a Claude update is running
 or waiting to resume, because the update's resume looks each saved profile
 up by ID.
 
+### Approval (2026-12-09)
+
+The owner approved the plan as written: rulings R1–R4, the stated defaults
+above, and every line in its "Copy for the owner to approve" section.
+
 ## Facts checked (2026-12-08)
 
 - On the owner's Mac, `security find-generic-password` (names only, no
