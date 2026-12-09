@@ -288,3 +288,18 @@ Implementers run on Opus (the session's ruling).
       - Its Minor doc wording is fixed.
       - Its "extract and test the join decision" is declined: the branch is a single `Equatable` comparison, and a test would only assert `==`.
     - Replied on Codex's thread and resolved it.
+- **2026-12-09: merges, under the owner's go-ahead.**
+  - **mar3co/opentag#567** merged (`ed29a29e`).
+  - **mar3co/opentag#566** merged (`f9f9cc6c`).
+    - Production applied `20261213090000` after `20261212090000`, checked read-only.
+    - The portal deployed for both merges.
+  - **mar3co/opentag-plugins#9** merged.
+  - **#296** merged (`56cf07dc`).
+  - **#297:**
+    - Conflicted with main after #296, in `CHANGELOG.md` only: both PRs added "Fixed" lines, and the resolution keeps both. `claude_exec.py` merged cleanly.
+    - Rebased onto main; the suite passed on the merged tree (8,405 tests), and so did CI. Merged (`0cc71cd9`).
+    - No conflict-hunk seat: the only hand-resolved hunk is changelog text kept from both sides, with no code.
+  - **#298:**
+    - Retargeted to main before #297 merged.
+    - Rebased with `--onto origin/main 82b73e28` (clean); the suite passed (8,405 tests). Merges once its checks pass.
+  - The issues the PRs fix all closed on merge: OpenTag #525, #527, #531 and #535–#538, and #272–#277.
