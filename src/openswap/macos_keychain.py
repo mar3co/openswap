@@ -189,7 +189,7 @@ def _native_get_password(service: str, account: str) -> str | None:
         if status == -25300:  # errSecItemNotFound
             return None
         if status != 0:
-            reason = {-128: "cancelled", -25293: "authentication_failed",
+            reason = {-128: "canceled", -25293: "authentication_failed",
                       -25308: "interaction_not_allowed", -25291: "not_available"}.get(status, "system_error")
             raise KeychainError("Keychain access was canceled, denied or unavailable.", status=status, reason=reason)
         if not result.value or cf.CFGetTypeID(result) != cf.CFDataGetTypeID():

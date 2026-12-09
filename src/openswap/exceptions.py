@@ -106,3 +106,11 @@ class MigrationIncomplete(ClaudeSwitchError):
     """
 
     pass
+
+
+class TrashError(ClaudeSwitchError):
+    """A move to the Trash failed; ``reason`` says why, without the path."""
+
+    def __init__(self, path, reason: str):
+        super().__init__(f"Could not move {path} to the Trash: {reason}")
+        self.reason = reason

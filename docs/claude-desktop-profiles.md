@@ -55,7 +55,8 @@ refresh a pinned icon.
 With Desktop features enabled, the main tabs are **Claude Code**, **Claude Desktop**,
 and **Codex**. Turning Desktop features off hides the Claude Desktop tab.
 Each profile has an **Open** button and a **•••** menu for **Set up Dock shortcuts**, **Create shortcut…**,
-**Reconnect sign-in…**, **Account details…**, **Rename…**, and **Archive…**. The same actions are available under
+**Reconnect sign-in…**, **Account details…**, **Rename…**, and **Archive…**. An archived profile has a **Restore**
+button and, except for Default, a **•••** menu with **Remove…**. The same actions are available under
 **More → Claude Desktop profiles**. App checks and **About profiles** help remain
 under **Settings → Desktop → Claude Desktop**. The gear button on the Claude
 Desktop tab opens those settings; Back returns to the profile list.
@@ -265,7 +266,7 @@ background permission dialogs are shown. A successful read caches the decryption
 key only in memory. Disabling Desktop features clears that key and discards
 in-flight results. No tokens are refreshed or transferred between profiles.
 
-`openswap.log` records the pause reason (cancelled, authentication failed,
+`openswap.log` records the pause reason (canceled, authentication failed,
 interaction not allowed or Keychain unavailable), a missing item or unsupported
 value, the numeric macOS status when available, retry requests and successful
 access. An existing pause marker is reported as having an unknown original
@@ -436,7 +437,9 @@ Running means an app process exists, not that its sign-in is verified.
 its OpenSwap shortcuts from opening it. The ordinary Claude app still opens from Applications; an OpenSwap Default shortcut is disabled while Default is archived. Sign-ins, settings, local conversations, icons
 and shortcut files are kept; running windows stay open. **Archived profiles →
 Restore** makes the same profile and shortcuts usable again without
-launching it. Use Claude's own Quit action to close a running profile.
+launching it, and **Archived profiles → Remove…** removes it for good (see
+[Storage, recovery, and removal](#storage-recovery-and-removal)). Use Claude's
+own Quit action to close a running profile.
 
 The ordinary Claude app/Dock icon does not select an OpenSwap profile and can
 focus an already-running Claude instance. Open managed profiles through OpenSwap
@@ -468,10 +471,14 @@ openswap claude-desktop rename "Work" "Client work"
 openswap claude-desktop archive "Client work"
 openswap claude-desktop list --all
 openswap claude-desktop restore "Client work"
+openswap claude-desktop archive "Client work"
+openswap claude-desktop remove "Client work"
 openswap claude-desktop path
 ```
 
 Every action accepts `--json`. Names or full stable IDs identify profiles.
+`remove` works on archived profiles only and asks first; `--yes` skips the
+question, and is required with `--json` or outside a terminal.
 `shortcut --directory PATH` chooses another output folder. `add` saves a profile;
 `open` launches it. This dispatch does not construct the Code account engine,
 migrate credentials, or change automatic rotation. Shortcuts use the same open
@@ -515,9 +522,18 @@ launcher. Badge settings are saved only after the launcher is installed.
 Normal uninstall and `--zap` preserve profile data. They remove OpenSwap's
 generated profile launchers from Applications → OpenSwap Profiles and their Dock
 tiles, because the launchers can't work without OpenSwap; recreate them from the
-profile menu after reinstalling. To permanently remove a profile, first sign
-out and quit that profile in Claude, then remove its data folder yourself.
-Claude owns its Keychain entries; OpenSwap does not delete them.
+profile menu after reinstalling.
+
+To remove a profile for good, archive it, quit it in Claude, then choose
+**Archived profiles → Remove…** (or `openswap claude-desktop remove`). Remove
+refuses while that profile's Claude is open or can't be confirmed closed. It
+moves the profile's folder to the Trash as `Claude profile <name>`, deletes its
+Claude Code login from the Keychain, and takes the profile out of OpenSwap with
+its launcher in Applications → OpenSwap Profiles and its Dock icon. Until you
+empty the Trash, that folder still holds the profile's Claude sign-in. Your
+saved Claude Code account stays, and so does Claude's shared
+`Claude Safe Storage` Keychain item. Default can't be removed, only archived:
+its folder is Claude's own.
 
 ## Implementation and verification
 

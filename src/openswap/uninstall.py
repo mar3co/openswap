@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from openswap import bundle, paths
+from openswap import bundle, fsutil, paths
 from openswap.exceptions import ClaudeSwitchError
 
 # `brew rm` and `brew remove` are aliases Homebrew keeps for uninstall.
@@ -186,13 +186,16 @@ def _remove_profile_launchers(home: Path, removal: Removal) -> bool:
     the profile menu recreates them after a reinstall. A launcher that will
     not delete fails the step; Dock trouble is a warning.
     """
+    from openswap.claude_desktop_dock import owned_launchers, shortcut_folder
+
     if sys.platform != "darwin" or home != Path.home():
         return False
-    directory = _shortcut_folder()
+    directory = shortcut_folder()
     if directory is None:
         return False
     deleted, failed = [], []
-    for path in _owned_launchers(directory):
+    for shortcut in owned_launchers(directory):
+        path = shortcut.path
         resolved = path.resolve()
         try:
             shutil.rmtree(path)
@@ -215,22 +218,6 @@ def _remove_profile_launchers(home: Path, removal: Removal) -> bool:
     return bool(deleted)
 
 
-def _shortcut_folder() -> Path | None:
-    """The profile shortcuts folder, when it is a real folder."""
-    from openswap.claude_desktop_shortcut import shortcut_directory
-
-    directory = shortcut_directory()
-    return None if directory.is_symlink() or not directory.is_dir() else directory
-
-
-def _owned_launchers(directory: Path) -> list[Path]:
-    """The bundles in ``directory`` carrying OpenSwap's own marker, whichever
-    store they name: the one predicate for both the dialog and the removal."""
-    from openswap.claude_desktop_dock import owned_bundle
-
-    return [path for path in sorted(directory.iterdir()) if owned_bundle(path) is not None]
-
-
 def _dock():
     from openswap.claude_desktop_dock import NativeDock
 
@@ -245,41 +232,27 @@ def _unpin(deleted: list[Path], home: Path, removal: Removal) -> None:
     off, not a reason to keep OpenSwap installed.
     """
     from openswap.claude_desktop import default_root
-    from openswap.claude_desktop_dock import tile_path
+    from openswap.claude_desktop_dock import tile_path, unpin
 
     try:
         dock = _dock()
-        if dock.managed():
-            removal.warnings.append("Your organization manages the Dock, so the removed profile shortcuts' tiles "
-                                    "were kept. Drag them off the Dock.")
-            return
-        before = dock.snapshot()
-        if not isinstance(before, list):
-            raise ClaudeSwitchError("could not read the Dock's apps")
-        after = [row for row in before if tile_path(row) not in deleted]
-        if after == before:
-            return
         root = default_root()
         if root.is_dir():
             backup = root / "dock-backups" / f"{uuid.uuid4().hex}.plist"
         else:
             backup = app_log_path(home).parent / f"com.opensoft.openswap.dock-backup.{uuid.uuid4().hex}.plist"
-        backup.parent.mkdir(mode=0o700, exist_ok=True)
-        fd = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        with os.fdopen(fd, "wb") as stream:
-            plistlib.dump({"persistent-apps": before}, stream, fmt=plistlib.FMT_BINARY)
-        if dock.snapshot() != before:
-            raise ClaudeSwitchError("the Dock changed meanwhile")
-        dock.write(after)
-        if dock.snapshot() != after:
-            raise ClaudeSwitchError("the Dock did not keep the change")
+        state = unpin(dock, lambda row: tile_path(row) in deleted, backup)
     except Exception as e:
         removal.warnings.append(f"Could not remove the profile shortcuts' Dock tiles ({e}). Drag them off the Dock.")
         return
-    try:
-        dock.refresh()
-    except Exception:
-        removal.warnings.append("The Dock still shows the removed profile shortcuts; log out and back in to refresh it.")
+    if state == "managed":
+        removal.warnings.append("Your organization manages the Dock, so the removed profile shortcuts' tiles "
+                                "were kept. Drag them off the Dock.")
+    elif state == "unpinned":
+        try:
+            dock.refresh()
+        except Exception:
+            removal.warnings.append("The Dock still shows the removed profile shortcuts; log out and back in to refresh it.")
 
 
 def _ours(plist: Path) -> bool:
@@ -911,10 +884,8 @@ def run(zap: bool, say: Say, *, from_app: bool = False) -> int:
 def _trash_app(app: Path, say: Say) -> None:
     """Move this app to the Trash, or reveal it in Finder when that fails so
     the user can finish by hand."""
-    from openswap.widget_install import _move_to_trash
-
     try:
-        _move_to_trash(app)
+        fsutil.move_to_trash(app)
     except ClaudeSwitchError as e:
         say(str(e), error=True)
         say(f"To finish, move {app} to the Trash.")
@@ -940,9 +911,11 @@ def app_dialog() -> dict[str, str]:
         "• the Claude Code status line (your own comes back)",
         "• the widget",
     ]
-    folder = _shortcut_folder()
+    from openswap.claude_desktop_dock import owned_launchers, shortcut_folder
+
+    folder = shortcut_folder()
     try:
-        shortcuts = folder is not None and _owned_launchers(folder)
+        shortcuts = folder is not None and owned_launchers(folder)
     except OSError:
         shortcuts = False
     if shortcuts:

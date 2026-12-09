@@ -48,7 +48,7 @@ def fs(tmp_path, monkeypatch):
 
     monkeypatch.setattr(bundle, "_ditto", ditto)
     monkeypatch.setattr(bundle, "_drop_quarantine", lambda app: calls["quarantine"].append(app))
-    monkeypatch.setattr("openswap.widget_install._move_to_trash", move_to_trash)
+    monkeypatch.setattr("openswap.fsutil.move_to_trash", move_to_trash)
     monkeypatch.setattr(bundle, "CASKROOMS", (tmp_path / "no-caskroom",))
     monkeypatch.setattr(bundle, "_disk_image_mounts", lambda: set())
     _no_other_applications(monkeypatch, tmp_path)
@@ -383,7 +383,7 @@ def test_a_failed_trash_leaves_the_old_app_beside_the_new_one(fs, monkeypatch):
     def refuse(path):
         raise ClaudeSwitchError(f"Could not move {path} to the Trash: denied")
 
-    monkeypatch.setattr("openswap.widget_install._move_to_trash", refuse)
+    monkeypatch.setattr("openswap.fsutil.move_to_trash", refuse)
     target = bundle.copy_to_applications(app, plan)
     assert bundle.bundle_version(target) == "0.2.0"
     assert bundle.bundle_version(fs["apps"] / "OpenSwap (old).app") == "0.1.0"

@@ -333,7 +333,7 @@ def test_inline_retry_failure_preserves_labels_and_shows_the_recovery_action(con
     p = controller.store.add("Work")
     controller.store.update(p.id, email="kept@example.test")
     controller.monitor.poll = Mock(return_value=False)
-    controller.detector.side_effect = identity.KeyAccessError(identity.KEYCHAIN_RETRY, reason="cancelled", status=-128)
+    controller.detector.side_effect = identity.KeyAccessError(identity.KEYCHAIN_RETRY, reason="canceled", status=-128)
     controller.prompt.return_value = answer(0)
     controller.perform("retry_detection", p.id)
     controller.poll()

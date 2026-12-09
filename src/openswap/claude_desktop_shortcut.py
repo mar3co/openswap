@@ -30,10 +30,13 @@ def shortcut_directory() -> Path:
     return Path.home() / "Applications" / "OpenSwap Profiles"
 
 
-def shortcut_name(name: str) -> str:
+def file_label(name: str) -> str:
     # Profile names remain labels, never paths or source code.
-    safe = re.sub(r'[/\\:]', "-", name).strip(" .") or "Profile"
-    return f"Claude {safe}.app"
+    return re.sub(r'[/\\:]', "-", name).strip(" .") or "Profile"
+
+
+def shortcut_name(name: str) -> str:
+    return f"Claude {file_label(name)}.app"
 
 
 def launcher_command(store: DesktopProfiles, identifier: str) -> list[str]:

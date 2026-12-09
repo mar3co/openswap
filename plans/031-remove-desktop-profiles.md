@@ -1,7 +1,8 @@
 # OpenSwap feature plan: remove an archived Claude Desktop profile
 
-Status: ACCEPTED 2026-12-09 by the owner, with its stated defaults and its
-copy. The owner's rulings R1–R4, the defaults stated below and progress are
+Status: DONE 2026-12-09 in mar3co/openswap#292; the manual Mac check is
+still open. Accepted 2026-12-09 by the owner, with its stated defaults and
+its copy. The owner's rulings R1–R4, the defaults stated below and progress are
 in
 [031-remove-desktop-profiles-record.md](031-remove-desktop-profiles-record.md).
 Builds on Claude Desktop profiles (PR #144) and its reviews (plans 023, 024).

@@ -25,7 +25,7 @@ import sys
 import threading
 from pathlib import Path
 
-from openswap import bundle
+from openswap import bundle, fsutil
 from openswap.exceptions import ClaudeSwitchError
 from openswap.launch_agent import (
     _launchctl,
@@ -313,22 +313,6 @@ def legacy_host(home: Path | None = None) -> Path | None:
     return app if _bundle_id(app) == HOST_BUNDLE_ID else None
 
 
-def _move_to_trash(path: Path) -> None:
-    """Move ``path`` to the user's Trash, like Finder; a missing path is fine."""
-    try:
-        from Foundation import NSURL, NSFileManager
-
-        ok, _url, err = NSFileManager.defaultManager().trashItemAtURL_resultingItemURL_error_(
-            NSURL.fileURLWithPath_(str(path)), None, None
-        )
-    except Exception as e:
-        raise ClaudeSwitchError(f"Could not move {path} to the Trash: {e}") from e
-    if ok or not path.exists():
-        return
-    reason = err.localizedDescription() if err is not None else "unknown error"
-    raise ClaudeSwitchError(f"Could not move {path} to the Trash: {reason}")
-
-
 def _unregister_appex(appex: Path) -> None:
     """``pluginkit -r`` a copy of the appex, failing if it stays registered.
 
@@ -395,7 +379,7 @@ def retire_legacy_host(
         # the bundled one is a second provider, so a failure stops here.
         _unregister_appex(old / "Contents" / "PlugIns" / bundle.APPEX_NAME)
         uninstall_launch_agent(home=home, uid=uid)
-        _move_to_trash(old)
+        fsutil.move_to_trash(old)
     built = cache / "Build" / "Products" / "Release" / f"{HOST_PRODUCT}.app"
     built_appex = built / "Contents" / "PlugIns" / bundle.APPEX_NAME
     if built_appex.is_dir():

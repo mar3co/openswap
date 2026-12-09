@@ -40,7 +40,7 @@ CHANGED = "The account changed during detection. Try again after choosing the ac
 KEYCHAIN_RETRY = "Account details need Keychain access. Choose Detect and allow access if macOS asks."
 KEY_UNREADABLE = "Couldn't read account details from Claude's saved sign-in key. Try again later or enter the details yourself."
 _logger = logging.getLogger("openswap")
-_KEYCHAIN_REASONS = {"cancelled", "authentication_failed", "interaction_not_allowed", "not_available",
+_KEYCHAIN_REASONS = {"canceled", "authentication_failed", "interaction_not_allowed", "not_available",
                      "system_error", "timed_out", "unavailable"}
 
 

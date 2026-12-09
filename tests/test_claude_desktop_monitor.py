@@ -441,7 +441,7 @@ def test_denial_survives_restart_feature_toggle_and_adding_profiles(store, monke
 
 
 @pytest.mark.parametrize("reason,status", [
-    ("cancelled", -128), ("authentication_failed", -25293),
+    ("canceled", -128), ("authentication_failed", -25293),
     ("interaction_not_allowed", -25308), ("not_available", -25291),
     ("system_error", -999),
 ])
@@ -465,11 +465,11 @@ def test_keychain_pause_logs_reason_and_status_without_secrets(store, monkeypatc
 def test_paused_key_and_successful_retry_are_logged(store, monkeypatch, caplog):
     from openswap import claude_desktop_identity as module
     caplog.set_level("INFO", logger="openswap")
-    read = Mock(side_effect=module.macos_keychain.KeychainError("denied", reason="cancelled", status=-128))
+    read = Mock(side_effect=module.macos_keychain.KeychainError("denied", reason="canceled", status=-128))
     monkeypatch.setattr(module.macos_keychain, "get_password", read)
     detector = AccountDetector(store)
     with pytest.raises(KeyAccessError): detector._get_key()
-    assert "paused reason=cancelled" in caplog.text
+    assert "paused reason=canceled" in caplog.text
     read.side_effect, read.return_value = None, "fixture-secret-key"
     detector.retry()
     detector._get_key()

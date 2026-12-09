@@ -604,7 +604,7 @@ class TestUndoPhaseOneAndTwo:
             if path.exists():
                 shutil.rmtree(path)
 
-        monkeypatch.setattr("openswap.widget_install._move_to_trash", trash)
+        monkeypatch.setattr("openswap.fsutil.move_to_trash", trash)
         for attempt in range(2):
             lines: list[tuple[str, bool]] = []
             assert uninstall.run(False, lambda line, error=False: lines.append((line, error)), from_app=True) == 0
@@ -1270,7 +1270,7 @@ class TestUninstallCommand:
         self, harness, monkeypatch, frozen_app
     ):
         trashed = []
-        monkeypatch.setattr("openswap.widget_install._move_to_trash", trashed.append)
+        monkeypatch.setattr("openswap.fsutil.move_to_trash", trashed.append)
         monkeypatch.setattr(uninstall, "_open", lambda *a: pytest.fail("revealed"))
         lines, say = self._say()
         assert uninstall.run(False, say, from_app=True) == 0
@@ -1285,7 +1285,7 @@ class TestUninstallCommand:
         seen, _ = harness  # homebrew_brew() is None: brew is missing or cannot run
         monkeypatch.setattr(uninstall.bundle, "installed_by_homebrew", lambda home=None: True)
         monkeypatch.setattr(uninstall.bundle, "cask_prefix", lambda: tmp_path / "homebrew")
-        monkeypatch.setattr("openswap.widget_install._move_to_trash", lambda path: pytest.fail("trashed"))
+        monkeypatch.setattr("openswap.fsutil.move_to_trash", lambda path: pytest.fail("trashed"))
         lines, say = self._say()
         assert uninstall.run(True, say, from_app=True) == 1
         assert seen["remove"] == [] and seen["purge"] == [] and seen["exec"] is None
@@ -1301,7 +1301,7 @@ class TestUninstallCommand:
             raise ClaudeSwitchError(f"Could not move {path} to the Trash: permission denied")
 
         opened = []
-        monkeypatch.setattr("openswap.widget_install._move_to_trash", refuse)
+        monkeypatch.setattr("openswap.fsutil.move_to_trash", refuse)
         monkeypatch.setattr(uninstall, "_open", lambda *a: opened.append(a))
         lines, say = self._say()
         assert uninstall.run(False, say, from_app=True) == 0
@@ -1331,7 +1331,7 @@ class TestUninstallCommand:
         order = []
         monkeypatch.setattr(uninstall, "wait_for_app_to_quit", lambda: order.append("wait") or True)
         monkeypatch.setattr(uninstall, "show_app_log", lambda: order.append("log"))
-        monkeypatch.setattr("openswap.widget_install._move_to_trash", lambda path: order.append("trash"))
+        monkeypatch.setattr("openswap.fsutil.move_to_trash", lambda path: order.append("trash"))
         assert self._run(monkeypatch, "--yes", "--from-app") == 0
         assert order == ["wait", "trash"] and seen["remove"] == [False]
         assert f"Moved {frozen_app} to the Trash." in capsys.readouterr().out
@@ -1362,7 +1362,7 @@ class TestUninstallCommand:
 
     def test_terminal_command_never_trashes_or_waits(self, harness, monkeypatch, capsys, frozen_app):
         monkeypatch.setattr(uninstall, "wait_for_app_to_quit", lambda: pytest.fail("waited"))
-        monkeypatch.setattr("openswap.widget_install._move_to_trash", lambda path: pytest.fail("trashed"))
+        monkeypatch.setattr("openswap.fsutil.move_to_trash", lambda path: pytest.fail("trashed"))
         assert self._run(monkeypatch) == 0
         assert f"To finish, move {frozen_app} to the Trash." in capsys.readouterr().out
 
