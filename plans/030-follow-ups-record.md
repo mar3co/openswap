@@ -277,3 +277,14 @@ Implementers run on Opus (the session's ruling).
     - mar3co/openswap#296 (F4);
     - mar3co/openswap#297 (F3);
     - mar3co/openswap#298 (F5, stacked on #297, not yet `gh stack link`ed).
+- **2026-12-09: PR review.**
+  - **mar3co/opentag#566:** Codex found nothing. The Supabase preview branch applied every migration.
+    - The controller found its own slip: the renumber commit staged only the file move, so the runbook line still named `20261211090000_assistant_session_fixes.sql`. Fixed in `15961d68`; no other reference to the old name remains.
+  - **mar3co/opentag#567:** Codex raised one P2. A `forgetSignIn` for a newer sign-in that arrived during an older sign-out joined it, and the old sign-out stopped at its guard, so the new refusal was dropped. The app then stayed on signed-in screens.
+    - Both F2 seats had noted it as narrow; adopted because the fix is small.
+    - Fixed in `d3da611b`: a call joins a running sign-out only when made on the same sign-in; otherwise it waits, then runs its own. Unit tests: 324 pass on a fresh simulator.
+    - **Cold seat:** no Critical.
+      - Its Important (a stale refusal at an unguarded caller now waits, then signs out a new sign-in) is #428 item 7's stale-caller case with a wider window. It is narrow, so it was added to #428 rather than given a round.
+      - Its Minor doc wording is fixed.
+      - Its "extract and test the join decision" is declined: the branch is a single `Equatable` comparison, and a test would only assert `==`.
+    - Replied on Codex's thread and resolved it.
