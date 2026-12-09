@@ -176,3 +176,20 @@ outcome for each state, which the next seat checks.
 - Fix round 1 sent to the same Opus implementer (its context was about
   137k of the 400k threshold). Notes: the round-1 notes file in the
   session scratchpad, summarized above.
+- 2026-12-09: fix round 1 committed ("Finish an interrupted profile
+  removal and show its warnings"; 10 files, +148 −59). `uv run pytest`:
+  8412 passed, 13 skipped.
+  - F1: a failed save after the Trash step now says what was already done
+    (the Trash name when this call moved files) and that Remove again
+    finishes.
+  - F2: staging is now `<root>/.remove-<id>`, and each Remove first sends
+    this profile's leftovers there to the Trash.
+  - F3: with warnings, the menu shows them in the app (`show_status`); the
+    clean case keeps the notification.
+  - m7: the Keychain reason value is now `canceled`. It is only matched in
+    memory and written to `openswap.log`, never stored or sent.
+  - m1 note: "notes and statuses are dropped" is pinned by the existing
+    prune tests from #152, not by a new one.
+  - Re-review: one cold seat on Opus over the fix commit. Under the hard
+    budget, any non-Critical finding becomes a tracked issue, not another
+    round.
