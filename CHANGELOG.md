@@ -11,7 +11,7 @@ release workflow copies that section into the GitHub release, and
 opensoft.me/swap/changelog shows this file.
 -->
 
-## Unreleased
+## 0.4.6 (2026-12-08)
 
 ### New
 
