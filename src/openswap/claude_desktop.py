@@ -678,7 +678,7 @@ def main(argv: list[str]) -> int:
         elif args.action == "shortcut":
             print(f"Shortcut created: {data['path']}. Drag it from Finder to your Dock.")
         elif args.action == "remove":
-            print(f"Profile removed. {data['profile']['name']}'s files are in the Trash.")
+            print(f"Profile removed. {data['profile']['name']}'s files are in the Trash." if data["trashed"] else "Profile removed.")
             for warning in data["warnings"]:
                 print(warning)
         elif args.action == "open":

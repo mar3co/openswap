@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from openswap import logging_config
 from openswap.claude_desktop import APP_PATH, BUNDLE_ID, ClaudeDesktopApp, ClaudeDesktopError
 from openswap.claude_desktop_signin import callback_link, fourcc, link_text
 
@@ -24,24 +25,7 @@ _ERROR_DOMAINS = {"NSCocoaErrorDomain", "NSOSStatusErrorDomain", "NSPOSIXErrorDo
 
 
 def log_failure(stage, error=None):
-    """Log a fixed stage plus exception type, errno and code locations only.
-
-    No exception text, source lines, locals, paths supplied by an exception,
-    or chained exceptions: those can contain sign-in links and credentials.
-    """
-    detail = ""
-    if error is not None:
-        detail = f" exception={type(error).__name__}"
-        if isinstance(error, OSError) and isinstance(error.errno, int):
-            detail += f" errno={error.errno}"
-        frames, tb = [], error.__traceback__
-        while tb is not None:
-            code = tb.tb_frame.f_code
-            frames.append(f"{Path(code.co_filename).name}:{tb.tb_lineno}:{code.co_name}")
-            tb = tb.tb_next
-        if frames:
-            detail += " locations=" + ",".join(frames[-8:])
-    _logger.warning("Claude sign-in links: %s%s", stage, detail)
+    logging_config.log_failure("Claude sign-in links", stage, error)
 
 
 OWNER_IDS = {"com.opensoft.openswap", "com.opensoft.openswap.dev"}
