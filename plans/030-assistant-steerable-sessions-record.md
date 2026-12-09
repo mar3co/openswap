@@ -1022,3 +1022,12 @@ Cleanup wave, ledger so far:
   - Items 10 (fenced and suspension tests) and 11 (formatting) were already fixed in `b613900a`.
   - Implementer's call: the scheduled Grok routine prompt keeps "item IDs", because `sessions_list` carries no event ids; only the webhook prompt says event IDs.
   - Final seats (cold and silent-failure, Opus) are dispatched. Under the hard budget, any non-Critical finding they raise becomes an issue.
+- 2026-12-08: OpenTag cleanup wave, final seats (cold and silent-failure, Opus): no Critical. Filed under the hard budget:
+  - mar3co/opentag#536: a reopen wake lost to a concurrent claim (a millisecond race), and a wake queued before a Stop still sent (older, fails safe).
+  - mar3co/opentag#537: the docs omit the reopen exceptions and the per-subscription rule (Minor).
+  - mar3co/opentag#538: Allow keyed on any detail rather than the call's fields (Minor, unreachable with today's Mac).
+- **Plan 030 implementation complete (2026-12-08).** Every branch is settled and pushed:
+  - OpenTag: `claude/030-protocol-validator` `10d6a61b` → `claude/030-sessions-start` `36a5d51f` → `claude/030-app-operations` `045237f8` → `claude/030-app-tasks` `33b09f35` (Task 3 plus the cleanup wave). The stack has been verified on top of the current main.
+  - Plugins: `claude/030-sessions-start` `2c80130`.
+  - OpenSwap: `claude/030-session-host` `d6a38de1` → `claude/030-session-items` `dc313af2`, on top of the current main.
+  Waiting on the owner: opening PRs, merging (the migrations need an ask), the deploy order, the OpenSwap release, the TestFlight build, and the two open copy and "/" questions.
