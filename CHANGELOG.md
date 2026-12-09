@@ -24,6 +24,8 @@ opensoft.me/swap/changelog shows this file.
 
 ### Fixed
 
+- After a Claude update takes Claude links back, OpenSwap asks macOS once to return them, so sign-ins and app connections such as Exa keep reaching the Claude profile that started them. Before, they could open in another profile until you chose Reconnect sign-in.
+- While automatic sign-in is paused, OpenSwap warns you again when you open a second Claude profile, because a sign-in or app connection could then reach the wrong profile.
 - `openswap worker claude pin` now refuses Claude Code older than 2.1.259, which remote tasks can't run, instead of accepting it and failing every task.
 
 ## 0.4.5 (2026-12-03)
