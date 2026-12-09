@@ -872,6 +872,63 @@ OpenTag whole-branch final review (main `27309b26`..`045237f8`, plus plugins `b1
     with the API-surface lens, and silent-failure with authorization.
 - Each seat gets the list of already-queued findings, so it doesn't re-report them.
 
+#### OpenTag whole-branch final review, results (2026-12-08)
+
+Four Opus seats, with no Critical finding. API silent-failure: no Important either. Adjudication:
+
+
+##### API cold seat (with the API-surface lens)
+- I1 (Important, to the wave): client-facing texts say one event per item or dedupe on item id, but reopen wakes send another event under a new event_id. Fix: say an item gets another event when it reopens and dedupe on eventId / event_id. Places:
+  - mcp-server.ts:878 (the session.attention description; it also omits job_id);
+  - docs/assistant-connectors.md:76 ("only the item's ID goes to Grok");
+  - plugin SKILL.md, both copies, ~line 165.
+- M2: the attention:approvals consent copy doesn't mention Stop. This is the owner's open question 2; no change unless the owner rules.
+- M3: scope descriptions:
+  - jobs:cancel "Stop tasks it asked for" doesn't say sessions;
+  - jobs:start says "sessions" even when sessions:reply is off.
+  Consent copy was approved by the owner (R11: the copy stays as approved), so this is listed for the owner, with no change unless they rule. The SKILL table row (not consent copy) goes to the wave.
+- M4 (to the wave): assistant-connectors.md tool table:
+  - the jobs_cancel row says only tasks;
+  - the requests_get and jobs_list rows don't mention mode.
+- M5 (to the wave): plugin SKILL.md, both copies:
+  - the reasons `actions` can be empty leave out a stopping or ended session;
+  - too_many_requests lacks the exemption for allow, deny and answer on job_id items.
+- M6 (to the wave): the MCP requests_get and jobs_list descriptions don't say mode reads as task after retention.
+
+##### API silent-failure seat (with the authorization lens): no Critical or Important
+- M1, folded into the deploy-order item: if the portal deploys before the migration, webhook bodies omit job_id, which `events/list` declares required. A job_id can't be invented, so the outcome is the runbook's: the migration goes first, and the runbook states what each order does. The portal's event-id fallback still covers the event id.
+- M2 (unreachable; folded because it's cheap and in the same migration): `sessions_start` doesn't require `mcp_grant_live`, which every session tool and wake does. A grant that can't steer could start a session. Outcome: start refuses exactly as the session tools do when the grant isn't live.
+
+##### SQL silent-failure seat: one Important
+- I1 (Important, reachable though narrow; to the wave):
+  - The state: a session is interrupted while its Mac is unseen, and the Mac's key then expires. The session reads ended, so the kill switch, suspension, grant end and the owner's Stop all skip it (Stop answers ended and does nothing).
+  - What goes wrong: when the Mac reconnects (pending key or pasted renewal, with no new registration) and the same registration renews, the session is readmitted as `running` with no cancel, even though the grant is revoked or the workspace killed.
+  - Probes p1 and p2 confirmed it.
+  - Reach: a laptop asleep past its key expiry. The hosted session's own clock pauses during sleep (R8), so the session process survives.
+  - Required outcome: a session that has read ended stays over for good. If its Mac comes back, the renew doesn't readmit it, and the Mac is told to stop it with an answer the current OpenSwap worker already treats as "stop this session". Sessions interrupted while unseen whose key stays valid are unchanged (R8).
+- Notes, not findings:
+  - R10's reply-budget exemption applies to any assistant with sessions:reply. That matches the existing model, where MCP grants see every session item.
+  - Unseen sessions have no runtime bound until the key expires. Consistent with R8, and bounded by the I1 fix.
+
+##### SQL cold seat: two Important, one Minor, one premise
+- I1 (Important, reachable; to the wave): 30 days after a session job is confirmed, the purge nulls `submission`, so the Tasks tab shows it as mode task with session_state null, while requests_get and jobs_list still say session. Outcome: a session reads as a session in every listing for as long as its row exists.
+- I2 (Important, narrow; to the wave):
+  - The state: a session interrupted while claimed or starting is readmitted as running, and the Mac's later `starting` event then moves it backwards.
+  - What goes wrong: the Tasks tab flips from working to null.
+  - Outcome: a readmitted session's state never goes backwards.
+- Minor, no change: jobs_cancel has no phase check, so it re-sets cancel on a stopping or ended session. The flag is harmless, and it's the only cancel that reaches a session the server wrongly reads as ended. Keep it as a safety net.
+- Premise (crashed worker): the hosted process's stdin is a FIFO the worker writes and its stdout is a file. A crashed worker closes the FIFO, so the session takes no new messages or permission answers, and at most its in-flight turn finishes (auto-allowed tools only). That is the same exposure a task's process has on a crash today. No change.
+
+Rulings:
+- Every Important and Minor above goes to OpenTag's single cleanup wave, in
+  `opentag-cleanup-notes.md` (items 1 to 13).
+- The changes ship as a new migration, not edits to the branch's own. Production was checked
+  read-only and has migrations only through `20261207090000`, but the PRs may merge and deploy
+  separately.
+- No change to the consent copy. It stays the owner's open question.
+- Pre-dispatch ruling check (Opus) running: the notes carry status and refusal decisions on the
+  kill-switch and allow paths.
+
 Cleanup wave, ledger so far:
 - the OpenTag migration's comment at :682 overclaims;
 - the Task 4 and Task 1 Minors already ledgered;
@@ -926,3 +983,4 @@ Cleanup wave, ledger so far:
 - 2026-12-08: OpenSwap whole-branch review done (two seats, no Critical); OpenSwap cleanup wave dispatched.
 - 2026-12-08: Task 3 committed (`1b0b7481`); its cold seat and OpenTag's final review (four seats) dispatched.
 - 2026-12-08: OpenSwap cleanup wave committed (`dc313af2`, +176/−78; full suite 8,364 passed). Item 1: `reports_session(local_id)` replaces `sessions_acknowledged()`; item 2: `_session_claims_epoch` keeps `mode` claims parseable for a registration that once accepted `hosted_sessions`, and the adapter's refusal fails them unlaunched. Its final seats (cold and silent-failure, Opus) are dispatched; under the hard budget, any non-Critical finding they raise becomes a tracked issue.
+- 2026-12-08: OpenTag final review done (four seats, no Critical); cleanup notes written; pre-dispatch check running.
