@@ -256,3 +256,11 @@ Implementers run on Opus (the session's ruling).
   - The e2e `finally` shuts the server down before it asserts.
   - Gates: full suite 8,403 passed and 13 skipped; the fence test repeated 500 times under load passed.
   - Re-review: one cold seat on the fix diff (137 lines), with the reference-server change called out.
+- **F5 re-review.** No Critical, and no production or reference-server change. `Handler.timeout` was verified identical, live.
+  - All findings are test-only or comments, none reachable on production. Under the convergence rule there is no further round; the controller fixed them in `e118ddf0`:
+    - the e2e polling thread is a daemon;
+    - the two pairing tests' short holds and joins move onto `HOLD` and `WAIT`;
+    - the fence test joins the runner after its `finally`, and two of its comments are corrected;
+    - the "request timeout" wording in `remote.py` (two docstrings) and `docs/worker-protocol.md` now says per socket step.
+  - Full suite: 8,403 passed, 13 skipped. That is 17 changed lines, with no seat (mechanical and test-only).
+  - **F5 is review-settled.** `claude/030-fu-timing` is pushed, based on `claude/030-fu-attention`.
