@@ -1059,3 +1059,8 @@ Cleanup wave, ledger so far:
   - One Important: the copy overclaimed. It was corrected using the seat's own text, and that one string wasn't re-reviewed.
   - A doc reflow (Minor) was fixed.
   - OpenSwap's full suite: 8,364 passed. OAuth tests: 21 passed. Typecheck clean.
+- 2026-12-08: PRs opened with chained bases and linked as native stacks.
+  - OpenTag stack #545: #541 (validator), #542 (migration 20261208), #543 (migration 20261209), #544 (migration 20261210, plus the app).
+  - Plugins: opentag-plugins#6.
+  - OpenSwap stack #281: #279 and #280.
+  - Production read-only: the latest migration is 20261207090000, and no live grant holds `jobs:start`.
