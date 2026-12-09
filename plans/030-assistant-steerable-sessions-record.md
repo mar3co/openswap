@@ -791,6 +791,23 @@ Silent-failure seat, one new Important:
 The seat confirmed containment, the prompt-to-stdin gate, event order, every ending and the
 protocol fences.
 
+OpenSwap final review, cold seat. Full suite 8,359 passed. One Important, low reach:
+- **A session claim re-sent after the gate turned off.** If a poll's response is lost and the
+  session gate turns off before the next poll, both servers re-send the admitted claim. The
+  worker rejects it as malformed on every pass and claims nothing until a restart.
+- Ruling: cheap and within plan 030's scope, so it joins the cleanup wave. The worker fails the
+  claim unlaunched and goes on.
+
+Minors, to the cleanup wave:
+- the unused `stop()` (both seats agree);
+- the `CHANGELOG.md` wording;
+- a test half that can't fail (`observe({}, True)`).
+
+OpenSwap cleanup wave dispatched (`openswap-cleanup-notes.md`) to the Task 5 implementer, resumed
+at 357,483 tokens. Pre-dispatch check skipped: the rulings deny more or fail a claim unlaunched,
+both fail-safe, with no money or entitlement. The wave's seats will be cold plus silent-failure,
+because item 1 is on the prompt gate.
+
 Cleanup wave, ledger so far:
 - the OpenTag migration's comment at :682 overclaims;
 - the Task 4 and Task 1 Minors already ledgered;
@@ -842,3 +859,4 @@ Cleanup wave, ledger so far:
 - 2026-12-08: Task 2 reviewed (three seats, no Critical); folded items in `230abeeb`; fix round 1 running. Task 5 fix round 1 done (`b3f3b0d4`); its two seats dispatched.
 - 2026-12-08: Task 5 settled at `b3f3b0d4` and pushed; its two last findings go to the cleanup wave.
 - 2026-12-08: Task 2 settled at `045237f8` and pushed. Task 3 dispatched; OpenSwap's whole-branch review dispatched.
+- 2026-12-08: OpenSwap whole-branch review done (two seats, no Critical); OpenSwap cleanup wave dispatched.
