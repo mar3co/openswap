@@ -925,3 +925,4 @@ Cleanup wave, ledger so far:
 - 2026-12-08: Task 2 settled at `045237f8` and pushed. Task 3 dispatched; OpenSwap's whole-branch review dispatched.
 - 2026-12-08: OpenSwap whole-branch review done (two seats, no Critical); OpenSwap cleanup wave dispatched.
 - 2026-12-08: Task 3 committed (`1b0b7481`); its cold seat and OpenTag's final review (four seats) dispatched.
+- 2026-12-08: OpenSwap cleanup wave committed (`dc313af2`, +176/−78; full suite 8,364 passed). Item 1: `reports_session(local_id)` replaces `sessions_acknowledged()`; item 2: `_session_claims_epoch` keeps `mode` claims parseable for a registration that once accepted `hosted_sessions`, and the adapter's refusal fails them unlaunched. Its final seats (cold and silent-failure, Opus) are dispatched; under the hard budget, any non-Critical finding they raise becomes a tracked issue.
