@@ -1,0 +1,169 @@
+# Plan 030 follow-ups: record
+
+The findings plan 030 deferred, fixed after its rollout, plus the first directory listings. Plan 030's own record is [`030-assistant-steerable-sessions-record.md`](030-assistant-steerable-sessions-record.md). The tracking issue is mar3co/opentag#524.
+
+## Scope
+
+| Task | Issues | Repo and branch | Review seats |
+|---|---|---|---|
+| F1 Database fixes and text | mar3co/opentag#525, #527, #531, #536, #537, #538 | OpenTag `claude/030-fu-sql` (one migration), plugins `claude/030-fu-skill` | cold, silent-failure (concurrency, grant ends) |
+| F2 iPhone Tasks tab | mar3co/opentag#535 | OpenTag, after F1 | cold |
+| F3 Hosted-session fixes | mar3co/openswap#273, #274, #275, #276, #277 | OpenSwap `claude/030-fu-attention` | cold, silent-failure |
+| F4 Task sandbox signals | mar3co/openswap#272 | OpenSwap `claude/030-fu-sandbox` | cold, containment |
+| F5 Windows timing tests | mar3co/openswap#143 | OpenSwap, after F3 | cold |
+| D Directory listings | none | Claude, ChatGPT, Muse, Grok | none |
+
+Implementers run on Opus (the session's ruling).
+
+## Dependency graph
+
+- F1 and F2 share the one OpenTag worktree, so they run one after the other. F1 adds a migration, so no other OpenTag lane is open while it runs.
+- F3 and F4 both change `claude_exec.py`, in different functions (F3: refusing a session at launch; F4: the sandbox profile). They depend on nothing the other changes, so they run as parallel lanes and merge one at a time.
+- F5 edits tests that F3 may also edit (`test_worker_remote.py`), and may change runtime code, so it runs after F3 merges.
+- F1's skill text and the plugins version go out in one plugins PR.
+
+## Rulings
+
+- **R1 (2026-12-08).** The owner asked to list OpenTag in all four directories (Claude, ChatGPT, Muse, Grok), starting with Claude. Nothing had been submitted before: the claude.ai Personal, VirtualShield and Ads Online organizations had no OpenTag submission, and the public directory didn't list it. The controller prepares and fills each submission. Declarations, terms and credentials are the owner's.
+- **Directory status (2026-12-08).**
+  - **Claude, plugin bundle.** A draft is saved under Personal: `mar3co/opentag-plugins`, path `opentag`, branch `main`, auto-publish on. Validation passes with warnings that don't block a first version:
+    - four listing-only fields;
+    - a false credential finding on the skill's "pass `next_before`" wording.
+
+    mar3co/opentag-plugins#8 gave the listing its display name, links and icon location (1.1.1). The data handling answers come from the live privacy policy and terms:
+    - personal data: reads and stores;
+    - sends to no other service;
+    - retained longer than 30 days (messages 30 days, task records longer);
+    - not for under-18s.
+
+    The compliance step (contact email, plus agreeing to the Directory Terms and three statements on the organization's behalf) is the owner's.
+  - **Claude, MCP connector.** Exercise every tool on isolated test data before the test declaration.
+  - **ChatGPT and Muse.** Each needs the owner's sign-in, SecureSuite LLC's business verification, and a review account with a paired sample Mac.
+  - **Grok.** The single form at `x.ai/bot/marketplace/submit-a-plugin` takes the endpoint. Submitting accepts Cursor's Marketplace Publisher Terms. Third-party write-ups of those terms say listed plugins must be free to users and their open-source components permissive, with no GPL, AGPL or LGPL. OpenTag and the plugins are AGPL-3.0-only.
+  - **Review accounts.** Production has four `example.com` accounts named for review, created 2026-11-22 and 2026-11-25. No record of their purpose or credentials was found.
+- **R2 (2026-12-08).** mar3co/opentag-plugins#7 raised the plugins to 1.1.0, because a pinned `version` keeps marketplace installs on their cached copy. Each later skill change raises the version again.
+- **R3 (2026-12-08).** The owner approved submitting Claude's plugin listing with the account email as the contact, and the four compliance statements. It was submitted the same day, at `main` `f717bb7`, and is waiting for Anthropic's security scan.
+- **R4 (2026-12-08).** The owner asked to submit to Grok and will settle the Publisher Terms (AGPL, free use) right after.
+  - The form is filled in: publisher OpenTag (`opentag`), endpoint `https://opentag.me/mcp`, targets Grok, Grok Bot and Cursor. The description says "Published by SecureSuite LLC".
+  - The testing steps use the connector review pair (Morgan signs in; Rowan's agenda message is unread).
+  - The owner adds the password, ticks the tested box, and submits. The controller never types a password.
+- **R5 (2026-12-08).** The owner confirmed the four `example.com` review accounts are ours. The connector pair (`rowan`, `morgan`) are contacts with a demo exchange but no paired Mac. `app-review-casey` has a paired Mac.
+- **R6 (2026-12-08), #538.** `allow` needs `tool_name` plus an input preview or a description. This follows plan 030's ratified rule that `allow` is listed only while the call it allows is shown.
+  - Hosted Edit and Write prompts often carry `tool_name` alone today, so F3 adds the input preview to hosted prompts (folded into F3 as item 6).
+  - Corrected 2026-12-08 by F3: `main` already builds `input_preview` for hosted prompts (`_hosted_prompt` uses the hook's own builder). The pre-dispatch claim that only hooks set it was wrong, so a Mac on 0.4.6 keeps `allow` for hosted Edit and Write prompts. F3 item 6 only tightened a test and the docs.
+- **R7 (2026-12-08), pre-dispatch checks.**
+  - **F3:** all five items were rewritten from the check (`followups/f3-check.md`).
+    - #273 holds `applied` until Claude Code acts.
+    - #274 is fixed at the source: no hosted fields once they would be refused, and the ladder is unchanged.
+    - #275 covers every hold in force, and an open prompt still waits.
+    - #277 keeps every hosted close.
+  - **F1:** items 1–5 were rewritten from the check (`followups/f1-check.md`), under one rule: never confirm on a Mac's behalf in a way its later reconcile refuses.
+    - #525 changes only what the database can prove.
+    - #527 is narrowed to `poll` and new work.
+    - #531 makes "ended" permanent for every key-expiry path, and the Mac's reconcile is still accepted.
+    - #531 touches grant revocation, so F1 gets its one re-pass.
+
+## Ledger
+
+- **F4 (mar3co/openswap#272).** Commit `b4201fa1` on `claude/030-fu-sandbox`.
+  - The sandbox profile adds `(deny signal)` and `(allow signal (target same-sandbox))`.
+  - Three containment tests; the first fails on the old profile.
+  - Full suite: 8379 passed, 13 skipped.
+  - The controller added one sentence to `docs/worker-protocol.md`.
+  - Codex: no gap; its own sandbox already has the rule.
+  - The implementer raised one out-of-scope point: Codex's `auto_review` can approve commands outside Codex's sandbox. It is filed for a ruling.
+  - One cold seat (under 150 lines). No Critical or Important findings, three Minors, which the controller fixed:
+    - deleted the worker-side test, which can't fail for any profile change because Seatbelt checks only the sender;
+    - the second-sandbox target now waits until its profile is in force;
+    - the doc's signal sentence now follows the ssh sentence.
+  - No re-review seat: the fixes change only tests and docs, and the suite was re-run (8378 passed, 13 skipped). Commit `97e9c2b9`, pushed.
+- **F1 re-pass (2026-12-08), the round's single re-pass.**
+  - Items 1 and 4: no problem. A later claim on the same Mac row is sound proof for OpenSwap; the docs note what a third-party worker loses.
+  - Item 2: narrowed to `poll` alone, so submit and start keep the online reading the app shows. The readmission gate reads the heartbeat-only time.
+  - Item 3 gained four rows:
+    - both `pair` branches, pinned;
+    - a session still admitted when every key expired ends at the reconnect;
+    - still ended after a provisional `reconcile interrupted`;
+    - `stale_epoch` ahead of every `lease_lost` branch.
+  - The OpenSwap doc and reference service line for a same-registration session `stale_epoch` went to F3 as item 7.
+  - F1 dispatched to a fresh Opus implementer.
+- **F3 (mar3co/openswap#273–#277).** Commit `c889e29b` on `claude/030-fu-attention`.
+  - Items 1–7 are done; every outcome row has a test that failed before the fix.
+  - Full suite: 8399 passed, 13 skipped (baseline 8376).
+  - About 470 changed lines on a concurrency path (the report lock), so the first review has two seats: cold and silent-failure, both on Opus.
+  - Out of scope, from the implementer:
+    - The reference server refuses `assistant_replies_enabled` without `attention_origin`, where OpenTag accepts it. The worker never sends it unacknowledged. It is folded into a fix round if one runs, otherwise filed.
+    - A crash in the microseconds between writing a verdict and saving the queued `sent` leaves the reply unacknowledged. Not reachable in practice; noted only.
+- **F3 review (2026-12-08).**
+  - Silent-failure seat: two Importants, both new with this diff:
+    - a failed capabilities send while the gate flips off and back on leaves hosted sessions off on the Mac while OpenTag keeps offering them, until the Mac registers again (reproduced by the seat's probe);
+    - the report lock holds the sync thread while a report stalls on an unresponsive folder.
+  - Cold seat: no Critical or Important. Two doc Minors:
+    - the general `item_closed` definition lacks the hosted withdrawal case;
+    - the same-registration `stale_epoch` text describes OpenTag behavior from F1.
+  - **Release order:** OpenTag's F1 deploys before OpenSwap 0.4.7 is published.
+  - **Unverified assumption, ledgered:** `applied` on a state change away from `requires_action` assumes Claude Code sends `control_cancel_request` before that state frame when it withdraws an unread answer. Only a live run shows the order, and the window is milliseconds. The live check doesn't probe it.
+  - Fix round 1 (`followups/f3-fix1-notes.md`) went to the same implementer, resumed at 292,642 tokens of context (under 400k).
+- **F3 fix round 1.** Commit `af688e11`.
+  - The failed-send marker now forces a resend of the current set.
+  - The withdrawal takes the report lock without waiting, and skips to a later pass when a report holds it.
+  - The two doc Minors are fixed.
+  - Full suite: 8403 passed, 13 skipped. Each new first-row test fails on `c889e29b`.
+  - One cold seat on the fix diff (124 lines).
+- **F1 (mar3co/opentag#525, #527, #531, #536, #537, #538).**
+  - Commits: OpenTag `c7c062ac` on `claude/030-fu-sql`, plugins `f5e83bf` on `claude/030-fu-skill`.
+  - One migration, `20261211090000`: two columns, `last_heartbeat_at` and `key_lapsed_at`, and seven copied functions. Only about 54 lines differ from their sources (`followups/f1-review/functions.diff`).
+  - New pgTAP file with 124 assertions; 35 of them fail on the old functions, covering every changed row. The #536 race was shown failing then passing with a two-session script outside CI.
+  - Gates:
+    - pgTAP: 60 files, 3,709 assertions;
+    - portal: 732; core: 1,209;
+    - lint and typecheck clean;
+    - plugin checks pass.
+  - `main` gained two iOS-only commits (#553, #554) since the base. No file overlap, so the branch rebases before the PR.
+  - First review: cold and silent-failure seats on Opus.
+  - Out of scope, from the implementer:
+    1. A confirmed session's renew still answers `lease_lost`, as today.
+    2. Two narrow #525 cases:
+       - a job abandoned after a cursor conflict, then canceled before a later claim, stays unconfirmed;
+       - 90-day retention can delete the proving claim.
+    3. #538's rule also removes `allow` from the owner's own items whose detail has only `tool_name`.
+    4. The portal tells assistants "This connection was disconnected in OpenTag." for all three `unauthorized` causes. That is a copy decision for the owner.
+- **F3 re-review of fix round 1: no Critical or Important.** Three Minors:
+  - the general `item_closed` clause and the `_capabilities_sent` comment, both fixed by the controller in `0aa70aef`;
+  - the `gate_still_off` cases pass on the parent too. They stay as regression coverage for row 2.
+  - The seat's mutation checks show the stall test and both `gate_back_on` cases fail without the fix.
+  - F3 is review-settled, and `claude/030-fu-attention` is pushed.
+- **F1 review.**
+  - **Silent-failure seat: one Important (reachable, rare).** #525's cancel-list rule cuts off OpenSwap's only retry for confirming a binding it abandoned after a `cursor_conflict`: openswap `remote.py:1104-1121` and `:1321-1355` rely on the service listing the job until it is confirmed.
+    - Everything else probed fails safe: the reopen lock (a two-session probe with no deadlock), pair maintenance, `stale_epoch` ordering, null `last_heartbeat_at`, wake cancels, and the allow rule on owners' items (every OpenSwap allow path sends an input preview or description).
+  - **Cold seat: no Critical or Important.** It confirmed each copied function differs from its source only as `functions.diff` shows, and reproduced the wake race failing on the old trigger and passing on the new. Three Minors:
+    - test x6 passes vacuously;
+    - "no wake while notices are off" overstates the code, since a wake queued before the switch still goes out;
+    - the doc list of readmission-as-heartbeat readers is incomplete.
+  - **Fix round 1** (`followups/f1-fix1-notes.md`):
+    - #525 keeps listing what the Mac itself abandoned, or the change comes out and #525 closes with that reason;
+    - the three Minors are fixed.
+  - The same implementer was resumed at 299,578 tokens of context.
+  - No pre-dispatch check: the ruling touches no money or entitlement, and it restores pre-F1 behavior for the affected state.
+- **F1 fix round 1.** Commits: OpenTag `8f409910`, plugins `3d93bb4`.
+  - #525 kept with a discriminator: a new `reconciled_at` column, backfilled from the 90-day audit log.
+  - Test x6 is fixed, and a `claimed()` helper now raises if a start returned no job, which caught a second silent pass.
+  - The notices wording and the doc lists are fixed.
+  - Gates: pgTAP 3,719 assertions; portal 732; core 1,209; plugins pass.
+- **R8 (2026-12-08), controller, a revisit of R7's #525 row: take #525's change out; mar3co/opentag#525 closes without a code change.**
+  - The discriminator costs a column, a production backfill from the audit log and a heartbeat rule, only to remove a stale ID that OpenSwap ignores. The grant-end lock already skips cancelled jobs.
+  - It still left two abandoned-job cases out of the list: a reconcile refused as final, and one older than the audit window.
+  - Listing until confirmed is OpenSwap's retry channel for abandoned bindings, and keeping it is the only option with no gap.
+  - Fix round 2 (`followups/f1-fix2-notes.md`) went to the same implementer, resumed at 358,813 tokens (under 400k).
+- **F1 fix round 2.** Commit `69e72451`.
+  - #525's change is fully removed: no `reconciled_at`, no leave-out rule. The controller confirmed the heartbeat's `cancel_job_ids` query is identical to `20261210090000`'s.
+  - The abandoned-job case stays pinned (assertions 7 and 8).
+  - Gates: pgTAP 60 files, 3,710 assertions; race script passes; portal 732; core 1,209; plugins pass.
+  - Re-review: one cold seat on the combined fix diff (196 lines).
+- **F1 re-review: no Critical or Important.** Two Minors, both fixed by the controller in `2ad6ec92`:
+  - a repeated cancel-list assertion with a wrong name, removed;
+  - the cap of 100 per heartbeat added to the doc sentence.
+  - The file passes 124 of 124 on a fresh build.
+  - The seat's mutation check confirms that putting back c7c062ac's rule fails the cancel-list test.
+  - **F1 is review-settled.** It rebased cleanly onto `origin/main` (`a152859d`, iOS-only commits) and is pushed: OpenTag `claude/030-fu-sql` and plugins `claude/030-fu-skill`.
+  - mar3co/opentag#525's body now states R8. It closes when the F1 PR merges.
