@@ -31,9 +31,11 @@ from openswap.worker.protocol import (
 )
 
 STATES = frozenset(state.value for state in JobState)
-# The protocol caps heartbeat cancel_job_ids; a longer list is a malformed response.
 logger = logging.getLogger(__name__)
+# The protocol caps heartbeat cancel_job_ids; a longer list is a malformed response.
 MAX_CANCEL_IDS = 100
+# A request to the service gives up after this long.
+REQUEST_TIMEOUT_SECONDS = 5
 # Reserved by the protocol: v1 has no approval/resume operation, so it fails closed.
 APPROVAL = "waiting_for_approval"
 # Local diagnostics the protocol does not list, and the listed code each is
@@ -164,7 +166,7 @@ class Transport:
             headers["Authorization"] = f"Bearer {key}"
         request = Request(f"{self.url}/v1/{operation}", encoded, headers, method="POST")
         try:
-            with self.opener.open(request, timeout=5) as response:
+            with self.opener.open(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
                 result = self._read(response)
         except HTTPError as exc:
             with exc:

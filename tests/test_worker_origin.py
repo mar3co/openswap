@@ -34,7 +34,8 @@ from openswap.worker.refserver import ControlStore, make_server
 from openswap.worker.remote import RemoteClient, Transport
 from openswap.worker.runtime import WorkerRuntime, read_worker_snapshot
 from tests.test_worker_pairing_status import keychain  # noqa: F401 (fixture)
-from tests.test_worker_remote import FakeAdapter, StoreTransport
+from tests.test_worker_remote import WAIT, FakeAdapter, StoreTransport
+from tests.test_worker_remote_e2e import patient_loopback  # noqa: F401 (fixture)
 
 URL = "http://127.0.0.1:8765"
 CHATGPT = {"kind": "assistant", "label": "ChatGPT"}
@@ -692,10 +693,7 @@ def test_menu_status_shows_the_running_tasks_origin():
 # --- end to end over loopback: submit-test and a refused assistant job ------------------------
 
 
-WAIT = 20
-
-
-def test_loopback_origin_submit_test_and_refusal(tmp_path, keychain, capsys):  # noqa: F811
+def test_loopback_origin_submit_test_and_refusal(tmp_path, keychain, capsys, patient_loopback):  # noqa: F811
     store = ControlStore(tmp_path / "service" / "db")
     with make_server(store, port=0) as server:
         serving = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})

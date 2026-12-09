@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from tests.test_worker_remote import remote_setup
+from tests.test_worker_remote import WAIT, remote_setup
 
 from openswap import macos_keychain
 from openswap.exceptions import ConfigError, LockError
@@ -918,14 +918,14 @@ def test_rotation_never_holds_back_a_heartbeat(tmp_path, keychain):
     def slow_saver(root, url, enrollment, *, previous_key):
         stored = pairing.store_rotated_key(root, url, enrollment, previous_key=previous_key)
         saved.set()
-        release.wait(15)  # the Keychain item holds the new key; the identity is not swapped yet
+        release.wait(WAIT)  # the Keychain item holds the new key; the identity is not swapped yet
         return stored
     rig.configured.key_saver = slow_saver
     rig.configured._heartbeat_pass()
     syncing = threading.Thread(target=rig.configured._sync_pass)
     syncing.start()
     try:
-        assert saved.wait(15)
+        assert saved.wait(WAIT)
         beating = threading.Thread(target=rig.configured._heartbeat_pass)
         beating.start()
         beating.join(10)
@@ -934,7 +934,7 @@ def test_rotation_never_holds_back_a_heartbeat(tmp_path, keychain):
         assert rig.configured.client is rig.clients[0] and len(rig.clients) == 1
     finally:
         release.set()
-        syncing.join(15)
+        syncing.join(WAIT)
     assert rig.client.transport.key == rig.saved()["device_key"] != rig.original_key
     rig.configured._heartbeat_pass()
     assert len(rig.clients) == 1 and rig.calls.count("register") == 1 and rig.client.state == "online"
@@ -949,7 +949,7 @@ def test_a_stalled_rotation_never_makes_a_launch_wait(tmp_path, keychain):
     def slow_saver(root, url, enrollment, *, previous_key):
         stored = pairing.store_rotated_key(root, url, enrollment, previous_key=previous_key)
         saved.set()
-        release.wait(15)  # the Keychain holds the new key; the identity is not swapped yet
+        release.wait(WAIT)  # the Keychain holds the new key; the identity is not swapped yet
         return stored
     rig.configured.key_saver = slow_saver
     rig.configured._heartbeat_pass()
@@ -958,7 +958,7 @@ def test_a_stalled_rotation_never_makes_a_launch_wait(tmp_path, keychain):
     syncing = threading.Thread(target=rig.configured._sync_pass)
     syncing.start()
     try:
-        assert saved.wait(15)
+        assert saved.wait(WAIT)
         results = []
         started = time.monotonic()
         guard = threading.Thread(target=lambda: results.append(rig.configured.launch_allowed("job")))
@@ -971,7 +971,7 @@ def test_a_stalled_rotation_never_makes_a_launch_wait(tmp_path, keychain):
         assert rig.configured.launch_allowed("job") is False  # any other key is refused
     finally:
         release.set()
-        syncing.join(15)
+        syncing.join(WAIT)
 
 
 
@@ -1007,7 +1007,7 @@ def test_a_re_pair_during_a_stalled_rotation_rebuilds_the_client(tmp_path, keych
 
     def stalled_saver(root, url, enrollment, *, previous_key):
         entered.set()
-        release.wait(15)  # waiting on the pairing lock while the owner re-pairs
+        release.wait(WAIT)  # waiting on the pairing lock while the owner re-pairs
         return pairing.store_rotated_key(root, url, enrollment, previous_key=previous_key)
     rig.configured.key_saver = stalled_saver
     rig.configured._heartbeat_pass()
@@ -1015,7 +1015,7 @@ def test_a_re_pair_during_a_stalled_rotation_rebuilds_the_client(tmp_path, keych
     syncing = threading.Thread(target=rig.configured._sync_pass)
     syncing.start()
     try:
-        assert entered.wait(15)
+        assert entered.wait(WAIT)
         pairing.unpair(rig.root)
         new_worker = pairing.pair(rig.root, ROTATION_URL, rig.store.issue_code(),
                                   transport=StoreTransport(rig.store, None))
@@ -1025,7 +1025,7 @@ def test_a_re_pair_during_a_stalled_rotation_rebuilds_the_client(tmp_path, keych
         assert client is not old and client.worker_id == new_worker
     finally:
         release.set()
-        syncing.join(15)
+        syncing.join(WAIT)
     assert rig.saved()["worker_id"] == new_worker  # the stalled rotation wrote nothing over it
 
 

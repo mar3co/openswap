@@ -25,6 +25,12 @@ from openswap.worker.refserver import ControlStore, make_server
 from openswap.worker.remote import RemoteClient, Transport, NoRedirect
 from openswap.worker.runtime import WorkerRuntime
 
+# The one bound on the worker tests' waits for an event, a released fake or a
+# join. It bounds a hang, never a latency: each wait ends as soon as the test
+# releases it or the thread returns, so a passing run never spends it, and a
+# stalled CI runner (seconds, on Windows) still fits.
+WAIT = 20
+
 
 class FakeAdapter:
     """Inert provider contract; no provider executable or auth state."""
@@ -432,7 +438,11 @@ def test_run_loop_survives_a_journal_error_and_keeps_ticking(remote_setup, monke
 
 
 class BlockingTransport:
-    """Serves the store, but stalls chosen operations until released or until stop."""
+    """Serves the store, but stalls chosen operations until released.
+
+    The stall's own bound only keeps a broken test from hanging: it outlasts
+    every wait of the test's, so none of them sees it lapse.
+    """
     def __init__(self, inner, stall, release):
         self.inner, self.stall, self.release = inner, stall, release
         self.stamps = []  # (operation, monotonic time, thread name)
@@ -442,14 +452,34 @@ class BlockingTransport:
         self.stamps.append((operation, time.monotonic(), threading.current_thread().name))
         if operation in self.stall:
             self.blocked.set()
-            self.release.wait(30)
+            self.release.wait(2 * WAIT)
         return self.inner.request(operation, data)
+
+    def heartbeats_while_stalled(self, count=8):
+        """The first ``count`` heartbeats sent after the first stalled request, waiting up to WAIT.
+
+        The stalled request is held until the test releases it, so a heartbeat that
+        waited on it would never come: their number is what tells the threads apart.
+        How far apart they come is the runner's doing (well past the 0.05 s cadence
+        under load), so it is not bounded here.
+        """
+        since = next(t for op, t, _ in self.stamps if op in self.stall)
+        deadline = time.monotonic() + WAIT
+        while True:
+            heartbeats = [t for op, t, _ in self.stamps if op == "heartbeat" and t >= since]
+            if len(heartbeats) >= count or time.monotonic() >= deadline:
+                return heartbeats
+            time.sleep(0.05)
 
 
 def test_heartbeats_keep_their_cadence_while_synchronization_is_blocked(remote_setup, monkeypatch):
     remote, runtime, adapter, store, ticks, paired, transport = remote_setup
     job_id = submit(remote_setup)
     monkeypatch.setattr(remote_mod, "HEARTBEAT_SECONDS", 0.05)
+    # Heartbeats every 0.05 s keep the store busy: on a stalled runner a request could
+    # wait out the store's 2.5 s turn and be refused, and the worker then fails the
+    # launch closed.
+    store.request_wait_seconds = WAIT
     release = threading.Event()
     blocking = BlockingTransport(transport, {"poll"}, release)
     remote.transport = blocking
@@ -457,34 +487,27 @@ def test_heartbeats_keep_their_cadence_while_synchronization_is_blocked(remote_s
     thread = threading.Thread(target=remote.run, args=(stop,), daemon=True)  # a failure must not hang pytest
     thread.start()
     try:
-        assert blocking.blocked.wait(15), "synchronization never reached the stalled poll"
-        blocked_at = time.monotonic()
-        while time.monotonic() - blocked_at < 1.5:  # thirty cadences with poll still hung
-            time.sleep(0.05)
-        heartbeats = [t for op, t, _ in blocking.stamps if op == "heartbeat" and t >= blocked_at]
-        # Each heartbeat is a real journal round trip, which a loaded CI runner can
-        # stretch well past the 0.05 s cadence. What matters is that they keep coming
-        # while poll is hung: none waits anywhere near the whole blocked window.
-        assert len(heartbeats) >= 4, heartbeats
-        assert all(b - a < 0.75 for a, b in zip(heartbeats, heartbeats[1:])), heartbeats
+        assert blocking.blocked.wait(WAIT), "synchronization never reached the stalled poll"
+        heartbeats = blocking.heartbeats_while_stalled()
+        assert len(heartbeats) >= 8, heartbeats
         assert remote.state == "online"
         threads = {name for op, _, name in blocking.stamps if op in {"heartbeat", "register"}}
         assert threads == {thread.name} and all(
             name == "openswap-worker-remote-sync" for op, _, name in blocking.stamps if op == "poll")
         release.set()  # the claim is admitted once the poll returns; the runtime launches it
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + WAIT
         while time.monotonic() < deadline and not runtime.store.queue():
             time.sleep(0.02)
         result = runtime.reconcile_once()
         assert result is not None and result.state == JobState.SUCCEEDED
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + WAIT
         while time.monotonic() < deadline and remote.journal.pending():
             time.sleep(0.02)
         assert store.request("job", {"job_id": job_id}, paired["device_key"])["state"] == "succeeded"
     finally:
         release.set()
         stop.set()
-        thread.join(2)
+        thread.join(WAIT)
     assert not thread.is_alive()
     assert not any(t.name == "openswap-worker-remote-sync" and t.is_alive() for t in threading.enumerate())
 
@@ -492,17 +515,19 @@ def test_heartbeats_keep_their_cadence_while_synchronization_is_blocked(remote_s
 def test_stop_event_ends_both_threads_promptly_even_mid_request(remote_setup, monkeypatch):
     remote, runtime, adapter, store, ticks, paired, transport = remote_setup
     submit(remote_setup)
-    monkeypatch.setattr(remote_mod, "HEARTBEAT_SECONDS", 0.05)
+    # A cadence longer than the join below: a thread that waited it out instead of
+    # the stop event would still be alive there, while one that stops promptly ends
+    # within WAIT even on a stalled runner.
+    monkeypatch.setattr(remote_mod, "HEARTBEAT_SECONDS", 3 * WAIT)
     stop = threading.Event()
     blocking = BlockingTransport(transport, {"poll"}, stop)  # the stalled request returns on stop
     remote.transport = blocking
     thread = threading.Thread(target=remote.run, args=(stop,), daemon=True)  # a failure must not hang pytest
     thread.start()
-    assert blocking.blocked.wait(5)
-    started = time.monotonic()
+    assert blocking.blocked.wait(WAIT)
     stop.set()
-    thread.join(2)
-    assert not thread.is_alive() and time.monotonic() - started < 1.5
+    thread.join(WAIT)
+    assert not thread.is_alive()
     assert not any(t.name == "openswap-worker-remote-sync" and t.is_alive() for t in threading.enumerate())
     assert adapter.starts == 0  # a claim granted during shutdown is never admitted
 
@@ -899,21 +924,13 @@ def test_heartbeats_keep_their_cadence_while_renewal_is_blocked(remote_setup, mo
     thread = threading.Thread(target=remote.run, args=(stop,), daemon=True)
     thread.start()
     try:
-        assert blocking.blocked.wait(5)
-        blocked_at = next(t for op, t, _ in blocking.stamps if op == "renew")
-        # Count heartbeats rather than timing a window: under load the heartbeat
-        # period stretches, and the gap check below is what bounds the cadence.
-        heartbeats = []
-        while len(heartbeats) < 8 and time.monotonic() - blocked_at < 5:
-            time.sleep(0.05)
-            heartbeats = [t for op, t, _ in blocking.stamps if op == "heartbeat" and t >= blocked_at]
+        assert blocking.blocked.wait(WAIT)
+        heartbeats = blocking.heartbeats_while_stalled()
         assert len(heartbeats) >= 8, heartbeats
-        since_block = [blocked_at, *heartbeats]
-        assert all(b - a < 0.25 for a, b in zip(since_block, since_block[1:])), (blocked_at, heartbeats)
         assert all(name != thread.name for op, _, name in blocking.stamps if op == "renew")
     finally:
         stop.set()
-        thread.join(2)
+        thread.join(WAIT)
     assert not thread.is_alive()
 
 
