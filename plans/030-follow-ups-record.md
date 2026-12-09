@@ -301,5 +301,10 @@ Implementers run on Opus (the session's ruling).
     - No conflict-hunk seat: the only hand-resolved hunk is changelog text kept from both sides, with no code.
   - **#298:**
     - Retargeted to main before #297 merged.
-    - Rebased with `--onto origin/main 82b73e28` (clean); the suite passed (8,405 tests). Merges once its checks pass.
+    - Rebased with `--onto origin/main 82b73e28` (clean); the suite passed (8,405 tests).
+    - GitHub started no CI on the push, because the PR still showed #297's conflict. Closing and reopening it started the run. Merged (`55f9b131`).
+  - **This record (#299):**
+    - Its first `test-windows` run failed `test_configured_background_polling_loop`, a pairing test, on a main without #298. #298 adds `patient_loopback` to exactly that test for #143 and #250.
+    - Rebased onto main with #298, then merged.
+  - **Plan 029's record** (`claude/029-record`, never opened as a PR) opened as #300 under the owner's go-ahead. Its plans-index row is corrected to DONE.
   - The issues the PRs fix all closed on merge: OpenTag #525, #527, #531 and #535–#538, and #272–#277.
