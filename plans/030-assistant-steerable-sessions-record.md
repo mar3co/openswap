@@ -773,11 +773,30 @@ any PR opens.
 - (2)–(4): a reopen wakes only under the same conditions as a first wake (notices on, the
   session answerable), and an item has at most one undelivered wake per subscription.
 
+OpenSwap whole-branch final review (Opus: cold, plus silent-failure and containment).
+Silent-failure seat, one new Important:
+- **After a sleep over 24 hours, Allow is offered on a prompt whose call isn't shown.**
+  - The hosted 30-minute wait runs on `time.monotonic` and pauses while the Mac sleeps (R8).
+  - OpenTag stops serving an item's detail after 24 hours, and `attention_offered_actions` drops
+    `answer` without the detail but never `allow`.
+  - On wake, the full report reopens the item and wakes the assistant. It sees `detail: null`
+    with `allow` offered, and an allow is applied.
+  - The seat confirmed the worker side by experiment and the OpenTag side by reading.
+  - Reachable: a laptop closed over a weekend with a prompt waiting.
+  - Ruling: must be fixed in the cleanup wave before any PR. OpenTag offers and accepts `allow`
+    only while the item's detail is served, as for `answer`.
+- **Minor:** `HostedSession.stop()` and its `stopped` ending have no production caller (every
+  cancel goes through `interrupt()`).
+- **Minor (docs):** "30 minutes of waiting" doesn't say sleep doesn't count.
+The seat confirmed containment, the prompt-to-stdin gate, event order, every ending and the
+protocol fences.
+
 Cleanup wave, ledger so far:
 - the OpenTag migration's comment at :682 overclaims;
 - the Task 4 and Task 1 Minors already ledgered;
 - Task 5 items 1–2 above.
 - Task 2 fix-round findings 1–5 above.
+- OpenSwap final review: `allow` only while the detail is served (OpenTag); the docs' sleep note; the unused `stop()`.
 
 ## Status
 
