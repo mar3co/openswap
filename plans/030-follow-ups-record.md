@@ -204,3 +204,14 @@ Implementers run on Opus (the session's ruling).
 - **F2 fix round:** `followups/f2-fix3-notes.md`, same implementer, resumed at 256,594 tokens.
   - No pre-dispatch check: there is no money or entitlement ruling, and the round is small.
   - A scoped re-review follows.
+- **F2 fix round.** Commit `d14a1cdc`.
+  - **A:** `RefusedSignOut.continues(from:stored:now:)` is checked before `forget()` and again after the revoke. The sign-out stops if the app signed out another way or a new sign-in completed meanwhile.
+  - **B:** that decision is tested in 9 states; the changed-sign-in rows fail on the round-3 rule. Both docs are fixed.
+  - **C:** a "Couldn’t refresh: <message>" line appears as the detail's first row, orange, matching `Views.swift:293`'s "Could not refresh".
+  - Unit tests: 324 pass. The same 9 walkthroughs time out at load around 270.
+  - Two narrow gaps remain:
+    - A stale call landing between a new sign-in's token store and the app marking it can still delete the new tokens, because `forget()` deletes whatever is stored.
+    - The owner's own `signOut()` race.
+    - Both were added to mar3co/opentag#428 (items 3 and 7).
+  - Re-review: one cold seat on the fix diff (163 lines).
+  - The controller is re-running the 9 walkthroughs alone. The load comes from other sessions' rspec suites and a WebDriverAgent device run.
