@@ -133,6 +133,23 @@ cite R11). The consent copy stays as approved.
 Rejected: letting the starting assistant stop its own sessions without `jobs:cancel`;
 leaving the gap (the 30-minute end and the app's Stop cover it).
 
+### R12 (2026-12-08): messages starting with "/" are no longer refused
+
+Owner ruling (asked at the end of implementation): drop the refusal of hosted-session
+follow-ups whose text starts with `/`. Supersedes spec decision 4's refusal (the spec's
+lines on it cite R12).
+
+Why: the session runs with `--disable-slash-commands`, and every message follows its
+sender's note, so the refusal blocked only text that happens to begin with a path
+(`/Users/…`) and protected nothing. OpenSwap `c5ee92f4`.
+
+### R13 (2026-12-08): the approvals consent line mentions stopping
+
+Owner ruling. `attention:approvals` now reads "Review, approve, start and stop tasks and
+sessions on your Macs" (was "Review, approve and start task requests on your Macs").
+The scope also covers the app's Stop (`task_stop`). Existing sign-ins keep their grant;
+only the wording changes. OpenTag `9d9e25ec`.
+
 ### Stated to the owner (2026-12-08), no ruling needed
 
 - A worker restart or OpenSwap update ends an open session (`interrupted`).
@@ -1031,3 +1048,4 @@ Cleanup wave, ledger so far:
   - Plugins: `claude/030-sessions-start` `2c80130`.
   - OpenSwap: `claude/030-session-host` `d6a38de1` → `claude/030-session-items` `dc313af2`, on top of the current main.
   Waiting on the owner: opening PRs, merging (the migrations need an ask), the deploy order, the OpenSwap release, the TestFlight build, and the two open copy and "/" questions.
+- 2026-12-08: owner rulings R12 (drop the "/" refusal) and R13 (consent line), plus the go-ahead to open all PRs and link both stacks. Changes: OpenSwap `c5ee92f4`, OpenTag `9d9e25ec`. A cold seat (Opus) is running, and so is OpenSwap's full suite.

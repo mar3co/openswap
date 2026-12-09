@@ -41,7 +41,7 @@ steering out on purpose.
   message reads; `sessions_list`, `sessions_get`, `sessions_message_read`,
   `sessions_reply`; the `session.attention` wake; the Mac's **Replies from
   assistants** switch; an assistant's message reaches a session named as
-  "<label>, the owner's assistant", and text starting with `/` is refused;
+  "<label>, the owner's assistant", and text starting with `/` was refused (withdrawn, R12);
   the 30-replies-an-hour budget per connection. A reply is bound to an open
   item that offers the action; `allow` is offered only when **Send details**
   is on and the preview shows the whole call (`attention.py` `_actions`). One
@@ -123,7 +123,7 @@ sees:
 4. **Follow-ups.** A follow-up message is at most 1,000 characters and
    counts toward the 30 an hour (R10). It reaches the session named as from
    the assistant ("Reply from <label>, the owner's assistant:"), or as the
-   owner's from the app, and text starting with `/` is refused, as for every
+   owner's from the app, and text starting with `/` was refused (withdrawn, R12), as for every
    session today. The first message is the start's `task` (up to 32,000
    characters).
 5. **How a session ends.**
@@ -332,7 +332,7 @@ process as an interactive session on that profile).
 | Pinned Claude Code below the new floor | refused at pin and at launch |
 | A turn ends, Claude Code `idle` | an `idle` item with `job_id` and the answer; one `session.attention` wake per subscribed assistant that can see the Mac; no push, no Live Activity |
 | Assistant `message` on that item | `applied`; the next turn runs with it, named as from the assistant; item closes `answered_by_assistant`; counts toward 30 an hour |
-| Message text starts with `/` | `refused`, nothing sent |
+| Message text starts with `/` | applied as plain text (R12; was `refused`) |
 | Background work starts a turn with no message | the `idle` item closes `superseded`; no message can be sent until the next `idle` |
 | Settings already allow or deny a tool | decided by settings; no item |
 | A tool would ask; notices, details and assistant replies on | a `permission` item; that call waits |
