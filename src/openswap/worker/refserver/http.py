@@ -26,13 +26,10 @@ def _nonfinite(_):
 class Handler(BaseHTTPRequestHandler):
     server_version = "OpenSwapReference/1"
     sys_version = ""
+    timeout = 5  # seconds for each socket read or write, not for the whole request
 
     def version_string(self):
         return self.server_version  # never advertise the Python version
-
-    def setup(self):
-        super().setup()
-        self.connection.settimeout(5)
 
     def log_message(self, *_):
         pass  # Codes, keys, bodies and even unknown paths are never logged.

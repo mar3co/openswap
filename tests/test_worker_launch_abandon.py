@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from tests.test_worker_remote import WAIT, remote_setup, submit  # noqa: F401
+from tests.test_worker_remote import HOLD, WAIT, remote_setup, submit  # noqa: F401
 
 from openswap.worker import runtime as runtime_mod
 from openswap.worker.models import JobState
@@ -19,9 +19,10 @@ def _blocking_guard(runtime, on_enter=None):
         guard_entered.set()
         if on_enter is not None:
             on_enter()
-        # Held until the test releases it: a guard that returned on its own could
-        # let the launch commit before the stop or deadline it is racing lands.
-        assert release_guard.wait(WAIT)
+        # Held until the test releases it. Had the hold lapsed, this assert would
+        # raise, the runtime would take that as authorization=False, and the fence
+        # would refuse the launch itself: not the abandon the test is about.
+        assert release_guard.wait(HOLD)
         return True  # the service still authorizes the launch
 
     runtime.remote_launch_guard = guard

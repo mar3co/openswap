@@ -29,7 +29,7 @@ from openswap.worker.models import (
 from openswap.worker import cli as worker_cli
 from openswap.worker.runtime import WorkerRuntime, read_worker_snapshot, run_worker
 from openswap.worker.leases import AccountLeaseStore, stable_account_identity
-from tests.test_worker_remote import WAIT
+from tests.test_worker_remote import HOLD, WAIT
 
 
 def _submission(key: str = "key-1", **changes) -> JobSubmission:
@@ -734,7 +734,7 @@ class _FakeAdapter:
     def probe(self):
         self.probe_entered.set()
         if self.block_probe:
-            assert self.release_probe.wait(WAIT)
+            assert self.release_probe.wait(HOLD)
         return ProviderAvailability(True, None, "fake-test")
 
     def start(self, job, workspace, *, worker_epoch):
@@ -744,7 +744,7 @@ class _FakeAdapter:
         if self.block_start:
             # Held until the test releases it: a start that gave up on its own
             # would no longer be the slow or hung start the test describes.
-            assert self.release_start.wait(WAIT)
+            assert self.release_start.wait(HOLD)
         return ProviderRun(None, "synthetic-session", worker_epoch, job.generation, 20)
 
     def events(self, run, *, after_cursor):
@@ -989,24 +989,39 @@ def test_stop_or_shutdown_just_before_start_never_launches(tmp_path, monkeypatch
     job = runtime.submit(_submission())
     shutdown = threading.Event()
     real_fence = runtime._launch_fence
+    received = []
 
     def late_signal_fence(job_id, shutdown_event, *authorization):
         # Lands after the preparation step released the lock, just before
         # the start thread's own fence read.
+        received.append(shutdown_event)
         if trigger == "stop":
             assert runtime.stop(job.job_id).accepted is True
             return real_fence(job_id, shutdown_event, *authorization)
-        # Only this read sees the shutdown. The monitor polls the same signal
-        # without the lock, and a monitor that reads it first abandons the
-        # launch instead: interrupted, the lease released once this thread
-        # exits. That order is the abandon path, not this fence's.
+        # Only this read sees the shutdown, through a copy that is already set.
+        # The monitor polls the runtime's event without the lock, and a monitor
+        # that read it first would abandon the launch instead: interrupted, the
+        # lease released once this thread exits. That order is the abandon
+        # path, not this fence's.
         seen = threading.Event()
         seen.set()
         return real_fence(job_id, seen, *authorization)
 
     runtime._launch_fence = late_signal_fence
-    result = runtime.reconcile_once(shutdown_event=shutdown)
+    results = []
+    runner = threading.Thread(
+        target=lambda: results.append(runtime.reconcile_once(shutdown_event=shutdown)), daemon=True,
+    )
+    runner.start()
+    runner.join(WAIT)
+    try:
+        # A launch the fence let through would run until its 600 s limit.
+        assert not runner.is_alive()
+    finally:
+        shutdown.set()  # ends such a launch
 
+    assert len(received) == 1 and received[0] is shutdown  # the runtime hands the fence its own event
+    result = results[0]
     assert result.state == expected_state
     assert adapter.start_count == 0
     assert AccountLeaseStore(tmp_path).current().state == "released"
@@ -1141,7 +1156,7 @@ def test_blocked_event_reader_is_interruptible_and_blocks_next_job(
             self.events_entered.set()
             # Held until the test releases it: a read that ended on its own would
             # legitimately admit the queued job before the test checks it can't.
-            assert self.release_events.wait(WAIT)
+            assert self.release_events.wait(HOLD)
             # This stale completion must be discarded after interruption.
             return (_finished_event(run_job_id, cursor=21),)
 

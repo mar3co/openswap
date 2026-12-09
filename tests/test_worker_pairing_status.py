@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from tests.test_worker_remote import WAIT, remote_setup
+from tests.test_worker_remote import HOLD, WAIT, remote_setup
 
 from openswap import macos_keychain
 from openswap.exceptions import ConfigError, LockError
@@ -918,7 +918,7 @@ def test_rotation_never_holds_back_a_heartbeat(tmp_path, keychain):
     def slow_saver(root, url, enrollment, *, previous_key):
         stored = pairing.store_rotated_key(root, url, enrollment, previous_key=previous_key)
         saved.set()
-        release.wait(WAIT)  # the Keychain item holds the new key; the identity is not swapped yet
+        release.wait(HOLD)  # the Keychain item holds the new key; the identity is not swapped yet
         return stored
     rig.configured.key_saver = slow_saver
     rig.configured._heartbeat_pass()
@@ -949,7 +949,7 @@ def test_a_stalled_rotation_never_makes_a_launch_wait(tmp_path, keychain):
     def slow_saver(root, url, enrollment, *, previous_key):
         stored = pairing.store_rotated_key(root, url, enrollment, previous_key=previous_key)
         saved.set()
-        release.wait(WAIT)  # the Keychain holds the new key; the identity is not swapped yet
+        release.wait(HOLD)  # the Keychain holds the new key; the identity is not swapped yet
         return stored
     rig.configured.key_saver = slow_saver
     rig.configured._heartbeat_pass()
@@ -1007,7 +1007,7 @@ def test_a_re_pair_during_a_stalled_rotation_rebuilds_the_client(tmp_path, keych
 
     def stalled_saver(root, url, enrollment, *, previous_key):
         entered.set()
-        release.wait(WAIT)  # waiting on the pairing lock while the owner re-pairs
+        release.wait(HOLD)  # waiting on the pairing lock while the owner re-pairs
         return pairing.store_rotated_key(root, url, enrollment, previous_key=previous_key)
     rig.configured.key_saver = stalled_saver
     rig.configured._heartbeat_pass()

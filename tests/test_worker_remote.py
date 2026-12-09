@@ -25,11 +25,15 @@ from openswap.worker.refserver import ControlStore, make_server
 from openswap.worker.remote import RemoteClient, Transport, NoRedirect
 from openswap.worker.runtime import WorkerRuntime
 
-# The one bound on the worker tests' waits for an event, a released fake or a
-# join. It bounds a hang, never a latency: each wait ends as soon as the test
-# releases it or the thread returns, so a passing run never spends it, and a
-# stalled CI runner (seconds, on Windows) still fits.
+# A bound on a test's wait for an event or a join. It bounds a hang, never a
+# latency: each wait ends as soon as the event is set or the thread returns,
+# so a passing run never spends it, and a stalled CI runner (seconds, on
+# Windows) still fits.
 WAIT = 20
+# How long a fake holds before giving up on its own. It outlasts every wait
+# the test starts meanwhile, so the test's own bound names a failure first;
+# the hold only keeps a broken test from hanging.
+HOLD = 3 * WAIT
 
 
 class FakeAdapter:
@@ -52,10 +56,9 @@ class FakeAdapter:
         return ProviderRun(None, None, worker_epoch, job.generation)
 
     def events(self, run, *, after_cursor):
-        # Tests that clear finish release it themselves; the timeout only frees
-        # a run a failed test left behind. Shorter, a slow runner sees the run
-        # succeed before the test's cancel or stop arrives.
-        self.finish.wait(60)
+        # Tests that clear finish release it themselves; the hold only frees
+        # a run a failed test left behind.
+        self.finish.wait(HOLD)
         return (SafeEvent(self.job_id, 1, datetime.now(timezone.utc), SafeEventKind.PROVIDER_FINISHED,
                           JobState.SUCCEEDED, execution_stopped=True),)
 
@@ -134,7 +137,7 @@ def test_unreachable_running_job_continues_and_reconciles_interrupted(remote_set
     results = []
     runner = threading.Thread(target=lambda: results.append(runtime.reconcile_once()))
     runner.start()
-    assert adapter.entered.wait(15)
+    assert adapter.entered.wait(WAIT)
     transport.unreachable = True
     remote.tick()
     assert remote.state == "offline"
@@ -142,7 +145,7 @@ def test_unreachable_running_job_continues_and_reconciles_interrupted(remote_set
     ticks[0] += 25
     assert store.request("job", {"job_id": job_id}, paired["device_key"])["state"] == "interrupted"
     adapter.finish.set()
-    runner.join(15)
+    runner.join(WAIT)
     assert not runner.is_alive() and results[0].state == JobState.SUCCEEDED
     transport.unreachable = False
     remote.tick()
@@ -159,13 +162,13 @@ def test_lease_loss_blocks_new_claims_without_stopping_execution(remote_setup):
     adapter.finish.clear()
     runner = threading.Thread(target=runtime.reconcile_once, daemon=True)
     runner.start()
-    assert adapter.entered.wait(15)
+    assert adapter.entered.wait(WAIT)
     ticks[0] += 21
     remote.tick()
     assert "poll" not in transport.calls[-3:]
     assert adapter.starts == 1 and runner.is_alive()
     adapter.finish.set()
-    runner.join(15)
+    runner.join(WAIT)
     assert not runner.is_alive()
     remote.tick()
     assert remote.state == "online"
@@ -178,7 +181,7 @@ def test_revocation_stops_new_claims_and_never_kills_running_job(remote_setup):
     adapter.finish.clear()
     runner = threading.Thread(target=runtime.reconcile_once)
     runner.start()
-    assert adapter.entered.wait(15)
+    assert adapter.entered.wait(WAIT)
     store.revoke(paired["worker_id"])
     remote.tick()
     assert remote.state == "revoked" and runner.is_alive()
@@ -186,7 +189,7 @@ def test_revocation_stops_new_claims_and_never_kills_running_job(remote_setup):
     remote.tick()
     assert len(transport.calls) == before
     adapter.finish.set()
-    runner.join(15)
+    runner.join(WAIT)
     assert not runner.is_alive() and adapter.starts == 1
 
 
@@ -222,13 +225,13 @@ def test_cancel_reconnect_after_heartbeat_loss(remote_setup):
     adapter.finish.clear()
     runner = threading.Thread(target=runtime.reconcile_once)
     runner.start()
-    assert adapter.entered.wait(15)
+    assert adapter.entered.wait(WAIT)
     ticks[0] += 16
     store.request("cancel", {"job_id": job_id}, paired["device_key"])
     remote.tick()  # stop must propagate even though state is interrupted
     # Only interrupt() sets finish, so waiting on it proves the stop arrived.
-    assert adapter.finish.wait(15)
-    runner.join(15)
+    assert adapter.finish.wait(WAIT)
+    runner.join(WAIT)
     assert not runner.is_alive()
     remote.tick()
     assert store.request("job", {"job_id": job_id}, paired["device_key"])["state"] == "cancelled"
@@ -425,10 +428,10 @@ def test_run_loop_survives_a_journal_error_and_keeps_ticking(remote_setup, monke
     thread = threading.Thread(target=remote.run, args=(stop,), daemon=True)  # a failure must not hang pytest
     thread.start()
     try:
-        assert recovered.wait(15), ("the synchronization thread died", passes)
+        assert recovered.wait(WAIT), ("the synchronization thread died", passes)
     finally:
         stop.set()
-        thread.join(2)
+        thread.join(WAIT)
     assert not thread.is_alive()
     # The fault escaped sync_tick's own allowlist, was folded into connectivity by the
     # loop, and the next pass (admitted again by a fresh heartbeat) completed the cancel.
@@ -438,11 +441,7 @@ def test_run_loop_survives_a_journal_error_and_keeps_ticking(remote_setup, monke
 
 
 class BlockingTransport:
-    """Serves the store, but stalls chosen operations until released.
-
-    The stall's own bound only keeps a broken test from hanging: it outlasts
-    every wait of the test's, so none of them sees it lapse.
-    """
+    """Serves the store, but stalls chosen operations until released (or HOLD lapses)."""
     def __init__(self, inner, stall, release):
         self.inner, self.stall, self.release = inner, stall, release
         self.stamps = []  # (operation, monotonic time, thread name)
@@ -452,7 +451,7 @@ class BlockingTransport:
         self.stamps.append((operation, time.monotonic(), threading.current_thread().name))
         if operation in self.stall:
             self.blocked.set()
-            self.release.wait(2 * WAIT)
+            self.release.wait(HOLD)
         return self.inner.request(operation, data)
 
     def heartbeats_while_stalled(self, count=8):
@@ -726,7 +725,7 @@ def test_live_transport_surfaces_every_documented_error_code(status, code):
     finally:
         server.shutdown()
         server.server_close()
-        thread.join(6)
+        thread.join(WAIT)
 
 
 class CannedHandler(BaseHTTPRequestHandler):
@@ -775,7 +774,7 @@ def test_live_transport_maps_reference_server_statuses(tmp_path):
             assert (failure.value.code, failure.value.status) == ("not_found", 404)
         finally:
             server.shutdown()
-            thread.join(2)
+            thread.join(WAIT)
 
 
 @pytest.mark.parametrize("reply, expected", [
@@ -802,7 +801,7 @@ def test_live_transport_refuses_unsafe_responses(reply, expected):
     finally:
         server.shutdown()
         server.server_close()
-        thread.join(2)
+        thread.join(WAIT)
 
 
 @pytest.mark.parametrize("failure", [TimeoutError("timed out"), http.client.IncompleteRead(b"{")])
@@ -980,13 +979,13 @@ def test_heartbeat_cancellation_reaches_the_run_while_sync_is_blocked(remote_set
     thread = threading.Thread(target=remote.run, args=(stop,), daemon=True)
     thread.start()
     try:
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + WAIT
         while time.monotonic() < deadline and runtime.store.get(local.job_id).state.value == "queued":
             time.sleep(0.02)
         assert runtime.store.get(local.job_id).state.value in {"cancelled", "cancel_requested"}
     finally:
         stop.set()
-        thread.join(2)
+        thread.join(WAIT)
     assert not thread.is_alive() and adapter.starts == 0
 
 
@@ -1035,7 +1034,7 @@ def test_cancel_still_reaches_a_running_job_after_a_cursor_conflict(remote_setup
     runner = threading.Thread(target=runtime.reconcile_once, daemon=True)
     runner.start()
     try:
-        assert adapter.entered.wait(15)
+        assert adapter.entered.wait(WAIT)
         local = runtime.store.active()
         transport.reject["events"] = ProtocolError("cursor_conflict", 409)
         remote.tick()
@@ -1045,7 +1044,7 @@ def test_cancel_still_reaches_a_running_job_after_a_cursor_conflict(remote_setup
         assert runtime.store.get(local.job_id).state.value in {"cancel_requested", "cancelled"}
     finally:
         adapter.finish.set()
-        runner.join(5)
+        runner.join(WAIT)
     assert runtime.store.get(local.job_id).state.value == "cancelled"
     remote.tick()  # the stopped, cancelled outcome is reported although the binding ended
     key = paired["device_key"]

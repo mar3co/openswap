@@ -20,6 +20,7 @@ from openswap.worker.pairing import load_enrollment
 from openswap.worker.protocol import Artifact, ProtocolError, Submission, stamp
 from openswap.worker.refserver import ControlStore, make_server
 from openswap.worker.refserver import store as store_module
+from openswap.worker.refserver.http import Handler
 from openswap.worker.remote import WORKER_FEATURES, RemoteClient, Transport
 from openswap.worker.remote_state import ConfiguredRemote
 from openswap.worker.runtime import WorkerRuntime
@@ -28,15 +29,18 @@ from openswap.worker.submit_test import resolve_expiry, submit_test
 
 @pytest.fixture
 def patient_loopback(monkeypatch):
-    """Moves every wall-clock bound of the loopback service and its clients past WAIT.
+    """Moves past WAIT every wall-clock bound a stalled runner could trip in these tests.
 
     These tests check the protocol end to end, not its timing. Left as they are, a
     runner stalled for seconds makes the store refuse a request still queued after
-    2.5 s, a client give up on one after 5 s, or the service call a live worker
-    unseen after 15 s or a claim's lease lapsed after 20 s; the worker then fails
-    or interrupts the job, as designed.
+    2.5 s, a client or the service give up on a socket step after 5 s, or the
+    service call a live worker unseen after 15 s or a claim's lease lapsed after
+    20 s; the worker then fails or interrupts the job, as designed. The client's
+    own unseen checks stay: they only shape its attention reports and the
+    connectivity the Mac shows, which these tests never read.
     """
     monkeypatch.setattr(remote_module, "REQUEST_TIMEOUT_SECONDS", 2 * WAIT)
+    monkeypatch.setattr(Handler, "timeout", 2 * WAIT)
     monkeypatch.setattr(ControlStore, "request_wait_seconds", WAIT)  # still under the client's timeout
     monkeypatch.setattr(store_module, "MISSED_HEARTBEATS", WAIT)
     monkeypatch.setattr(store_module, "LEASE_SECONDS", 5 * WAIT)
@@ -198,9 +202,9 @@ def test_configured_background_polling_loop(tmp_path, keychain, capsys, monkeypa
             stop.set()
             if polling is not None:
                 polling.join(WAIT)
-                assert not polling.is_alive()
-            server.shutdown()
+            server.shutdown()  # even when the polling thread is still alive, which fails below
             serving.join(WAIT)
+            assert polling is None or not polling.is_alive()
             assert not serving.is_alive()
 
 

@@ -34,7 +34,8 @@ STATES = frozenset(state.value for state in JobState)
 logger = logging.getLogger(__name__)
 # The protocol caps heartbeat cancel_job_ids; a longer list is a malformed response.
 MAX_CANCEL_IDS = 100
-# A request to the service gives up after this long.
+# Each socket step of a request to the service (the connect, one send or one
+# read) gives up after this long; the whole request can take longer.
 REQUEST_TIMEOUT_SECONDS = 5
 # Reserved by the protocol: v1 has no approval/resume operation, so it fails closed.
 APPROVAL = "waiting_for_approval"
