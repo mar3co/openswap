@@ -943,12 +943,14 @@ def test_a_verdict_or_answer_goes_to_its_own_prompt_only_where_offered(steered):
     assert steered.store._items == []
 
 
-@pytest.mark.parametrize("text", ["/clear", "  /model opus"])
-def test_a_message_that_reads_as_a_command_is_refused(steered, text):
+@pytest.mark.parametrize("sender, note", [
+    (None, WAKE_NOTE + "\n/clear the cache first"),
+    ("ChatGPT", "Reply from ChatGPT, the owner's assistant:\n> /clear the cache first"),
+], ids=["owner", "assistant"])
+def test_a_message_starting_with_a_slash_goes_in_as_text_after_its_senders_note(steered, sender, note):
     item = steered.turn()
-    assert steered.reply(item, "message", "ChatGPT", text=text) == "refused"
-    assert steered.reply(item, "message", text=text) == "refused"
-    assert _written(steered.reader) == [] and item in steered.store._items
+    assert steered.reply(item, "message", sender, text="/clear the cache first") == "applied"
+    assert _written(steered.reader)[0]["message"]["content"] == note
 
 
 def test_a_late_reply_is_item_closed_and_never_extends_the_session(steered):

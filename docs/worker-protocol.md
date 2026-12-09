@@ -1030,10 +1030,11 @@ registration whose `capabilities` the backend acknowledged with it.
   whatever goes off later: with notices off a session's open items go
   unreported and take no reply, and they are reported again, with the actions
   the switches allow then, once notices are back on (a turn that ends
-  meanwhile keeps its `idle` item for then). A `message` whose text starts
-  with `/` (after any spaces) is refused. A reply that reaches the Mac after
-  its session ended, or once it is about to end, is acknowledged
-  `item_closed` and never extends it. `superseded` closes a prompt Claude
+  meanwhile keeps its `idle` item for then). Slash commands are off, and a
+  `message` always follows its sender's note, so text starting with `/` is
+  plain text to Claude Code. A reply that reaches the Mac after its session
+  ended, or once it is about to end, is acknowledged `item_closed` and never
+  extends it. `superseded` closes a prompt Claude
   Code withdrew and an `idle` item when a turn starts without a message;
   `session_ended` closes what is open when the job ends.
 

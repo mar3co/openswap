@@ -2878,8 +2878,6 @@ class AttentionStore:
         if (sender is not None and reply["action"] == "message" and item.provider == "claude"
                 and poses_as_wrapper(reply["text"])):
             return "refused", None
-        if item.job and reply["action"] == "message" and reply["text"].lstrip().startswith("/"):
-            return "refused", None
         if item.id in self._due:
             # Answered at the Mac (it closes after its grace), unless queued dialogs hide which.
             return ("refused" if self._waiting_again(item) else "item_closed"), None
