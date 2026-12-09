@@ -178,3 +178,11 @@ Implementers run on Opus (the session's ruling).
   - Round 2: `followups/f2-fix1-notes.md`, same implementer, resumed at 158,385 tokens.
   - No pre-dispatch check: there is no money or entitlement ruling, and the outcome table preserves today's messages.
   - Review: a cold seat plus a silent-failure seat (sign-out and concurrency), on both commits.
+- **F2 round 2.** Commit `5d7e5dd1`.
+  - `AppModel` keeps one in-flight sign-out task, the same pattern as `TokenManager.refresh`, and every caller awaits it. `TaskReadView`'s wrapper is removed.
+  - No unit test: the behavior lives in `AppModel`'s private state, and `AppModel` isn't in the test target. Ruled acceptable; the review seats verify it by reading.
+  - Unit tests: 323 pass.
+  - Walkthroughs: 4 of 24 fail after a mock sign-in. The unchanged `de63b9de` tree fails the same 4 the same way under machine load of 160–300 (another session's UI tests), and passed all 24 in round 1. The controller re-runs them on a quiet machine before the PR.
+- **R10 (2026-12-09), controller:** fold in the implementer's reported gap. A `forgetSignIn` that starts after another finished clears the refusal message; it is reachable through contacts `fail()`.
+  - Round 3: `followups/f2-fix2-notes.md`, same implementer, resumed at 234,542 tokens.
+  - The review seats run on all three commits.
