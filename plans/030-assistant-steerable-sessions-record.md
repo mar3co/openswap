@@ -145,10 +145,16 @@ sender's note, so the refusal blocked only text that happens to begin with a pat
 
 ### R13 (2026-12-08): the approvals consent line mentions stopping
 
-Owner ruling. `attention:approvals` now reads "Review, approve, start and stop tasks and
-sessions on your Macs" (was "Review, approve and start task requests on your Macs").
-The scope also covers the app's Stop (`task_stop`). Existing sign-ins keep their grant;
-only the wording changes. OpenTag `9d9e25ec`.
+Owner ruling: mention stopping. `attention:approvals` now reads "Review, approve and start
+task requests, and stop sessions, on your Macs" (was "Review, approve and start task requests
+on your Macs"). The scope also covers the app's Stop (`task_stop`). Existing sign-ins keep
+their grant; only the wording changes. OpenTag `42f16996`.
+
+The wording the controller first proposed, and the owner picked ("Review, approve, start and
+stop tasks and sessions on your Macs"), overclaimed. A cold seat found that the app can't
+stop tasks (`task_stop` matches sessions only) and can't start sessions (only an assistant's
+`sessions_start` can). The controller corrected the words to keep the owner's intent, and
+says so to the owner.
 
 ### Stated to the owner (2026-12-08), no ruling needed
 
@@ -1048,4 +1054,8 @@ Cleanup wave, ledger so far:
   - Plugins: `claude/030-sessions-start` `2c80130`.
   - OpenSwap: `claude/030-session-host` `d6a38de1` → `claude/030-session-items` `dc313af2`, on top of the current main.
   Waiting on the owner: opening PRs, merging (the migrations need an ask), the deploy order, the OpenSwap release, the TestFlight build, and the two open copy and "/" questions.
-- 2026-12-08: owner rulings R12 (drop the "/" refusal) and R13 (consent line), plus the go-ahead to open all PRs and link both stacks. Changes: OpenSwap `c5ee92f4`, OpenTag `9d9e25ec`. A cold seat (Opus) is running, and so is OpenSwap's full suite.
+- 2026-12-08: owner rulings R12 (drop the "/" refusal) and R13 (consent line), plus the go-ahead to open all PRs and link both stacks. Changes: OpenSwap `fddad773`, OpenTag `42f16996`.
+  - Cold seat (Opus): removing the slash check is safe. There is one route to stdin, always behind the sender's note, as single-line JSON, with slash commands off.
+  - One Important: the copy overclaimed. It was corrected using the seat's own text, and that one string wasn't re-reviewed.
+  - A doc reflow (Minor) was fixed.
+  - OpenSwap's full suite: 8,364 passed. OAuth tests: 21 passed. Typecheck clean.
