@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from tests.test_worker_remote import remote_setup
+from tests.test_worker_remote import HOLD, WAIT, remote_setup
 
 from openswap import macos_keychain
 from openswap.exceptions import ConfigError, LockError
@@ -192,17 +192,17 @@ def test_blocked_remote_authorization_does_not_hold_control_lock(remote_setup):
     guard_entered, release_guard = threading.Event(), threading.Event()
     def guard(_):
         guard_entered.set()
-        assert release_guard.wait(3)
+        assert release_guard.wait(HOLD)
         return True
     runtime.remote_launch_guard = guard
     results = []
     runner = threading.Thread(target=lambda: results.append(runtime.reconcile_once()))
     runner.start()
-    assert guard_entered.wait(15)
+    assert guard_entered.wait(WAIT)
     # This would wait for the network timeout if the guard held launch_lock.
     assert runtime.stop(local.job_id).accepted
     release_guard.set()
-    runner.join(2)
+    runner.join(WAIT)
     assert not runner.is_alive()
     assert results[0].state.value == "cancelled" and adapter.starts == 0
 
@@ -555,19 +555,19 @@ def test_pairing_transactions_are_serialized(tmp_path, keychain):
         def request(self, operation, data):
             order.append("first-network")
             entered.set()
-            release.wait(5)
+            release.wait(HOLD)
             return PairTransport().request(operation, data)
     first = threading.Thread(target=pairing.pair, args=(tmp_path, "http://localhost:8765", "one-use"),
                              kwargs={"transport": Slow()})
     first.start()
-    assert entered.wait(5)
+    assert entered.wait(WAIT)
     second = threading.Thread(target=lambda: order.append(("unpair", pairing.unpair(tmp_path))))
     second.start()
     time.sleep(0.3)
     assert order == ["first-network"]  # unpair waits for the whole pairing transaction
     release.set()
-    first.join(5)
-    second.join(5)
+    first.join(WAIT)
+    second.join(WAIT)
     assert order == ["first-network", ("unpair", True)]
     assert not keychain and load_worker_settings(tmp_path).control_service_url is None
 
@@ -918,14 +918,14 @@ def test_rotation_never_holds_back_a_heartbeat(tmp_path, keychain):
     def slow_saver(root, url, enrollment, *, previous_key):
         stored = pairing.store_rotated_key(root, url, enrollment, previous_key=previous_key)
         saved.set()
-        release.wait(15)  # the Keychain item holds the new key; the identity is not swapped yet
+        release.wait(HOLD)  # the Keychain item holds the new key; the identity is not swapped yet
         return stored
     rig.configured.key_saver = slow_saver
     rig.configured._heartbeat_pass()
     syncing = threading.Thread(target=rig.configured._sync_pass)
     syncing.start()
     try:
-        assert saved.wait(15)
+        assert saved.wait(WAIT)
         beating = threading.Thread(target=rig.configured._heartbeat_pass)
         beating.start()
         beating.join(10)
@@ -934,7 +934,7 @@ def test_rotation_never_holds_back_a_heartbeat(tmp_path, keychain):
         assert rig.configured.client is rig.clients[0] and len(rig.clients) == 1
     finally:
         release.set()
-        syncing.join(15)
+        syncing.join(WAIT)
     assert rig.client.transport.key == rig.saved()["device_key"] != rig.original_key
     rig.configured._heartbeat_pass()
     assert len(rig.clients) == 1 and rig.calls.count("register") == 1 and rig.client.state == "online"
@@ -949,7 +949,7 @@ def test_a_stalled_rotation_never_makes_a_launch_wait(tmp_path, keychain):
     def slow_saver(root, url, enrollment, *, previous_key):
         stored = pairing.store_rotated_key(root, url, enrollment, previous_key=previous_key)
         saved.set()
-        release.wait(15)  # the Keychain holds the new key; the identity is not swapped yet
+        release.wait(HOLD)  # the Keychain holds the new key; the identity is not swapped yet
         return stored
     rig.configured.key_saver = slow_saver
     rig.configured._heartbeat_pass()
@@ -958,7 +958,7 @@ def test_a_stalled_rotation_never_makes_a_launch_wait(tmp_path, keychain):
     syncing = threading.Thread(target=rig.configured._sync_pass)
     syncing.start()
     try:
-        assert saved.wait(15)
+        assert saved.wait(WAIT)
         results = []
         started = time.monotonic()
         guard = threading.Thread(target=lambda: results.append(rig.configured.launch_allowed("job")))
@@ -971,7 +971,7 @@ def test_a_stalled_rotation_never_makes_a_launch_wait(tmp_path, keychain):
         assert rig.configured.launch_allowed("job") is False  # any other key is refused
     finally:
         release.set()
-        syncing.join(15)
+        syncing.join(WAIT)
 
 
 
@@ -1007,7 +1007,7 @@ def test_a_re_pair_during_a_stalled_rotation_rebuilds_the_client(tmp_path, keych
 
     def stalled_saver(root, url, enrollment, *, previous_key):
         entered.set()
-        release.wait(15)  # waiting on the pairing lock while the owner re-pairs
+        release.wait(HOLD)  # waiting on the pairing lock while the owner re-pairs
         return pairing.store_rotated_key(root, url, enrollment, previous_key=previous_key)
     rig.configured.key_saver = stalled_saver
     rig.configured._heartbeat_pass()
@@ -1015,7 +1015,7 @@ def test_a_re_pair_during_a_stalled_rotation_rebuilds_the_client(tmp_path, keych
     syncing = threading.Thread(target=rig.configured._sync_pass)
     syncing.start()
     try:
-        assert entered.wait(15)
+        assert entered.wait(WAIT)
         pairing.unpair(rig.root)
         new_worker = pairing.pair(rig.root, ROTATION_URL, rig.store.issue_code(),
                                   transport=StoreTransport(rig.store, None))
@@ -1025,7 +1025,7 @@ def test_a_re_pair_during_a_stalled_rotation_rebuilds_the_client(tmp_path, keych
         assert client is not old and client.worker_id == new_worker
     finally:
         release.set()
-        syncing.join(15)
+        syncing.join(WAIT)
     assert rig.saved()["worker_id"] == new_worker  # the stalled rotation wrote nothing over it
 
 

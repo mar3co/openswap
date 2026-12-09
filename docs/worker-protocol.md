@@ -19,7 +19,8 @@ unless described as optional. Reject unknown fields, duplicate JSON keys,
 non-finite numbers, unsupported versions, and oversized bodies. Responses are
 JSON objects, status 200 on success, with `Cache-Control: no-store`. Maximum
 encoded request/response size is 1,500,000 bytes; event pages contain at most
-200 events. Requests have a bounded timeout (reference client: 5 seconds).
+200 events. Requests have bounded timeouts (reference client: 5 seconds for each connect,
+send or read).
 The reference client sends heartbeats from a thread of their own, on a fixed
 cadence, so probes, event pages and artifact uploads (each bounded, but not a
 whole pass) can never delay liveness past the 15-second deadline; that thread

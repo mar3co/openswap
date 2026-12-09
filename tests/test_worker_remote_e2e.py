@@ -8,29 +8,45 @@ import threading
 
 import pytest
 
-from tests.test_worker_remote import FakeAdapter, StoreTransport
+from tests.test_worker_remote import WAIT, FakeAdapter, StoreTransport
 from tests.test_worker_pairing_status import PairTransport, keychain
 from openswap.settings import update_worker_settings
 from openswap.worker import cli, pairing
+from openswap.worker import remote as remote_module
 from openswap.worker import submit_test as submit_test_module
 from openswap.worker.leases import stable_account_identity
 from openswap.worker.models import JobState, JobSubmission, Origin
 from openswap.worker.pairing import load_enrollment
 from openswap.worker.protocol import Artifact, ProtocolError, Submission, stamp
 from openswap.worker.refserver import ControlStore, make_server
+from openswap.worker.refserver import store as store_module
+from openswap.worker.refserver.http import Handler
 from openswap.worker.remote import WORKER_FEATURES, RemoteClient, Transport
 from openswap.worker.remote_state import ConfiguredRemote
 from openswap.worker.runtime import WorkerRuntime
 from openswap.worker.submit_test import resolve_expiry, submit_test
 
-# Longer than the transport's 5 s socket timeout, so a blocked request cannot
-# leave a thread alive at join time and mask the real failure, and generous
-# enough for a loaded Windows runner: every use waits on an event or a join,
-# so a passing run never spends it.
-WAIT = 20
+
+@pytest.fixture
+def patient_loopback(monkeypatch):
+    """Moves past WAIT every wall-clock bound a stalled runner could trip in these tests.
+
+    These tests check the protocol end to end, not its timing. Left as they are, a
+    runner stalled for seconds makes the store refuse a request still queued after
+    2.5 s, a client or the service give up on a socket step after 5 s, or the
+    service call a live worker unseen after 15 s or a claim's lease lapsed after
+    20 s; the worker then fails or interrupts the job, as designed. The client's
+    own unseen checks stay: they only shape its attention reports and the
+    connectivity the Mac shows, which these tests never read.
+    """
+    monkeypatch.setattr(remote_module, "REQUEST_TIMEOUT_SECONDS", 2 * WAIT)
+    monkeypatch.setattr(Handler, "timeout", 2 * WAIT)
+    monkeypatch.setattr(ControlStore, "request_wait_seconds", WAIT)  # still under the client's timeout
+    monkeypatch.setattr(store_module, "MISSED_HEARTBEATS", WAIT)
+    monkeypatch.setattr(store_module, "LEASE_SECONDS", 5 * WAIT)
 
 
-def test_loopback_pair_cli_submit_fake_run_events_and_artifact(tmp_path, keychain, capsys):
+def test_loopback_pair_cli_submit_fake_run_events_and_artifact(tmp_path, keychain, capsys, patient_loopback):
     store = ControlStore(tmp_path / "service" / "db")
     with make_server(store, port=0) as server:
         # make_server has bound/listened before return; no sleep for readiness.
@@ -123,7 +139,7 @@ def test_submit_test_rejects_invalid_limits(tmp_path, keychain, monkeypatch, cap
     assert "invalid_request" in capsys.readouterr().err
 
 
-def test_configured_background_polling_loop(tmp_path, keychain, capsys, monkeypatch):
+def test_configured_background_polling_loop(tmp_path, keychain, capsys, monkeypatch, patient_loopback):
     """The polling thread binds, admits and uploads; the test waits on durable signals.
 
     ``admitted`` is derived from the binding write plus the renew that follows
@@ -172,7 +188,7 @@ def test_configured_background_polling_loop(tmp_path, keychain, capsys, monkeypa
                 client.journal.update = observed_update
                 return client
             configured = ConfiguredRemote(runtime, client_factory=factory)
-            polling = threading.Thread(target=configured.run, args=(stop,))
+            polling = threading.Thread(target=configured.run, args=(stop,), daemon=True)
             polling.start()
             assert ready.wait(WAIT)
             assert cli.main(["submit-test", "--url", url, "--task", "Background synthetic test",
@@ -186,13 +202,13 @@ def test_configured_background_polling_loop(tmp_path, keychain, capsys, monkeypa
             stop.set()
             if polling is not None:
                 polling.join(WAIT)
-                assert not polling.is_alive()
-            server.shutdown()
+            server.shutdown()  # even when the polling thread is still alive, which fails below
             serving.join(WAIT)
+            assert polling is None or not polling.is_alive()
             assert not serving.is_alive()
 
 
-def test_loopback_key_rotation_survives_a_lost_response_then_promotes(tmp_path, keychain, capsys):
+def test_loopback_key_rotation_survives_a_lost_response_then_promotes(tmp_path, keychain, capsys, patient_loopback):
     """S1's exit test: over real HTTP, a rotate_key answer is dropped, the old key still
     works, the retry's key is saved and adopted in place, and its first use promotes it."""
     from openswap.worker.remote import ROTATION_BACKOFF_SECONDS
@@ -224,10 +240,7 @@ def test_loopback_key_rotation_survives_a_lost_response_then_promotes(tmp_path, 
                     try:
                         response = super().request(operation, data)
                     except ProtocolError as exc:
-                        cause = exc.__context__
-                        timed_out = isinstance(cause, TimeoutError) or isinstance(
-                            getattr(cause, "reason", None), TimeoutError)
-                        self.failures.append((operation, "timeout" if timed_out else exc.code))
+                        self.failures.append((operation, exc.code))
                         raise
                     if operation == "rotate_key":
                         if not lost:
@@ -244,14 +257,7 @@ def test_loopback_key_rotation_survives_a_lost_response_then_promotes(tmp_path, 
             configured = ConfiguredRemote(runtime, client_factory=factory)
 
             def tick_online():
-                """A tick that should leave the worker online. A loaded Windows runner can
-                stall a request past its 5 s timeout, which takes the worker offline until
-                the next pass; any other failure is real."""
-                seen = len(DroppingTransport.failures)
                 configured.tick()
-                stalled = DroppingTransport.failures[seen:]
-                if client.state == "offline" and stalled and all(c == "timeout" for _, c in stalled):
-                    configured.tick()
                 assert client.state == "online", DroppingTransport.failures
 
             configured.tick()

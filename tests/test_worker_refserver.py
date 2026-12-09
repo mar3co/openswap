@@ -18,6 +18,7 @@ from openswap.worker.models import JobSubmission, JobState, SafeEvent, SafeEvent
 from openswap.worker.refserver import ControlStore, make_server
 from openswap.worker.refserver import cli as refserver_cli
 from openswap.worker import cli
+from tests.test_worker_remote import WAIT
 
 
 @pytest.fixture
@@ -245,15 +246,15 @@ def test_http_strict_parsing_and_pairing(service):
         try:
             for body in (b'{"code":"x","code":"y"}', b'{"code":NaN}', b'[]'):
                 with pytest.raises(HTTPError) as failure:
-                    urlopen(Request(url, body, {"Content-Type": "application/json"}), timeout=2)
+                    urlopen(Request(url, body, {"Content-Type": "application/json"}), timeout=WAIT)
                 assert failure.value.code == 400
                 failure.value.close()
             body = json.dumps({"code": store.issue_code()}).encode()
-            with urlopen(Request(url, body, {"Content-Type": "application/json"}), timeout=2) as response:
+            with urlopen(Request(url, body, {"Content-Type": "application/json"}), timeout=WAIT) as response:
                 assert json.load(response)["worker_id"]
         finally:
             server.shutdown()
-            thread.join(2)
+            thread.join(WAIT)
             assert not thread.is_alive()
 
 
@@ -369,8 +370,8 @@ def test_cli_reports_sqlite_errors_and_restores_umask(tmp_path, capsys, monkeypa
     assert after == before
 
 
-def _raw_request(port, request_bytes, timeout=2):
-    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as sock:
+def _raw_request(port, request_bytes):
+    with socket.create_connection(("127.0.0.1", port), timeout=WAIT) as sock:
         sock.sendall(request_bytes)
         response = http.client.HTTPResponse(sock)
         response.begin()
@@ -384,8 +385,9 @@ def test_http_auth_is_checked_before_the_body_is_read(service):
         thread.start()
         port = server.server_port
         try:
-            # Content-Length promises 40 bytes that never arrive; a body read would stall for the
-            # 5 s socket timeout, so a prompt 401 proves the credential check came first.
+            # Content-Length promises 40 bytes that never arrive. A server that read the body first
+            # would wait out its 5 s socket timeout and answer 503, so a 401 proves the credential
+            # check came first, however long a stalled runner takes to answer.
             for auth in ("", "Authorization: Basic abc\r\n", "Authorization: Bearer \r\n",
                          "Authorization: Bearer a\r\nAuthorization: Bearer b\r\n",
                          "Authorization: Bearer " + "k" * 201 + "\r\n"):
@@ -395,14 +397,14 @@ def test_http_auth_is_checked_before_the_body_is_read(service):
                 assert (status, body) == (401, {"error": "unauthorized"})
                 assert headers["Server"] == "OpenSwapReference/1"
             status, _, body = _raw_request(port, b"POST /v1/pair HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
-                                                b"Content-Length: 40\r\n\r\n", timeout=8)
+                                                b"Content-Length: 40\r\n\r\n")
             assert (status, body) == (503, {"error": "service_unavailable"})
             for method in ("GET", "HEAD", "PUT", "DELETE"):
                 status, headers, body = _raw_request(port, f"{method} /v1/register HTTP/1.1\r\nHost: x\r\n\r\n".encode())
                 assert (status, headers["Allow"], body) == (405, "POST", {"error": "invalid_request"})
             key = store.request("pair", {"code": store.issue_code()})["device_key"]
             headers = {"Content-Type": "application/json", "Authorization": f"Bearer {key}"}
-            with urlopen(Request(f"http://127.0.0.1:{port}/v1/register", b"{}", headers), timeout=2) as response:
+            with urlopen(Request(f"http://127.0.0.1:{port}/v1/register", b"{}", headers), timeout=WAIT) as response:
                 assert json.load(response)["worker_epoch"] == 1
 
             def explode(*_):
@@ -410,12 +412,12 @@ def test_http_auth_is_checked_before_the_body_is_read(service):
 
             server.store = type("Broken", (), {"request": staticmethod(explode)})()
             with pytest.raises(HTTPError) as failure:
-                urlopen(Request(f"http://127.0.0.1:{port}/v1/register", b"{}", headers), timeout=2)
+                urlopen(Request(f"http://127.0.0.1:{port}/v1/register", b"{}", headers), timeout=WAIT)
             assert failure.value.code == 500 and json.load(failure.value) == {"error": "service_unavailable"}
             failure.value.close()
         finally:
             server.shutdown()
-            thread.join(2)
+            thread.join(WAIT)
             assert not thread.is_alive()
 
 

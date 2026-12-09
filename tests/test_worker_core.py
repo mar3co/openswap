@@ -37,6 +37,7 @@ from openswap.worker.runtime import (
     run_worker,
 )
 from openswap.worker.leases import AccountLeaseStore, stable_account_identity
+from tests.test_worker_remote import HOLD, WAIT
 
 
 def _submission(key: str = "key-1", **changes) -> JobSubmission:
@@ -741,7 +742,7 @@ class _FakeAdapter:
     def probe(self):
         self.probe_entered.set()
         if self.block_probe:
-            assert self.release_probe.wait(3)
+            assert self.release_probe.wait(HOLD)
         return ProviderAvailability(True, None, "fake-test")
 
     def start(self, job, workspace, *, worker_epoch):
@@ -749,7 +750,9 @@ class _FakeAdapter:
         self.workspace = workspace
         self.start_entered.set()
         if self.block_start:
-            assert self.release_start.wait(3)
+            # Held until the test releases it: a start that gave up on its own
+            # would no longer be the slow or hung start the test describes.
+            assert self.release_start.wait(HOLD)
         return ProviderRun(None, "synthetic-session", worker_epoch, job.generation, 20)
 
     def events(self, run, *, after_cursor):
@@ -858,7 +861,12 @@ def test_worker_restart_leaves_an_unrelated_released_lease_alone(tmp_path):
     assert AccountLeaseStore(tmp_path).current().state == "released"
 
 
-def test_stop_during_slow_provider_start_is_acknowledged_and_enforced(tmp_path):
+def test_stop_during_slow_provider_start_is_acknowledged_and_enforced(tmp_path, monkeypatch):
+    import openswap.worker.runtime as runtime_module
+
+    # A slow start returns inside the stop's grace, however long the steps
+    # below take on a stalled runner; past it, the start would be abandoned.
+    monkeypatch.setattr(runtime_module, "START_CANCEL_GRACE_SECONDS", WAIT)
     update_worker_settings(tmp_path, enabled=True)
     identity = stable_account_identity("codex", "synthetic-worker-test")
     adapter = _FakeAdapter(block_start=True, stopped=True)
@@ -869,15 +877,15 @@ def test_stop_during_slow_provider_start_is_acknowledged_and_enforced(tmp_path):
     stopper = threading.Thread(target=lambda: results.setdefault("stop", runtime.stop(job.job_id)))
 
     runner.start()
-    assert adapter.start_entered.wait(3)
+    assert adapter.start_entered.wait(WAIT)
     stopper.start()
     # start() runs without the control lock: the stop is journaled while the
     # provider is still starting, then enforced once start returns.
-    stopper.join(3)
+    stopper.join(WAIT)
     assert not stopper.is_alive()
     assert runtime.get(job.job_id).state == JobState.CANCEL_REQUESTED
     adapter.release_start.set()
-    runner.join(3)
+    runner.join(WAIT)
 
     assert not runner.is_alive()
     assert results["stop"].accepted is True
@@ -907,15 +915,13 @@ def test_hung_provider_start_is_abandoned_as_uncertain_and_blocks_admission(
         target=lambda: results.setdefault("run", runtime.reconcile_once(shutdown_event=shutdown))
     )
 
-    # The abandon takes well under a second, but a loaded Windows runner can
-    # stall for seconds: the 20 s waits here bound a hang, not its latency.
     runner.start()
-    assert adapter.start_entered.wait(20)
+    assert adapter.start_entered.wait(WAIT)
     if trigger == "stop":
         assert runtime.stop(job.job_id).accepted is True
     else:
         shutdown.set()
-    runner.join(20)
+    runner.join(WAIT)
 
     # start() never returned a handle: nothing could be interrupted, so the
     # job is interrupted and the lease quarantined, not released.
@@ -932,7 +938,7 @@ def test_hung_provider_start_is_abandoned_as_uncertain_and_blocks_admission(
     )
 
     adapter.release_start.set()
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + WAIT
     while (
         AccountLeaseStore(tmp_path).current().state != "released"
         and time.monotonic() < deadline
@@ -960,13 +966,13 @@ def test_shutdown_during_slow_probe_never_launches(tmp_path, trigger):
     )
 
     runner.start()
-    assert adapter.probe_entered.wait(3)
+    assert adapter.probe_entered.wait(WAIT)
     if trigger == "shutdown":
         shutdown.set()
     else:
         update_worker_settings(tmp_path, enabled=False)
     adapter.release_probe.set()
-    runner.join(3)
+    runner.join(WAIT)
 
     assert not runner.is_alive()
     assert results["run"].state == JobState.FAILED
@@ -979,7 +985,11 @@ def test_shutdown_during_slow_probe_never_launches(tmp_path, trigger):
     ("trigger", "expected_state"),
     [("stop", JobState.CANCELLED), ("shutdown", JobState.FAILED)],
 )
-def test_stop_or_shutdown_just_before_start_never_launches(tmp_path, trigger, expected_state):
+def test_stop_or_shutdown_just_before_start_never_launches(tmp_path, monkeypatch, trigger, expected_state):
+    import openswap.worker.runtime as runtime_module
+
+    # However long the fence takes on a stalled runner, the stop's grace outlasts it.
+    monkeypatch.setattr(runtime_module, "START_CANCEL_GRACE_SECONDS", WAIT)
     update_worker_settings(tmp_path, enabled=True)
     identity = stable_account_identity("codex", "synthetic-worker-test")
     adapter = _FakeAdapter()
@@ -987,19 +997,41 @@ def test_stop_or_shutdown_just_before_start_never_launches(tmp_path, trigger, ex
     job = runtime.submit(_submission())
     shutdown = threading.Event()
     real_fence = runtime._launch_fence
+    received = []
 
     def late_signal_fence(job_id, shutdown_event, *authorization):
         # Lands after the preparation step released the lock, just before
         # the start thread's own fence read.
+        received.append(shutdown_event)
         if trigger == "stop":
             assert runtime.stop(job.job_id).accepted is True
-        else:
-            shutdown.set()
-        return real_fence(job_id, shutdown_event, *authorization)
+            return real_fence(job_id, shutdown_event, *authorization)
+        # Only this read sees a shutdown: a separate event, already set; the
+        # runtime's own stays clear until the end.
+        # The monitor polls the runtime's event without the lock, and a monitor
+        # that read it first would abandon the launch instead: interrupted, the
+        # lease released once this thread exits. That order is the abandon
+        # path, not this fence's.
+        seen = threading.Event()
+        seen.set()
+        return real_fence(job_id, seen, *authorization)
 
     runtime._launch_fence = late_signal_fence
-    result = runtime.reconcile_once(shutdown_event=shutdown)
+    results = []
+    runner = threading.Thread(
+        target=lambda: results.append(runtime.reconcile_once(shutdown_event=shutdown)), daemon=True,
+    )
+    runner.start()
+    runner.join(WAIT)
+    try:
+        # A launch the fence let through on a shutdown would run until its 600 s limit.
+        assert not runner.is_alive()
+    finally:
+        shutdown.set()  # ends such a launch
+        runner.join(WAIT)
 
+    assert len(received) == 1 and received[0] is shutdown  # the runtime hands the fence its own event
+    result = results[0]
     assert result.state == expected_state
     assert adapter.start_count == 0
     assert AccountLeaseStore(tmp_path).current().state == "released"
@@ -1040,10 +1072,10 @@ def test_stop_during_slow_probe_cancels_before_launch(tmp_path):
     runner = threading.Thread(target=lambda: results.setdefault("run", runtime.reconcile_once()))
 
     runner.start()
-    assert adapter.probe_entered.wait(3)
+    assert adapter.probe_entered.wait(WAIT)
     stopped = runtime.stop(job.job_id)
     adapter.release_probe.set()
-    runner.join(3)
+    runner.join(WAIT)
 
     assert not runner.is_alive()
     assert stopped.accepted is True
@@ -1132,7 +1164,9 @@ def test_blocked_event_reader_is_interruptible_and_blocks_next_job(
         def events(self, run, *, after_cursor):
             self.event_cursors.append(after_cursor)
             self.events_entered.set()
-            assert self.release_events.wait(5)
+            # Held until the test releases it: a read that ended on its own would
+            # legitimately admit the queued job before the test checks it can't.
+            assert self.release_events.wait(HOLD)
             # This stale completion must be discarded after interruption.
             return (_finished_event(run_job_id, cursor=21),)
 
@@ -1152,7 +1186,7 @@ def test_blocked_event_reader_is_interruptible_and_blocks_next_job(
         target=lambda: results.append(runtime.reconcile_once(shutdown_event=shutdown)),
     )
     runner.start()
-    assert adapter.events_entered.wait(15)
+    assert adapter.events_entered.wait(WAIT)
 
     if trigger == "stop":
         assert runtime.stop(first.job_id).accepted is True
@@ -1161,7 +1195,7 @@ def test_blocked_event_reader_is_interruptible_and_blocks_next_job(
     else:
         clock[0] = 601.0
 
-    runner.join(15)
+    runner.join(WAIT)
     try:
         assert not runner.is_alive()
         assert len(results) == 1
@@ -1180,7 +1214,7 @@ def test_blocked_event_reader_is_interruptible_and_blocks_next_job(
         adapter.release_events.set()
     reader = runtime._event_reader
     if reader is not None:
-        reader.join(15)
+        reader.join(WAIT)
         assert not reader.is_alive()
     assert not any(
         event.kind == SafeEventKind.PROVIDER_FINISHED

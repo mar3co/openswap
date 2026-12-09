@@ -31,9 +31,12 @@ from openswap.worker.protocol import (
 )
 
 STATES = frozenset(state.value for state in JobState)
-# The protocol caps heartbeat cancel_job_ids; a longer list is a malformed response.
 logger = logging.getLogger(__name__)
+# The protocol caps heartbeat cancel_job_ids; a longer list is a malformed response.
 MAX_CANCEL_IDS = 100
+# Each socket step of a request to the service (the connect, one send or one
+# read) gives up after this long; the whole request can take longer.
+REQUEST_TIMEOUT_SECONDS = 5
 # Reserved by the protocol: v1 has no approval/resume operation, so it fails closed.
 APPROVAL = "waiting_for_approval"
 # Local diagnostics the protocol does not list, and the listed code each is
@@ -164,7 +167,7 @@ class Transport:
             headers["Authorization"] = f"Bearer {key}"
         request = Request(f"{self.url}/v1/{operation}", encoded, headers, method="POST")
         try:
-            with self.opener.open(request, timeout=5) as response:
+            with self.opener.open(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
                 result = self._read(response)
         except HTTPError as exc:
             with exc:
@@ -1021,7 +1024,7 @@ class RemoteClient:
     def heartbeat_tick(self, policy=None) -> bool:
         """The liveness half of a tick: register when needed, then heartbeat.
 
-        Returns whether the worker is online. Bounded by two request timeouts and
+        Returns whether the worker is online. Makes at most two requests and
         never waits on synchronization work, so a slow pass cannot cost liveness.
         """
         if self.stop_event.is_set():
@@ -1502,12 +1505,12 @@ class RemoteClient:
     def run(self, stop_event: threading.Event):
         """Heartbeat on this thread on an absolute schedule; renew and synchronize on two others.
 
-        Every request is bounded by a 5 s timeout but a synchronization pass is not
-        (probe, event pages, artifact uploads), and the service interrupts a live job
-        after 15 s without a heartbeat. Heartbeats are due every ``HEARTBEAT_SECONDS``
-        from the previous due time, not from when the last one returned, and nothing
-        else shares their thread, so consecutive heartbeats reach the service at most
-        one period plus one request timeout apart. All threads stop on ``stop_event``
+        Each socket step of a request times out (``REQUEST_TIMEOUT_SECONDS``), but a
+        synchronization pass does not (probe, event pages, artifact uploads), and the
+        service interrupts a live job after 15 s without a heartbeat. Heartbeats are
+        due every ``HEARTBEAT_SECONDS`` from the previous due time, not from when the
+        last one returned, and nothing else shares their thread, so consecutive
+        heartbeats reach the service at most one period plus one heartbeat request apart. All threads stop on ``stop_event``
         and are joined before returning.
         """
         self.stop_event = stop_event
