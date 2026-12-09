@@ -987,3 +987,7 @@ Cleanup wave, ledger so far:
 - 2026-12-08: OpenSwap cleanup wave, silent-failure seat: no Critical. Under the hard budget its findings are filed, not fixed:
   - mar3co/openswap#275: the prompt gate ignores a 403 or `closes_only` hold, so the prompt waits instead of being denied. Low reach: the owner removed from the workspace mid-session.
   - mar3co/openswap#276: the docs overclaim that a re-offered claim never launches. It does launch on a Codex pin switch within seconds.
+- 2026-12-08: OpenSwap cleanup wave, cold seat: no Critical. Two Important, filed under the hard budget:
+  - mar3co/openswap#277: an item withheld while notices are off never gets its close if the session ends meanwhile, which contradicts the new doc sentence. On OpenTag it closes as `unknown`.
+  - The Codex-pin launch, added to mar3co/openswap#276 (the same case the silent-failure seat found).
+  OpenSwap is settled at `dc313af2` and pushed; ready for the PR ask.
