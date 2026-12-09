@@ -2323,17 +2323,17 @@ questions (details off, or the detail cut for size):
   again each second, until the worker has stayed away a minute
   (`RECONNECT_SECONDS`) or hung up more than `MAX_RECONNECTS` times. The
   worker saves each session's latest `Stop` with its hook's launch, and the
-  wake hooks waiting, also when one registers, so a crash keeps them too: each
-  with when it registered, the PID and start time of the process Claude Code
-  started for it, and the time of the status its session file showed. The next
-  worker gives a hook connecting from that same process the place it had, so it
-  pairs with its `Stop` as before and the idle item takes a `message` again,
-  while the file it reads shows that same status time. A later one is a turn
-  whose notices no worker heard, and a file with none shows nothing either way,
-  so that hook pairs with nothing. Any other hook registers as new. A hook let
-  back in also loses its place at any later status change, and a crash in the
-  minute after a `Stop` can save it with the turn's `busy` time
-  (mar3co/openswap#288).
+  wake hooks waiting, also when one registers and when its session file's
+  status changes, so a crash keeps them too: each with when it registered, the
+  PID and start time of the process Claude Code started for it, and the time of
+  the status its session file showed. The next worker gives a hook connecting
+  from that same process the place it had. When the new worker's first read of
+  the file showed that same status time, the hook pairs with its `Stop` as
+  before and the idle item takes a `message` again: any change after that read,
+  this worker heard (mar3co/openswap#288). A different status time is a change
+  no worker heard, perhaps a turn whose notices found none listening, and a
+  file with none shows nothing either way, so that hook pairs with nothing. Any
+  other hook registers as new.
   A `message` whose text is blank once whitespace and byte order marks are
   trimmed from its ends, is not strict UTF-8 (a lone surrogate) or holds
   `</system-reminder>` is `refused`. One to an item after whose `Stop` a turn

@@ -472,6 +472,49 @@ def test_t10_a_turn_no_worker_heard_of_takes_a_reconnected_hook_off_its_old_stop
     assert _own_hook(desktop, launched) is not None and desktop.actions(item) == []
 
 
+@pytest.mark.parametrize("read_first", [True, False], ids=["read, then reconnected", "reconnected, then read"])
+def test_t10_a_hook_let_back_in_keeps_its_place_through_a_status_change_without_a_turn(desktop, tmp_path,
+                                                                                       read_first):
+    item, _, launched = _waiting_across_a_restart(desktop, tmp_path, "stopped")
+    if read_first:
+        desktop.status("idle", launched)
+    _own_hook(desktop, launched)
+    if not read_first:
+        desktop.status("idle", launched)
+    assert desktop.actions(item) == ["message"]
+    desktop.clock.now = launched + 80
+    desktop.status("waiting", launched + 70)  # a background subagent's dialog: no turn
+    desktop.status("idle", launched + 75)
+    assert desktop.actions(item) == ["message"]
+
+
+def test_t10_a_change_this_worker_heard_before_the_hook_reconnected_keeps_its_place(desktop, tmp_path):
+    item, _, launched = _waiting_across_a_restart(desktop, tmp_path, "stopped")
+    desktop.status("idle", launched)  # this worker's first read: as the worker before saw it
+    desktop.clock.now = launched + 80
+    desktop.status("waiting", launched + 70)  # a background subagent's dialog: no turn
+    desktop.status("idle", launched + 75)
+    _own_hook(desktop, launched)  # its retry lands only now
+    assert desktop.actions(item) == ["message"]
+
+
+def test_t10_a_crash_before_the_next_save_keeps_the_place_of_a_hook_whose_file_went_idle_late(desktop, tmp_path):
+    t = desktop.clock.now
+    desktop.status("busy", t - 30)
+    stop(desktop, launched=t)
+    _own_hook(desktop, t)  # registered while the file still says busy
+    desktop.status("idle", t + 2)  # the turn's idle lands after its Stop
+    desktop.clock.now = t + 30
+    desktop.store = AttentionStore(tmp_path / "root", clock=desktop.clock, switches=lambda: desktop.switches,
+                                   homes=lambda: [desktop.home])
+    desktop.status("idle", t + 2)
+    _own_hook(desktop, t)
+    desktop.clock.now = t + 61
+    desktop.store.tick()
+    [item] = [i for i in desktop.store._items if i.kind == "idle"]
+    assert desktop.actions(item) == ["message"]
+
+
 def test_t10_a_session_file_with_no_status_time_lets_no_hook_back_in(desktop, tmp_path):
     item, _, launched = _waiting_across_a_restart(desktop, tmp_path, "stopped", status_at=0.0)
     desktop.status("idle", 0.0)

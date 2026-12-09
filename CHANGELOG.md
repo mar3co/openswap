@@ -11,6 +11,12 @@ release workflow copies that section into the GitHub release, and
 opensoft.me/swap/changelog shows this file.
 -->
 
+## Unreleased
+
+### Fixed
+
+- A Claude Code session waiting for a typed reply from your phone or watch still takes one after OpenSwap's worker restarts when, in the meantime, the session briefly showed another state without a new turn, for example a background agent's permission prompt, or when the worker stopped unexpectedly just as the session finished its turn. Before, it took none until your next turn at the Mac.
+
 ## 0.4.7 (2026-12-09)
 
 ### New
