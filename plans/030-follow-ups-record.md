@@ -215,3 +215,12 @@ Implementers run on Opus (the session's ruling).
     - Both were added to mar3co/opentag#428 (items 3 and 7).
   - Re-review: one cold seat on the fix diff (163 lines).
   - The controller is re-running the 9 walkthroughs alone. The load comes from other sessions' rspec suites and a WebDriverAgent device run.
+- **F2 re-review.** No Critical. One Important and one Minor.
+  - **Important:** the guard checks the app's sign-in state, but `forget()` deletes whatever the keychain holds, and `signIn()` changes the keychain before the app's state. A refusal sign-out racing "Sign in again" for the file lock can delete and revoke the new sign-in.
+    - It is the same gap the implementer reported, and is now detailed in mar3co/opentag#428 item 7.
+    - Under the reach rule it is a race measured in milliseconds, so it is filed rather than given a round. The convergence rule also applies: the finding is in code the previous round added.
+  - **Controller fix, not a round:** the seat's one-line fix (capture `start` before `Task {`, so a queued `startOver` can't become the starting point) and the Minor (scope "A message showing stays" to the stopping case).
+    - That is 2 changed lines with no seat. The capture is synchronous on the main actor at the caller's own check, which is what the callers' generation checks assume.
+- **Walkthroughs.** The 9 failures repeat when run alone. The failure screenshot shows Sessions with "Checking" still spinning, so refresh never returned. It is past `lastUpdated` and awaiting `setBadgeCount` or `activities.updatePreviews`, so `didSignIn` never lands on Contacts.
+  - Not this branch: `de63b9de` touches only the Tasks files and fails the same way, and passed all 24 on a fresh simulator in round 1.
+  - Check run: the full suite on a brand-new simulator.
