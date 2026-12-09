@@ -991,3 +991,12 @@ Cleanup wave, ledger so far:
   - mar3co/openswap#277: an item withheld while notices are off never gets its close if the session ends meanwhile, which contradicts the new doc sentence. On OpenTag it closes as `unknown`.
   - The Codex-pin launch, added to mar3co/openswap#276 (the same case the silent-failure seat found).
   OpenSwap is settled at `dc313af2` and pushed; ready for the PR ask.
+- 2026-12-08: pre-dispatch ruling check (Opus) on `opentag-cleanup-notes.md`. Amendments:
+  - **Ruling 1 (key-expiry revival) withdrawn.** Unreachable with today's worker, which re-registers on every key change except rotation, so the renew answers `stale_epoch` and stops the session. Filed as mar3co/opentag#531. This reverses the controller's "to the wave" adjudication.
+  - **Ruling 2:** Allow is keyed on the detail being served, never on the reported details switch. Pre-030 Macs never send it, but they do send detail.
+  - **Ruling 3:** the notices check uses the reopening report's own value. "No second wake" applies only while the earlier wake hasn't been claimed. A claimed one may be discarded by deduplication or given up.
+  - **Ruling 4:** Grok's `event_id` falls back to the item id as well.
+  - **Ruling 5:** the job purge's other answers (idempotent replay) are unchanged. `requests_get` and `jobs_list` never read `task`, because the approval's submission is never purged and the row is deleted at 30 days. The docs are corrected to match.
+  - **Ruling 6:** narrowed. A Stop's working-to-null is unchanged.
+  - **Ruling 7:** a disabled workspace keeps `workspace_disabled`, and a replay from a grant that isn't live is refused.
+  - One re-pass is running, because ruling 2, on the allow path, changed.
