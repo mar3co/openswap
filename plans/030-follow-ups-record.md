@@ -248,3 +248,11 @@ Implementers run on Opus (the session's ruling).
     - the e2e `finally` skipping `server.shutdown()`.
   - **Accepted:** the cadence tests drop the per-gap bounds and keep only "no coupling to the stalled request".
   - Fix round 1: `followups/f5-fix1-notes.md`, same implementer, resumed at 315,082 tokens.
+- **F5 fix round 1.** Commit `3a62b009`.
+  - The fence test pins the event identity and bounds the run at `WAIT`. Both mutations fail it.
+  - The fakes hold for `HOLD = 3 * WAIT`.
+  - `test_worker_remote.py`'s hard-coded waits moved onto `WAIT`, and the comments are fixed.
+  - The reference handler's timeout moved to `Handler.timeout = 5`, so the e2e fixture can stretch it.
+  - The e2e `finally` shuts the server down before it asserts.
+  - Gates: full suite 8,403 passed and 13 skipped; the fence test repeated 500 times under load passed.
+  - Re-review: one cold seat on the fix diff (137 lines), with the reference-server change called out.
