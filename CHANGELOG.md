@@ -15,7 +15,7 @@ opensoft.me/swap/changelog shows this file.
 
 ### New
 
-- Let an assistant you connected to OpenTag start a Claude Code session on your Mac and keep it going: it sends follow-up messages and answers the session's permission prompts, under the same switches as replies to your own sessions. The session runs in the background like a task and ends after 30 minutes without a reply. Run `openswap worker live-check --provider claude` again to turn this on; tasks keep running without it.
+- Let an assistant you connected to OpenTag start a Claude Code session on your Mac and keep it going: it sends follow-up messages and answers the session's permission prompts. Settings › Remote › Sessions needs **Tell me when a session needs me**, **Send details** and **Replies from assistants** on; otherwise the session's prompts are denied at once. The session runs in the background like a task and ends after 30 minutes without a reply. Run `openswap worker live-check --provider claude` again to turn this on; tasks keep running without it.
 
 ### Improved
 

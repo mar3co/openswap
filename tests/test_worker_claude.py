@@ -1056,7 +1056,9 @@ def test_enabling_from_a_claude_check_names_claude_in_the_opt_out(tmp_path, monk
     out = capsys.readouterr().out
     assert "`openswap worker live disable --provider claude`" in out
     assert live.execution_mode(root, "claude") == "live" and live.execution_mode(root, "codex") == "disabled"
-
+    # Whether sessions are on is what `live status` says, never the round trip alone.
+    assert "assistants can start sessions" not in out
+    assert live_cli.sessions_line(live.live_status(root, "claude")) in out
 
 
 def test_a_replaced_pin_between_probe_and_start_is_an_unlaunched_refusal(tmp_path):

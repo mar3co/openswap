@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import subprocess
 import sys
 import threading
@@ -17,31 +18,39 @@ import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from openswap.attention import WAKE_NOTE
+from openswap.redact import PREVIEW_WITHHELD
 from openswap.settings import (
     LiveExecutionSettings,
     WorkerWorkspace,
     configure_worker_local_policy,
     configure_worker_service,
+    load_attention_settings,
     load_live_execution,
+    settings_path,
     update_worker_settings,
+    write_attention_settings,
     write_live_execution,
 )
 from openswap.worker import claude_cli, claude_session, live, remote as remote_module
 from openswap.worker import containment as cont
 from openswap.worker.adapter import ProviderLaunchRefused
+from openswap.worker.attention import AttentionStore, SessionRecord
 from openswap.worker.claude_exec import ClaudeCodeAdapter
 from openswap.worker.claude_session import (
     Ended, HostedSession, Idle, PromptAsked, PromptWithdrawn, SessionHub, TurnStarted, WAIT_LIMIT_SECONDS,
 )
 from openswap.worker.codex_exec import CodexExecAdapter
 from openswap.worker.containment import ContainmentError, JobHandle, StopProof
-from openswap.worker.models import SESSION_MODE, JobState, JobSubmission, SafeEventKind
-from openswap.worker.protocol import Claim, ProtocolError, Submission
+from openswap.worker.models import SESSION_MODE, JobState, JobSubmission, SafeEvent, SafeEventKind
+from openswap.worker.protocol import DETAIL_CAPS, Claim, ProtocolError, Submission
 from openswap.worker.refserver import ControlStore
 from openswap.worker.runtime import WorkerRuntime
+from tests.test_attention_replies import stamp
 from tests.test_worker_claude import (  # noqa: F401 (autouse fixtures)
     CODEX_IDENTITY, IDENTITY, SHA, _claude_evidence, _simulated_check, apple_silicon, job_record, pinned,
     setup_root, this_mac, workspace,
@@ -435,30 +444,21 @@ def test_a_turn_ending_in_an_error_fails_the_session_with_its_diagnostic(tmp_pat
     assert session.frames()[-1]["message"]["content"] == "ERROR"  # nothing written after it, no interrupt
 
 
-@pytest.mark.parametrize("task, answer, outcome", [
+@pytest.mark.parametrize("task, result, outcome", [
     ("Look into it", "answer 1", (JobState.SUCCEEDED, None)),
     ("EMPTY", None, (JobState.FAILED, "job_expired")),
 ], ids=["after_an_answer", "with_none"])
-def test_an_empty_answer_is_no_answer(tmp_path, launcher, task, answer, outcome):
+def test_an_empty_answer_is_no_answer(tmp_path, launcher, task, result, outcome):
     clock = Clock()
     session = Session(tmp_path, launcher, task, clock=clock)
     session.until_count(Idle)
     assert session.hosted.message("EMPTY") is True
-    assert session.until_count(Idle, 2)[1].last_message == answer
+    assert session.until_count(Idle, 2)[1].last_message is None
     clock.skipped += WAIT_LIMIT_SECONDS
     finished = session.finished()
     assert (finished.state, finished.diagnostic_code) == outcome
-    if answer is not None:
-        assert (workspace(session.root).output_root / "result.md").read_text() == answer
-
-
-def test_stop_cancels_the_session(tmp_path, launcher):
-    session = Session(tmp_path, launcher)
-    session.until_count(Idle)
-    session.hosted.stop()
-    finished = session.finished()
-    assert (finished.state, finished.diagnostic_code) == (JobState.CANCELLED, "cancel_requested")
-    assert not (workspace(session.root).output_root / "result.md").exists()
+    if result is not None:
+        assert (workspace(session.root).output_root / "result.md").read_text() == result
 
 
 def test_an_interrupted_session_denies_what_waits_and_is_stopped(tmp_path, launcher):
@@ -501,14 +501,14 @@ def test_sessions_run_only_with_the_session_gate_and_only_on_claude(tmp_path, la
 # -- the session clock, alone ----------------------------------------------------------------
 
 
-def _hosted(tmp_path, *listeners):
+def _hosted(tmp_path, *listeners, hub=None, job="job"):
     os.mkfifo(tmp_path / "stdin", 0o600)
     reader = os.open(tmp_path / "stdin", os.O_RDONLY | os.O_NONBLOCK)
     now = [0.0]
-    hub = SessionHub()
+    hub = SessionHub() if hub is None else hub
     for listener in listeners:
         hub.subscribe(listener)
-    session = hub.open("job", tmp_path / "stdin", monotonic=lambda: now[0])
+    session = hub.open(job, tmp_path / "stdin", cwd=str(tmp_path / "app"), monotonic=lambda: now[0])
     assert session.begin("task")
     session.handle({"type": "control_response", "response": {"subtype": "success",
                                                               "request_id": session._init_id}})
@@ -555,18 +555,14 @@ def test_a_turn_that_ends_in_an_error_takes_no_more_input(tmp_path):
     os.close(reader)
 
 
-@pytest.mark.parametrize("ending", ["stop", "deadline"])
-def test_a_session_about_to_end_takes_no_more_input(tmp_path, ending):
+def test_a_session_past_its_wait_takes_no_more_input(tmp_path):
     session, now, reader = _hosted(tmp_path)
     _state(session, "running")
     _ask(session, "r1")
     _ask(session, "q1", "AskUserQuestion")
     _state(session, "idle")
     _written(reader)
-    if ending == "stop":
-        session.stop()
-    else:
-        now[0] += WAIT_LIMIT_SECONDS
+    now[0] += WAIT_LIMIT_SECONDS
     assert _all_inputs_refused(session)
     assert _written(reader) == []
     os.close(reader)
@@ -660,6 +656,34 @@ def test_a_stdin_that_is_not_a_fifo_is_never_written(tmp_path):
     assert (tmp_path / "stdin").read_text() == ""
 
 
+def test_an_input_refused_for_the_deadline_ends_the_session_whatever_comes_next(tmp_path):
+    session, now, reader = _hosted(tmp_path)
+    _state(session, "running")
+    _state(session, "idle")
+    now[0] += WAIT_LIMIT_SECONDS
+    assert session.message("Late") is False
+    _state(session, "running")  # a turn of Claude Code's own: the wait would start again
+    assert session.due() == "timed_out"
+    os.close(reader)
+
+
+def test_an_interrupt_in_a_listener_ends_the_session_and_its_end_still_goes_out(tmp_path):
+    seen = []
+
+    def interrupted(event):
+        if isinstance(event, PromptAsked):
+            raise KeyboardInterrupt
+
+    session, now, reader = _hosted(tmp_path, interrupted, seen.append)
+    _state(session, "running")
+    with pytest.raises(KeyboardInterrupt):
+        _ask(session, "r1")
+    assert session.due() == "broken"
+    session.end()
+    assert seen == [Ended("job")]
+    os.close(reader)
+
+
 # -- the worker under its runtime ------------------------------------------------------------
 
 
@@ -712,6 +736,267 @@ def test_the_runtime_ends_a_session_as_it_ends_a_task(tmp_path, launcher, act, s
     assert all(process.poll() is not None for process in launcher.processes.values())
 
 
+# -- what the owner and assistants see of a session ------------------------------------------
+
+
+NOW = 1_800_000_000.0
+LONG = "x" * (DETAIL_CAPS["input_preview"] + 1)
+LS = {"command": "ls"}
+CREDENTIAL = {"command": "curl -H 'Authorization: Bearer abc'"}
+
+
+class Steered:
+    """A hosted session (on its FIFO alone) whose events an attention store takes, under the
+    switches in the settings file; its remote job's ID is "remote-" and its local one."""
+
+    def __init__(self, tmp_path, *, away=False):
+        self.root = tmp_path / "root"
+        write_attention_settings(self.root, notices=True, details=True, replies=True, away=away,
+                                 assistant_replies=True)
+        self.store = AttentionStore(self.root, clock=lambda: NOW, switches=lambda: load_attention_settings(self.root),
+                                    idle_seconds=lambda: 0.0, owns_console=lambda: True)  # the owner is at this Mac
+        self.store.origin_acknowledged = True
+        self.reported = True  # a report will carry the session's items
+        self.store.reports_session = lambda job_id: self.reported
+        self.hub = SessionHub()
+        self.store.host_sessions(self.hub)
+        self.session, self.now, self.reader = _hosted(tmp_path, hub=self.hub)
+        _state(self.session, "running")
+        _written(self.reader)
+
+    def report(self, job_ids=lambda job: "remote-" + job):
+        switches = load_attention_settings(self.root)
+        return self.store.report(notices=switches.notices, details=switches.details, replies=switches.replies,
+                                 assistant_replies=switches.assistant_replies, folder_label=lambda cwd: None,
+                                 job_ids=job_ids)[0]
+
+    def actions(self):
+        return [item["actions"] for item in self.report()["items"]]
+
+    def closes(self):
+        return [close["reason"] for close in self.report()["closed"]]
+
+    def turn(self, answer="Done"):
+        self.session.handle({"type": "result", "subtype": "success", "is_error": False, "result": answer})
+        _state(self.session, "idle")
+        return self.store._items[-1]
+
+    def reply(self, item, action, sender=None, offer=True, **extra):
+        """The outcome of a reply to ``item`` from the owner's app (``sender`` None) or an
+        assistant, the service having taken the report as it stands now (unless not ``offer``)."""
+        if offer:
+            self.store.acknowledge([], self.report()["items"])
+        origin = {"kind": "app"} if sender is None else {"kind": "assistant", "label": sender}
+        reply_id = secrets.token_hex(4)
+        self.store.queue_replies([{"id": reply_id, "item_id": item if isinstance(item, (list, dict)) else item.id,
+                                   "action": action, "expires_at": stamp(NOW + 600), "origin": origin, **extra}],
+                                 origin=True)
+        self.store.apply_replies(NOW)
+        return {ack["id"]: ack["outcome"] for ack in self.store.take_acks()}.get(reply_id)
+
+    def close(self):
+        os.close(self.reader)
+
+
+@pytest.fixture
+def steered(tmp_path):
+    steered = Steered(tmp_path)
+    yield steered
+    steered.close()
+
+
+def test_a_sessions_prompts_and_turns_are_items_of_its_job_that_the_away_switch_never_holds(tmp_path):
+    steered = Steered(tmp_path, away=True)
+    _ask(steered.session, "r1")
+    _ask(steered.session, "q1", "AskUserQuestion")
+    _ask(steered.session, "x1", "ExitPlanMode", {"plan": "Ship it"})
+    report = steered.report()
+    assert report["details_enabled"] is True
+    assert [(i["kind"], i["job_id"], i["actions"]) for i in report["items"]] == [
+        ("permission", "remote-job", ["allow", "deny"]), ("question", "remote-job", ["answer", "deny"]),
+        ("permission", "remote-job", ["allow", "deny"])]
+    assert report["items"][0]["detail"] == {"tool_name": "Bash", "input_preview": '{ "command": "ls" }'}
+    assert report["items"][2]["detail"]["tool_name"] == "ExitPlanMode"
+    assert report["items"][1]["detail"]["questions"][0]["question"] == "Pick one"
+    for request_id in ("r1", "q1", "x1"):
+        steered.session.deny(request_id)
+    whole = "Found it. " * 150
+    steered.turn(whole)
+    idle = steered.report()["items"][-1]
+    assert (idle["kind"], idle["job_id"], idle["actions"]) == ("idle", "remote-job", ["message"])
+    assert len(idle["detail"]["last_message"]) <= DETAIL_CAPS["last_message"] < len(whole)
+    assert steered.store.requested_message_block(idle["id"], idle["detail"]["message_ref"], 0) == {
+        "text": whole.strip(), "more": False}
+    steered.close()
+
+
+def test_a_sessions_items_close_when_claude_code_moves_on_or_the_session_ends(steered):
+    first = steered.turn()
+    _state(steered.session, "running")  # a turn of its own: no message started it
+    _ask(steered.session, "r1")
+    _ask(steered.session, "r2")
+    steered.session.handle({"type": "control_cancel_request", "request_id": "r1"})
+    assert [i.tool_key for i in steered.store._items] == ["r2"] and first not in steered.store._items
+    steered.session.end()
+    assert steered.store._items == []
+    assert steered.closes() == ["superseded", "superseded", "session_ended"]
+
+
+@pytest.mark.parametrize("switch", ["notices", "details", "assistant_replies", "unreadable", "unreported"])
+def test_a_prompt_no_assistant_could_answer_is_denied_at_once_and_opens_no_item(steered, switch):
+    if switch == "unreadable":
+        settings_path(steered.root).write_text("{")
+    elif switch == "unreported":
+        steered.reported = False
+    else:
+        write_attention_settings(steered.root, **{switch: False})
+    _ask(steered.session, "r1")
+    assert steered.store._items == []
+    assert _written(steered.reader)[0]["response"]["response"]["behavior"] == "deny"
+
+
+@pytest.mark.parametrize("opened", ["prompt", "idle", "idle_while_off"])
+def test_a_sessions_items_wait_while_notices_are_off_and_come_back_with_them(steered, opened):
+    _ask(steered.session, "r0")
+    steered.session.handle({"type": "control_cancel_request", "request_id": "r0"})  # a close not yet reported
+    if opened == "prompt":
+        _ask(steered.session, "r1")
+    elif opened == "idle":
+        steered.turn()
+    write_attention_settings(steered.root, notices=False)
+    if opened == "idle_while_off":
+        steered.turn()
+    steered.store.clear()  # as the attention thread does on each pass while notices are off
+    steered.store.tick()
+    item = steered.store._items[0]
+    action, extra = ("allow", {}) if opened == "prompt" else ("message", {"text": "Go on"})
+    assert steered.report()["items"] == [] and steered.reply(item, action, **extra) == "refused"
+    write_attention_settings(steered.root, notices=True)
+    assert steered.actions() == [["allow", "deny"] if opened == "prompt" else ["message"]]
+    assert steered.reply(item, action, **extra) == "applied"
+    assert len(_written(steered.reader)) == 1  # only the reply: nothing was denied meanwhile
+
+
+@pytest.mark.parametrize("tool, action, extra", [
+    ("Bash", "allow", {}), ("AskUserQuestion", "answer", {"answers": [{"question": 0, "option": 1}]}),
+], ids=["allow", "answer"])
+def test_with_details_turned_off_an_allow_or_answer_already_offered_is_refused(steered, tool, action, extra):
+    _ask(steered.session, "r1", tool)
+    item = steered.store._items[0]
+    steered.store.acknowledge([], steered.report()["items"])  # offered while details were on
+    write_attention_settings(steered.root, details=False)
+    assert steered.reply(item, action, offer=False, **extra) == "refused"
+    assert steered.reply(item, "deny", offer=False) == "applied"
+
+
+@pytest.mark.parametrize("tool, tool_input, switches, actions", [
+    ("Bash", LS, {}, ["allow", "deny"]),
+    ("Bash", {"command": LONG}, {}, ["deny"]),
+    ("Bash", CREDENTIAL, {}, ["deny"]),
+    ("AskUserQuestion", {"questions": [{**QUESTION[0], "question": "Pick" + " " * 20 + "one"}]}, {}, ["deny"]),
+    ("Bash", LS, {"replies": False}, ["allow", "deny"]),
+    ("Bash", LS, {"replies": False, "assistant_replies": False}, []),
+    ("Bash", LS, {"details": False}, ["deny"]),
+    ("AskUserQuestion", None, {"details": False}, ["deny"]),
+    (None, None, {"details": False}, ["message"]),
+    (None, None, {"replies": False, "assistant_replies": False}, []),
+], ids=["whole", "long", "credential", "question_not_whole", "assistants_only", "no_replies", "details_off",
+        "question_details_off", "idle_details_off", "idle_no_replies"])
+def test_allow_or_an_answer_needs_details_and_the_whole_prompt_shown(steered, tool, tool_input, switches, actions):
+    if tool is None:
+        steered.turn()
+    else:
+        _ask(steered.session, "r1", tool, tool_input)
+    write_attention_settings(steered.root, **switches)
+    assert steered.actions() == [actions]
+    if tool_input is CREDENTIAL:
+        assert steered.report()["items"][0]["detail"] == {"tool_name": "Bash", "description": PREVIEW_WITHHELD}
+
+
+@pytest.mark.parametrize("sender, note, close", [
+    (None, WAKE_NOTE + "\nCheck the logs", "answered_from_watch"),
+    ("ChatGPT", "Reply from ChatGPT, the owner's assistant:\n> Check the logs", "answered_by_assistant"),
+], ids=["owner", "assistant"])
+def test_a_message_starts_the_next_turn_after_its_senders_note(steered, sender, note, close):
+    item = steered.turn()
+    assert steered.reply(item, "message", sender, text="Check the logs") == "applied"
+    assert _written(steered.reader) == [{"type": "user", "message": {"role": "user", "content": note},
+                                         "parent_tool_use_id": None, "session_id": ""}]
+    assert steered.closes() == [close]
+
+
+def test_a_verdict_or_answer_goes_to_its_own_prompt_only_where_offered(steered):
+    edit = {"file_path": "/tmp/a.txt", "old_string": "a", "new_string": "b"}
+    _ask(steered.session, "r1", "Edit", edit)
+    _ask(steered.session, "r2", "Bash", {"command": LONG})
+    _ask(steered.session, "q1", "AskUserQuestion")
+    allowed, long_call, question = steered.store._items
+    assert steered.reply(long_call, "allow") == "refused"
+    assert steered.reply(question, "answer", "ChatGPT", answers=[{"question": 0, "option": 1}]) == "applied"
+    assert steered.reply(allowed, "allow") == "applied"
+    assert steered.reply(long_call, "deny") == "applied"
+    responses = {f["response"]["request_id"]: f["response"]["response"] for f in _written(steered.reader)}
+    assert responses == {"q1": {"behavior": "allow", "updatedInput": {"questions": QUESTION,
+                                                                      "answers": {"Pick one": "B"}}},
+                         "r1": {"behavior": "allow", "updatedInput": edit},
+                         "r2": {"behavior": "deny", "message": claude_session.DENY_MESSAGE}}
+    assert steered.store._items == []
+
+
+@pytest.mark.parametrize("sender, note", [
+    (None, WAKE_NOTE + "\n/clear the cache first"),
+    ("ChatGPT", "Reply from ChatGPT, the owner's assistant:\n> /clear the cache first"),
+], ids=["owner", "assistant"])
+def test_a_message_starting_with_a_slash_goes_in_as_text_after_its_senders_note(steered, sender, note):
+    item = steered.turn()
+    assert steered.reply(item, "message", sender, text="/clear the cache first") == "applied"
+    assert _written(steered.reader)[0]["message"]["content"] == note
+
+
+def test_a_late_reply_is_item_closed_and_never_extends_the_session(steered):
+    item = steered.turn()
+    steered.now[0] += WAIT_LIMIT_SECONDS
+    assert steered.reply(item, "message", text="Still there?") == "item_closed"
+    assert _written(steered.reader) == [] and steered.session.due() == "timed_out"
+    steered.session.end()
+    assert steered.reply(item, "message", text="And now?") == "item_closed"
+
+
+@pytest.mark.parametrize("reply", [
+    {"item": ["an", "id"]}, {"item": {"id": "x"}}, {"text": "a" * 1001},
+], ids=["list", "object", "too_long"])
+def test_a_malformed_reply_is_refused_and_never_raises(steered, reply):
+    item = steered.turn()
+    assert steered.reply(reply.get("item", item), "message", text=reply.get("text", "Go on")) == "refused"
+    assert _written(steered.reader) == []
+
+
+def test_a_hosted_item_goes_only_with_its_job_and_only_once_hosted_sessions_were_acknowledged(steered):
+    _ask(steered.session, "r1")
+    assert steered.report(job_ids=lambda job: None)["items"] == []  # no remote job: withheld
+    body = steered.report(job_ids=None)
+    assert body["items"] == [] and "details_enabled" not in body
+
+
+def test_a_hosted_session_is_never_one_of_the_owners_own(steered):
+    steered.turn()
+    _ask(steered.session, "r1")
+    hosted = list(steered.store._items)
+    # The owner's own sessions run beside it, busy since its prompt opened; then one of them ends.
+    owner = [SessionRecord("owner-1", os.getpid(), "busy", NOW + 5),
+             SessionRecord("owner-2", os.getppid(), "busy", NOW + 5)]
+    steered.store.observe(owner, True)
+    steered.store.observe(owner[:1], True)
+    steered.store.clock = lambda: NOW + 60
+    steered.store.tick()
+    assert steered.store._items == hosted
+    # Restarted, the worker hosts no session: its items close.
+    again = AttentionStore(steered.root, clock=lambda: NOW, switches=lambda: load_attention_settings(steered.root))
+    again.host_sessions(SessionHub())
+    again.tick()
+    assert again._items == [] and [c["reason"] for c in again._closed] == ["session_ended", "session_ended"]
+
+
 # -- protocol, reference server and worker client --------------------------------------------
 
 
@@ -737,9 +1022,14 @@ def test_mode_is_accepted_only_where_allowed_and_only_as_a_session():
 
 
 class _Service:
-    def __init__(self, tmp_path):
-        self.now = [datetime.now(timezone.utc).timestamp()]
-        self.store = ControlStore(tmp_path / "service" / "db", clock=lambda: self.now[0])
+    """A worker of the reference service (another one of the same service with ``peer``)."""
+
+    def __init__(self, tmp_path, peer=None):
+        if peer is None:
+            self.now = [datetime.now(timezone.utc).timestamp()]
+            self.store = ControlStore(tmp_path / "service" / "db", clock=lambda: self.now[0])
+        else:
+            self.now, self.store = peer.now, peer.store
         paired = self.store.request("pair", {"code": self.store.issue_code()})
         self.worker_id, self.key = paired["worker_id"], paired["device_key"]
         self.register()
@@ -778,20 +1068,31 @@ def test_the_service_takes_and_offers_sessions_only_where_acknowledged(tmp_path)
     assert claim["job_id"] == job_id and claim["submission"]["mode"] == "session"
 
 
-def test_the_service_readmits_a_session_whose_unseen_worker_renews_it(tmp_path):
+def test_the_service_readmits_a_session_once_each_time_its_unseen_worker_returns(tmp_path):
     service = _Service(tmp_path)
     service.advertise("hosted_sessions")
     job_id = service.submit("session")
-    claim = service("poll", {"worker_epoch": service.epoch})["claim"]
-    service.now[0] += 400  # unseen, and past the lease: the session kept running meanwhile
+    claim = service("poll", {"worker_epoch": service.epoch})["claim"]  # claimed, not launched yet
+    service.now[0] += 400  # unseen, and past the lease
     assert service("job", {"job_id": job_id})["state"] == "interrupted"
     renewed = service.renew(claim)  # its heartbeats still fail
     assert (renewed["state"], renewed["cancel_requested"]) == ("running", False)
-    # Still unseen: while its renews hold the lease, it is not interrupted again.
-    for _ in range(3):
-        service.now[0] += 15
-        assert service("job", {"job_id": job_id})["state"] == "running"
-        assert service.renew(claim)["state"] == "running"
+    # It launches now: its own events are taken as they come.
+    for cursor, state in enumerate((JobState.STARTING, JobState.RUNNING), 1):
+        event = SafeEvent(job_id, cursor, datetime.fromtimestamp(service.now[0], timezone.utc),
+                          SafeEventKind.STATE_CHANGED, state).to_dict()
+        service("events", {"worker_epoch": service.epoch, "job_id": job_id, "epoch": claim["epoch"],
+                           "after_cursor": 0, "events": [event]})
+        assert service("job", {"job_id": job_id})["state"] == state.value
+    # That renew was a sighting of the Mac; once it is unseen again, a heartbeat comes before the next.
+    service.now[0] += 10
+    assert service.renew(claim)["state"] == "running"
+    service.now[0] += 10
+    assert service("job", {"job_id": job_id})["state"] == "interrupted"
+    with pytest.raises(ProtocolError, match="lease_lost"):
+        service.renew(claim)
+    service("heartbeat", {"worker_epoch": service.epoch})
+    assert service.renew(claim)["state"] == "running"
 
 
 def test_a_session_is_not_readmitted_after_a_new_registration_or_another_admission(tmp_path):
@@ -859,6 +1160,259 @@ def test_the_worker_offers_hosted_sessions_only_with_the_session_gate(tmp_path, 
     available[0] = False  # a re-pin, say: withdrawn at once
     remote.tick()
     assert _sent(transport)[-1]["features"] == base and not remote.hosted_sessions_accepted()
+
+
+def test_the_service_takes_a_job_id_only_for_a_session_job_of_its_worker_once_acknowledged(tmp_path):
+    service = _Service(tmp_path)
+    service.advertise("attention", "hosted_sessions")
+    session_id, task_id = service.submit("session"), service.submit("task", mode=None)
+    other = _Service(tmp_path, peer=service)
+    other.advertise("hosted_sessions")
+    theirs = other.submit("theirs")
+
+    def report(job_id, **extra):
+        item = {"id": "item1", "kind": "idle", "provider": "claude", "session_label": "Claude Code · 1a2b",
+                "folder_id": "f" * 32, "folder_label": "app", "created_at": "2030-01-01T00:00:00Z",
+                "actions": ["message"], **({"job_id": job_id} if job_id else {})}
+        return service("attention", {"worker_epoch": service.epoch, "notices_enabled": True,
+                                     "replies_enabled": True, "items": [item], "closed": [], **extra})
+
+    report(session_id, details_enabled=False)
+    saved = service.store.attention(service.worker_id)
+    assert saved["items"][0]["job_id"] == session_id and saved["details_enabled"] is False
+    for job_id in (task_id, theirs, "f" * 32):
+        with pytest.raises(ProtocolError, match="invalid_request"):
+            report(job_id)
+    service.advertise("attention")
+    for job_id, extra in ((session_id, {}), (None, {"details_enabled": True})):
+        with pytest.raises(ProtocolError, match="invalid_request"):
+            report(job_id, **extra)
+    report(None)
+    assert "details_enabled" not in service.store.attention(service.worker_id)
+
+
+@pytest.fixture
+def reporting(tmp_path, monkeypatch):
+    """A worker client whose registration took "hosted_sessions", the session job it claimed,
+    and that session's first prompt open in its attention store."""
+    from tests.test_worker_origin import _setup
+
+    available = [True]
+    monkeypatch.setattr(remote_module, "sessions_available", lambda root: available[0])
+    remote, runtime, _, service, ticks, paired, transport, root = _setup(tmp_path)
+    write_attention_settings(root, notices=True, details=True, replies=True, assistant_replies=True)
+    runtime.attention = AttentionStore(root, switches=lambda: load_attention_settings(root))
+    runtime.attention.reports_session = remote.reports_session  # as a client made after the store does
+    hub = SessionHub()
+    runtime.attention.host_sessions(hub)
+    job = JobSubmission("s1", "codex", "Look", "research", "research",
+                        datetime.fromtimestamp(ticks[0] + 3600, timezone.utc), 600)
+    service.request("submit", Submission(paired["worker_id"], job, mode=SESSION_MODE).to_dict(), paired["device_key"])
+    remote.tick()
+    assert remote.hosted_sessions_accepted()
+    binding = remote.journal.pending()[0]
+    session, _, reader = _hosted(tmp_path, hub=hub, job=binding["local_id"])
+    _state(session, "running")
+    _ask(session, "r1")
+    yield SimpleNamespace(remote=remote, service=service, worker=paired["worker_id"], transport=transport,
+                          ticks=ticks, job_id=binding["remote_id"], available=available, session=session,
+                          reader=reader)
+    os.close(reader)
+
+
+def test_a_sessions_items_go_with_its_job_while_hosted_sessions_are_acknowledged(reporting):
+    remote = reporting.remote
+    remote.sync_attention()
+    report = reporting.service.attention(reporting.worker)
+    assert report["details_enabled"] is True
+    assert [(i["kind"], i["job_id"], i["actions"]) for i in report["items"]] == [
+        ("permission", reporting.job_id, ["allow", "deny"])]
+    reporting.available[0] = False  # a re-pin, say
+    remote.tick()
+    remote.sync_attention()
+    report = reporting.service.attention(reporting.worker)
+    assert report["items"] == [] and "details_enabled" not in report
+    _written(reporting.reader)
+    _ask(reporting.session, "r2")  # denied at once: no assistant would see it
+    assert _written(reporting.reader)[0]["response"]["response"]["behavior"] == "deny"
+    reporting.available[0] = True  # r1 still waits, and comes back
+    remote.tick()
+    remote.sync_attention()
+    report = reporting.service.attention(reporting.worker)
+    assert [(i["kind"], i["job_id"]) for i in report["items"]] == [("permission", reporting.job_id)]
+
+
+@pytest.mark.parametrize("gap, again", [("asleep", True), ("unreachable", True), ("sync_failed", False)])
+def test_back_after_a_gap_the_service_could_read_as_unseen_the_worker_reports_its_items_again(reporting, gap,
+                                                                                               again):
+    remote, transport = reporting.remote, reporting.transport
+
+    def reports():
+        remote.sync_attention()
+        return transport.calls.count("attention")
+
+    assert reports() == 1 and reports() == 1  # the same report goes once
+    if gap == "asleep":
+        reporting.ticks[0] += 1800  # its monotonic clock stood still meanwhile
+    elif gap == "unreachable":
+        transport.unreachable = True
+        for _ in range(4):
+            reporting.ticks[0] += 5
+            remote.heartbeat_tick()
+        transport.unreachable = False
+    else:
+        transport.reject["job"] = ProtocolError("service_unavailable", 503)
+        remote.sync_tick()  # its heartbeats go on
+        assert remote.state == "offline"
+        reporting.ticks[0] += 5
+    assert remote.heartbeat_tick() is True
+    assert reports() == 1 + again and reports() == 1 + again
+    assert reporting.service.attention(reporting.worker)["items"][0]["job_id"] == reporting.job_id
+
+
+def test_a_gap_seen_while_a_report_is_in_flight_still_has_it_go_again(reporting):
+    remote, transport = reporting.remote, reporting.transport
+    request = transport.request
+
+    def gap_meanwhile(operation, data):
+        response = request(operation, data)
+        if operation == "attention":
+            transport.request = request
+            reporting.ticks[0] += 1800  # asleep while the report was out
+            assert remote.heartbeat_tick() is True
+        return response
+
+    transport.request = gap_meanwhile
+    remote.sync_attention()
+    remote.sync_attention()
+    assert transport.calls.count("attention") == 2
+
+
+def test_a_prompt_after_an_unpair_is_denied_at_once(reporting, tmp_path):
+    from openswap.worker.pairing import Enrollment
+    from openswap.worker.remote_state import ConfiguredRemote
+
+    remote = reporting.remote
+
+    def made(*_a, **_k):
+        remote.runtime.attention.reports_session = remote.reports_session  # as a new client does
+        return remote
+
+    enrollment = Enrollment(reporting.worker, reporting.transport.key, datetime.now(timezone.utc) + timedelta(days=30))
+    configured = ConfiguredRemote(remote.runtime, client_factory=made, enrollment_loader=lambda _url: enrollment)
+    configured.tick()
+    _ask(reporting.session, "r2")
+    assert len(remote.runtime.attention._items) == 2
+    configure_worker_service(tmp_path / "local", None)  # unpaired, the client not yet dropped
+    _written(reporting.reader)
+    _ask(reporting.session, "r3")
+    assert _written(reporting.reader)[0]["response"]["response"]["behavior"] == "deny"
+    assert len(remote.runtime.attention._items) == 2
+
+
+@pytest.mark.parametrize("state", ["revoked", "attention_unsupported", "repaired"])
+def test_a_prompt_no_report_will_carry_is_denied_at_once(reporting, state):
+    from tests.test_worker_remote import StoreTransport
+
+    remote, service = reporting.remote, reporting.service
+    if state == "revoked":
+        service.revoke(reporting.worker)
+        remote.heartbeat_tick()
+        assert remote.state == "revoked"
+    elif state == "attention_unsupported":
+        reporting.transport.reject["attention"] = ProtocolError("not_found", 404)
+        remote.sync_attention()
+    else:  # paired again as another worker while the old pairing's session runs
+        paired = service.request("pair", {"code": service.issue_code()})
+        again = remote_module.RemoteClient(remote.runtime, remote.url, paired["device_key"],
+                                           worker_id=paired["worker_id"],
+                                           transport=StoreTransport(service, paired["device_key"]))
+        again.tick()
+        assert again.hosted_sessions_accepted() and again.attention_origin_accepted()
+    items = list(remote.runtime.attention._items)
+    _written(reporting.reader)
+    _ask(reporting.session, "r2")
+    assert _written(reporting.reader)[0]["response"]["response"]["behavior"] == "deny"
+    assert remote.runtime.attention._items == items
+
+
+def test_a_session_claim_offered_again_after_the_gate_turned_off_fails_unlaunched(tmp_path, monkeypatch):
+    from tests.test_worker_origin import _reconciled, _setup
+
+    available = [True]
+    monkeypatch.setattr(remote_module, "sessions_available", lambda root: available[0])
+    remote, runtime, adapter, service, ticks, paired, transport, _ = _setup(tmp_path)
+    start = adapter.start
+
+    def gated(job, workspace, *, worker_epoch):  # as the adapters refuse a session the gate no longer passes
+        if job.mode == SESSION_MODE and not available[0]:
+            raise ProviderLaunchRefused("live_adapter_disabled")
+        return start(job, workspace, worker_epoch=worker_epoch)
+
+    adapter.start = gated
+
+    def submit(idem, mode):
+        job = JobSubmission(idem, "codex", "Look", "research", "research",
+                            datetime.fromtimestamp(ticks[0] + 3600, timezone.utc), 600)
+        value = Submission(paired["worker_id"], job, mode=mode).to_dict()
+        return service.request("submit", value, paired["device_key"])["job_id"]
+
+    session_id = submit("s1", SESSION_MODE)
+    transport.drop_response = "poll"
+    remote.tick()  # claimed, its response lost
+    assert remote.journal.pending() == []
+    available[0] = False
+    remote.tick()  # withdrawn; the same claim comes again
+    assert not remote.hosted_sessions_accepted() and remote.state == "online"
+    assert remote.journal.pending()[0]["remote_id"] == session_id
+    runtime.reconcile_once()
+    remote.tick()
+    assert _reconciled(transport) == [("failed", False, True)] and remote.state == "online"
+    task_id = submit("t1", None)
+    remote.tick()
+    assert remote.journal.pending()[0]["remote_id"] == task_id
+
+
+def test_a_prompt_while_the_service_is_unreachable_opens_an_item_reported_on_reconnect(reporting):
+    reporting.transport.unreachable = True
+    reporting.remote.heartbeat_tick()
+    assert reporting.remote.state == "offline"
+    _ask(reporting.session, "r2")
+    reporting.transport.unreachable = False
+    assert reporting.remote.heartbeat_tick() is True
+    reporting.remote.sync_attention()
+    assert [i["job_id"] for i in reporting.service.attention(reporting.worker)["items"]] == [reporting.job_id] * 2
+
+
+@pytest.mark.parametrize("path", ["renewal", "synchronization"])
+def test_a_session_whose_registration_was_superseded_stops_and_the_worker_stays_online(tmp_path, monkeypatch,
+                                                                                         path):
+    from tests.test_worker_origin import _setup
+
+    monkeypatch.setattr(remote_module, "sessions_available", lambda root: True)
+    remote, runtime, adapter, service, ticks, paired, transport, _ = _setup(tmp_path)
+    job = JobSubmission("s1", "codex", "Look", "research", "research",
+                        datetime.fromtimestamp(ticks[0] + 3600, timezone.utc), 600)
+    service.request("submit", Submission(paired["worker_id"], job, mode=SESSION_MODE).to_dict(), paired["device_key"])
+    remote.tick()
+    local_id = remote.journal.pending()[0]["local_id"]
+    adapter.finish.clear()
+    runner = threading.Thread(target=runtime.reconcile_once)
+    runner.start()
+    assert adapter.entered.wait(15)
+    service.request("register", {}, paired["device_key"])  # this Mac registered anew since
+    if path == "renewal":
+        remote.renew_admitted()
+        assert remote._admitted is None
+        remote.enforce_cancellations()
+    else:
+        assert remote.heartbeat_tick() or remote.heartbeat_tick()  # registered anew
+        remote.sync_tick()
+    assert remote.state == "online"
+    assert runtime.get(local_id).state in (JobState.CANCELLED, JobState.CANCEL_REQUESTED)
+    adapter.finish.set()
+    runner.join(15)
+    assert runtime.get(local_id).state == JobState.CANCELLED
 
 
 # -- the session gate --------------------------------------------------------------------------

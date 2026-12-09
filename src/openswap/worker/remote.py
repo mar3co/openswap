@@ -23,10 +23,10 @@ from openswap.settings import load_worker_settings
 from openswap.worker.attention import log_limited
 from openswap.worker.journal import AdmissionError, JournalError
 from openswap.worker.live import sessions_available
-from openswap.worker.models import JobState, RemoteAuthorization, SafeEventKind
+from openswap.worker.models import SESSION_MODE, JobState, RemoteAuthorization, SafeEventKind
 from openswap.worker.protocol import (
     AdvertisedAccount, Artifact, Claim, HEARTBEAT_SECONDS, MAX_ARTIFACT, MAX_BODY, MAX_REPORTED_FOLDERS,
-    ProtocolError, ROTATE_BEFORE_SECONDS,
+    MISSED_HEARTBEATS, ProtocolError, ROTATE_BEFORE_SECONDS,
     ReportedFolder, TERMINAL, capability_features, fields, integer, text, timestamp, validate_url,
 )
 
@@ -447,16 +447,24 @@ class RemoteClient:
                                         else None)
         # ...and the one whose "hosted_sessions" it accepted: only then may a claim carry `mode`.
         self._hosted_sessions_epoch = recorded[0] if recorded is not None and SESSION_FEATURE in recorded[1] else None
+        # ...and the one whose "hosted_sessions" it accepted at least once: a session claimed under
+        # it comes again when its poll response was lost, even after the gate turned off.
+        self._session_claims_epoch = self._hosted_sessions_epoch
         self._tell_origin()
         self._message_epoch = None
         self._message_read = None
+        # The last report the service took, as (epoch, gaps, fingerprint): ``_attention_gaps`` counts the
+        # returns from a gap (heartbeat_tick), so one during a report's request still has it go again.
         self._attention_sent = None
+        self._attention_gaps = 0
         self._attention_unsupported_epoch = None
         # How reports are shaped after the service refused one (``_attention_refused``).
         self._attention_shape = _ReportShape()
         self._rotation_retry_at = None  # time.monotonic() before which no rotation is asked for
         self.runtime.remote_launch_guard = self.launch_allowed
         self.runtime.remote_account_ref = self.requested_account_ref
+        if getattr(self.runtime, "attention", None) is not None:
+            self.runtime.attention.reports_session = self.reports_session
 
     def _fence(self, claim):
         return {"job_id": claim.job_id, "epoch": claim.epoch, "worker_epoch": self.worker_epoch}
@@ -615,6 +623,8 @@ class RemoteClient:
             self._attention_epoch = epoch if "attention" in accepted else None
             self._attention_origin_epoch = epoch if "attention_origin" in accepted else None
             self._hosted_sessions_epoch = epoch if SESSION_FEATURE in accepted else None
+            if SESSION_FEATURE in accepted:
+                self._session_claims_epoch = epoch
             self._capabilities_sent = (epoch, features)
             self._tell_origin()
         except Exception:
@@ -626,6 +636,21 @@ class RemoteClient:
         store = getattr(self.runtime, "attention", None)
         if store is not None:
             store.origin_acknowledged = self._attention_origin_epoch is not None
+
+    def reports_session(self, local_id: str) -> bool:
+        """Whether a report will carry the items of the hosted session running ``local_id``,
+        now or once the service is reachable again: the pairing is not final, this
+        registration holds the service's acknowledgements of "attention",
+        "attention_origin" and "hosted_sessions", its attention reports are supported, and
+        the job is bound in this pairing's journal."""
+        epoch = self.worker_epoch
+        if (epoch is None or self.state in FINAL or self._attention_unsupported_epoch == epoch
+                or not (self._attention_epoch == self._attention_origin_epoch == self._hosted_sessions_epoch == epoch)):
+            return False
+        try:
+            return self._remote_job(local_id) is not None
+        except (sqlite3.Error, OSError):
+            return False
 
     def attention_origin_accepted(self) -> bool:
         """Whether this registration advertised "attention_origin" and the service accepted it."""
@@ -862,14 +887,16 @@ class RemoteClient:
                                    if self.attention_origin_accepted() else None),
                 folder_label=lambda cwd: approved_folder_label(workspaces, cwd),
                 budget=shape.budget, plain=frozenset(shape.plain - {shape.trying}), bare=frozenset(shape.bare),
-                closes_only=shape.closes_only)
+                closes_only=shape.closes_only, job_ids=self._remote_job if self.hosted_sessions_accepted() else None)
             if self._message_epoch != epoch:
                 for entry in body["items"]:
                     entry.get("detail", {}).pop("message_ref", None)
             if not switches.readable and not body["items"] and not closed_ids:
                 return True  # nothing to keep the service up to date with
             fingerprint = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
-            if not closed_ids and self._attention_sent == (epoch, fingerprint):
+            with self._lock:
+                gaps = self._attention_gaps
+            if not closed_ids and self._attention_sent == (epoch, gaps, fingerprint):
                 shape.accepted()  # the very report the service took last: what it would say again
                 return True
             try:
@@ -892,11 +919,15 @@ class RemoteClient:
             store.note_problem("refused", None)
             # Without the closes the same open set needs no resend.
             body["closed"] = []
-            self._attention_sent = (epoch, hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest())
+            self._attention_sent = (epoch, gaps, hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest())
         except Exception as exc:  # noqa: BLE001 - retried on the next pass
             log_limited("attention_sync", "Session notices could not be reported: %s", exc)
             return True
         return True
+
+    def _remote_job(self, local_id: str) -> str | None:
+        binding = self.journal.binding(local_id)
+        return binding["remote_id"] if binding is not None else None
 
     def send_message_block(self, store) -> None:
         with self._lock:
@@ -1007,6 +1038,12 @@ class RemoteClient:
                     or not all(isinstance(i, str) and 0 < len(i) <= 200 for i in cancel_ids)):
                 raise ProtocolError("invalid_response")
             with self._lock:
+                # Back after a gap the service could read as this Mac unseen (heartbeats failing, or
+                # asleep: the monotonic clock stops then), it may have closed this Mac's items as
+                # unknown: the next report goes whole.
+                if (self.last_seen_at is None
+                        or seen - self.last_seen_at > timedelta(seconds=HEARTBEAT_SECONDS * MISSED_HEARTBEATS)):
+                    self._attention_gaps += 1
                 self.last_seen_at = seen
                 # Measured against the send time, the offset can only overstate the
                 # service clock by the round trip: deadlines err early, never late.
@@ -1038,7 +1075,8 @@ class RemoteClient:
         The lease governs admission only, and a lost lease cannot be revived, so a
         pass blocked in event pages or artifact uploads must not let a claim that
         is waiting for its launch fence expire. ``lease_lost`` ends the renewals;
-        the synchronization thread still reconciles that job's outcome.
+        the synchronization thread still reconciles that job's outcome. A
+        session's ``stale_epoch`` loses its lease too, for good: it stops.
         """
         claim = self._admitted
         if claim is None or self.worker_epoch is None:
@@ -1046,10 +1084,14 @@ class RemoteClient:
         try:
             remote = self._job_response("renew", claim)
         except ProtocolError as exc:
-            if exc.code != "lease_lost":
+            stale = self._session_superseded(claim, exc)
+            if exc.code != "lease_lost" and not stale:
                 raise
             if self._admitted is claim:
                 self._admitted = None
+            if stale:
+                with self._lock:
+                    self._cancels.add(claim.job_id)
             return
         if remote["cancel_requested"]:
             with self._lock:
@@ -1131,11 +1173,13 @@ class RemoteClient:
             if response["claim"] is not None:
                 # account_ref is accepted only once this enrollment advertised accounts,
                 # origin only once this registration's "origin" was accepted, and mode
-                # its "hosted_sessions"; otherwise each is a malformed claim, as before
-                # the extensions.
+                # once its "hosted_sessions" was (since withdrawn, the session is admitted
+                # and fails unlaunched, as any session the Mac can't run); otherwise each is
+                # a malformed claim, as before the extensions.
+                epoch = self.worker_epoch
                 claim = Claim.from_dict(response["claim"], allow_account_ref=self._accounts_advertised,
                                         allow_origin=self.origin_accepted(),
-                                        allow_mode=self.hosted_sessions_accepted())
+                                        allow_mode=epoch is not None and self._session_claims_epoch == epoch)
                 self.journal.remember(claim)  # persist before local admission
                 pending = self.journal.pending()
                 if pending:  # a re-offered claim that already ended here has nothing to sync
@@ -1202,8 +1246,13 @@ class RemoteClient:
             self.runtime.cancel(local_id)
             local = self.runtime.get(local_id)
         if local.state.value not in TERMINAL:
-            self._job_response("renew", claim)
-            self._admitted = claim
+            try:
+                self._job_response("renew", claim)
+                self._admitted = claim
+            except ProtocolError as exc:
+                if not self._session_superseded(claim, exc):
+                    raise
+                self.runtime.cancel(local_id)
         if not self._forward_events(claim, local_id, binding["cursor"]):
             if self._admitted is claim:
                 self._admitted = None  # the binding ended; nothing is left to renew
@@ -1220,6 +1269,12 @@ class RemoteClient:
             if state == "interrupted" and not (stopped or unlaunched) and self._proof_pending(local):
                 return  # provisional: stay pending so later stop proof is still reconciled
             self.journal.update(claim.job_id, done=1)
+
+    @staticmethod
+    def _session_superseded(claim, exc: ProtocolError) -> bool:
+        """Whether a renew's ``exc`` says a session's registration was superseded: it never
+        comes back, so it is a lost lease and the session stops, not a connection failure."""
+        return exc.code == "stale_epoch" and claim.submission.mode == SESSION_MODE
 
     def _reconcile(self, claim, state, *, stopped, unlaunched):
         """Report an outcome; only an acknowledgement for exactly this job and state counts,

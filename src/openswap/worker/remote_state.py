@@ -138,7 +138,19 @@ class ConfiguredRemote:
         self._key_generation = 0
         self._incoming = set()
         self._replaced = None
-        runtime.remote_launch_guard = self.launch_allowed
+        self._install_guards()
+
+    def _install_guards(self):
+        """This remote's own checks, over the standalone ones each new client
+        installs: they follow the active client, and refuse once an unpair or a
+        re-pair retired it."""
+        self.runtime.remote_launch_guard = self.launch_allowed
+        if getattr(self.runtime, "attention", None) is not None:
+            self.runtime.attention.reports_session = self._reports_session
+
+    def _reports_session(self, local_id):
+        client = self._attention_client()
+        return client is not None and client.reports_session(local_id)
 
     def launch_allowed(self, job_id):
         if not self.runtime.get(job_id).idempotency_key.startswith("remote:"):
@@ -301,9 +313,9 @@ class ConfiguredRemote:
         client.key_expires_at = enrollment.expires_at
         client.key_store = (lambda previous, worker_id, key, expires, client=client:
                             self._store_rotated(client, previous, worker_id, key, expires))
-        # RemoteClient installs its standalone guard; keep the
-        # configured guard that also rechecks Keychain availability.
-        self.runtime.remote_launch_guard = self.launch_allowed
+        # RemoteClient installs its standalone guards; keep the configured
+        # ones (the launch guard also rechecks Keychain availability).
+        self._install_guards()
         self._set_client(client, identity)
         return self.client
 

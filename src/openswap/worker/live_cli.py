@@ -932,6 +932,13 @@ def _format_claude_status(status: dict) -> str:
     return "\n".join(lines)
 
 
+def sessions_line(status: dict) -> str:
+    """Whether the worker offers sessions an assistant starts, as ``live status --provider claude`` says it."""
+    return (f"{printer.mark(True if status['sessions'] else None)} Sessions an assistant starts: "
+            + ("on" if status["sessions"] else "off (they need a Claude account pinned and a live check "
+                                               "whose session round trip passed on the Claude Code pinned now)"))
+
+
 def _live_command(root: Path, args) -> int:
     provider = args.provider
     name = "Claude" if provider == "claude" else "Codex"
@@ -941,9 +948,7 @@ def _live_command(root: Path, args) -> int:
         live = status["execution_mode"] == "live"
         human = f"{printer.mark(True if live else None)} Live tasks ({name}): {'on' if live else 'off'}"
         if live and provider == "claude":
-            human += (f"\n{printer.mark(True if status['sessions'] else None)} Sessions an assistant starts: "
-                      + ("on" if status["sessions"] else "off (they need a Claude account pinned and a live check "
-                                                         "whose session round trip passed on the Claude Code pinned now)"))
+            human += "\n" + sessions_line(status)
         if not live:
             human += "\n" + printer.next_step(f"`openswap worker live-check{flag}` to turn them on.")
         _emit(status, args.json, human)
