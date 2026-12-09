@@ -96,3 +96,39 @@ above, and every line in its "Copy for the owner to approve" section.
   effort (Task 1 and every fix round). Build branch:
   `claude/031-remove-profile-build`.
 - 2026-12-09: Task 1 dispatched to an Opus implementer.
+- 2026-12-09: Task 1 implemented in one commit ("Remove an archived Claude
+  Desktop profile"; 19 files, +749 −104). `uv run pytest`: 8409 passed, 13
+  skipped. Rebased onto main after the plan PR (#286) merged; the tree did
+  not change. Review seats dispatched on Opus: cold (whole diff) and
+  silent-failure (the removal path).
+
+### Implementer departures from the plan (controller rulings)
+
+- **D1, accepted: step 4 needed no new code.** The plan's premise was
+  stale. `DesktopCodeConnector` already keeps only the notes of listed
+  profiles (`claude_desktop_code.py`, the `_notes` filter in its poll), and
+  the monitor drops statuses the same way, so 024's L1-m1 was already fixed.
+  A test now pins that a removed profile is forgotten.
+- **D3, accepted: the CLI also refuses without `--yes` outside a
+  terminal,** not only with `--json`. It never reads an answer from piped
+  input. Stricter than the stated default, in the same direction.
+- **D4, accepted: Remove holds the profile's `launch-<id>.lock`** while it
+  checks and removes, and refuses with the couldn't-confirm copy when an
+  open still holds it. This covers an open that started before the profile
+  was archived and isn't visible in `ps` yet. The lock file is deleted only
+  after a successful removal.
+- **D8, accepted: in the menus the running and Keychain refusals come
+  after the confirmation,** because those checks run off the main thread.
+  The outcomes table fixes what happens in each state, not the order of
+  the questions. An unreadable update record refuses with the existing
+  "Claude update recovery data is unreadable…" message, which says how to
+  unblock it.
+- **Strings the plan didn't spell out** (implementer-written, same voice):
+  "<name> is Claude's own profile. It can only be archived.", "Archive
+  <name> first.", "Pass --yes to confirm.", "Canceled.", the busy label
+  "Removing profile…", and the CLI success line "Profile removed. <name>'s
+  files are in the Trash." followed by any warnings.
+- **Pending the review seats:** D2 (the shared Dock unpin changes two
+  uninstall warnings on a managed Dock) and D5 (the readable Trash name
+  goes through a hidden `.remove-*` folder in the store root, and a failed
+  rename back would leave the files there).
