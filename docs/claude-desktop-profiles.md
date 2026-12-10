@@ -106,17 +106,19 @@ fresh sign-in there; a callback already consumed by another window cannot be
 recovered. Keychain detection permission is separate and still retries through
 **Account details → Detect**.
 
-If Claude takes its links back after OpenSwap held them, as a Claude update
-can, OpenSwap asks macOS for them again once for that Claude version. A
-takeover with no Claude update since OpenSwap last claimed the links is reported
-instead. Allow it
-and links keep reaching the right profile. If you decline, or Claude takes them
-back again before its next update, OpenSwap says so and pauses instead of asking
-on every Claude launch. Choose **Reconnect sign-in…** to claim them again. While
-a profile needs links and another app handles them, a pause is explained once
-per run, and again when a second Claude profile opens, because a sign-in or app
-connection can then reach the wrong profile. Reconnect sign-in waits for an unreadable profile list and claims
-once it can be read, or says that automatic sign-in could not be set up.
+Claude registers its links again every time it starts, so opening any profile
+takes them from OpenSwap. OpenSwap takes them back without a notice, two seconds
+after each Claude launch, or at the 30-second check if a slow start registers
+later. A link that arrives in between reaches whichever Claude instance macOS
+picks. If an app other than Claude takes the links, or macOS refuses or you
+decline OpenSwap's request, OpenSwap says so and pauses instead of asking again
+on every Claude launch. Choose **Reconnect sign-in…** to claim them again. A
+pause also clears by itself whenever OpenSwap's check finds it holding the
+links, for example after OpenSwap restarts. While a profile needs links and
+OpenSwap does not hold them, a pause is explained once per run, and again when a
+second Claude profile opens, because a sign-in or app connection can then reach
+the wrong profile. Reconnect sign-in waits for an unreadable profile list and
+claims once it can be read, or says that automatic sign-in could not be set up.
 
 Sign-in link setup and Reconnect outcomes are recorded in `openswap.log` in
 OpenSwap's data folder (`~/Library/Application Support/OpenSwap` on macOS).
