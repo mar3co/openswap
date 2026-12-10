@@ -1494,7 +1494,7 @@ def test_menu_setup_pairs_from_the_pasted_command_then_runs_the_steps_in_the_win
     assert app._remote_setup_window.closed >= 1 and app.refreshed == 1
 
 
-def test_menu_setup_cancelled_at_pairing_does_nothing(root, keychain):
+def test_menu_setup_canceled_at_pairing_does_nothing(root, keychain):
     dialogs = _Dialogs([(0, "")])
     app = _menu(root, dialogs)
     app._on_setting("remote_tasks_setup", None)

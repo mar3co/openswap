@@ -31,9 +31,9 @@ MAX_PENDING_JOBS = 20
 MAX_EVENT_PAGE = 200
 _JOB_ID_RE = re.compile(r"^[a-f0-9]{32}$")
 _ACTIVE_STATES = (JobState.CLAIMED, JobState.STARTING, JobState.RUNNING, JobState.CANCEL_REQUESTED)
-_TERMINAL_STATES = {JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED, JobState.INTERRUPTED, JobState.EXPIRED}
+_TERMINAL_STATES = {JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELED, JobState.INTERRUPTED, JobState.EXPIRED}
 _ALLOWED_TRANSITIONS = {
-    JobState.QUEUED: {JobState.CLAIMED, JobState.CANCELLED, JobState.EXPIRED},
+    JobState.QUEUED: {JobState.CLAIMED, JobState.CANCELED, JobState.EXPIRED},
     JobState.CLAIMED: {JobState.STARTING, JobState.CANCEL_REQUESTED, JobState.FAILED, JobState.INTERRUPTED},
     # EXPIRED from STARTING only before launch: a job that expired while it was
     # being prepared never starts.
@@ -41,8 +41,8 @@ _ALLOWED_TRANSITIONS = {
         JobState.RUNNING, JobState.CANCEL_REQUESTED, JobState.FAILED, JobState.INTERRUPTED,
         JobState.EXPIRED,
     },
-    JobState.RUNNING: {JobState.CANCEL_REQUESTED, JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED, JobState.INTERRUPTED},
-    JobState.CANCEL_REQUESTED: {JobState.CANCELLED, JobState.FAILED, JobState.INTERRUPTED},
+    JobState.RUNNING: {JobState.CANCEL_REQUESTED, JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELED, JobState.INTERRUPTED},
+    JobState.CANCEL_REQUESTED: {JobState.CANCELED, JobState.FAILED, JobState.INTERRUPTED},
 }
 _SAFE_DIAGNOSTICS = {
     "live_adapter_disabled", "provider_unavailable", "job_expired",
@@ -542,7 +542,7 @@ class LocalJobStore:
             return record
         if record.state == JobState.QUEUED:
             return self.transition(
-                job_id, expected_states=(JobState.QUEUED,), new_state=JobState.CANCELLED,
+                job_id, expected_states=(JobState.QUEUED,), new_state=JobState.CANCELED,
                 worker_epoch=worker_epoch, expected_generation=expected_generation,
             )
         return self.transition(

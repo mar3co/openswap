@@ -1438,7 +1438,7 @@ class DialogPrompts:
     def __init__(self, alert, prompt, title: str = "Set up Remote tasks", *, wait=None):
         self._alert, self._prompt, self.title = alert, prompt, title
         # ``wait(title=, message=, done=)`` shows one dialog with Cancel until the
-        # ``done`` event is set; it returns True when the owner cancelled.
+        # ``done`` event is set; it returns True when the owner canceled.
         self._wait = wait
         self._lines: list[str] = []
 
@@ -1667,7 +1667,7 @@ def _connect_failure(code: str, flow) -> str:
 
     target = getattr(flow, "target", None)
     step = connect.next_step(code, target.url if target is not None else None)
-    return step if code in {"connect_cancelled", "access_denied"} else f"Could not connect ({code}). {step}"
+    return step if code in {"connect_canceled", "access_denied"} else f"Could not connect ({code}). {step}"
 
 
 def parse_pairing_command(text: str) -> tuple[str, str] | None:

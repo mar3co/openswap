@@ -597,7 +597,7 @@ def _finish_running_job(
     )
 
 
-@pytest.mark.parametrize("state", [JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED])
+@pytest.mark.parametrize("state", [JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELED])
 def test_release_lease_accepts_the_providers_journaled_stop_proof(tmp_path: Path, state: JobState):
     """The worker died after the provider proved its tree stopped but before
     it released the lease: the journaled proof is enough on its own."""
@@ -617,7 +617,7 @@ def test_release_lease_accepts_the_providers_journaled_stop_proof(tmp_path: Path
     [
         (JobState.SUCCEEDED, None),
         (JobState.FAILED, None),
-        (JobState.CANCELLED, None),
+        (JobState.CANCELED, None),
         (JobState.SUCCEEDED, False),
     ],
 )

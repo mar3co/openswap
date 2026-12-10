@@ -65,7 +65,7 @@ _SETTINGS_WRITE_ERRORS = (OSError, RuntimeError, ValueError, LockError)
 _WORKER_JOB_ID = re.compile(r"[a-f0-9]{32}")
 _ALLOWLIST_REF = re.compile(r"[0-9a-f]{32}")
 _LEASE_TERMINAL_JOB_STATES = {
-    JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED, JobState.EXPIRED,
+    JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELED, JobState.EXPIRED,
 }
 
 
@@ -591,7 +591,7 @@ def _in_cloud_drive(folder: Path, library: Path) -> bool:
     Documents`` folders themselves, nor anything else in ``~/Library``.
     ``folder`` is canonical (symlinks resolved, on-disk spelling), so its own
     components are compared with the exact on-disk names below the canonical
-    ``~/Library``: the bases are never canonicalised themselves, so a
+    ``~/Library``: the bases are never canonicalized themselves, so a
     ``CloudStorage`` that is a symlink to ``~/Library`` (or anywhere else)
     widens nothing, and a base that is a symlink is refused outright.
     """
@@ -1665,7 +1665,7 @@ def _run(backup_root: Path, *, managed: bool = False) -> int:
 # One line each; the same wording wherever the situation comes up.
 BUSY_MESSAGE = "Another worker change is in progress; try again in a moment."
 SETTINGS_MESSAGE = "Could not save the worker settings."
-# Plain text (not ``printer.next_step``): module constants must not latch the colour detection.
+# Plain text (not ``printer.next_step``): module constants must not latch the color detection.
 _ENABLE_NEXT = "Next: `openswap worker enable` to start the worker."
 
 
@@ -2710,7 +2710,7 @@ def _connect_command(root: Path, args) -> int:
     except KeyboardInterrupt:
         flow.cancel()
         flow.close()
-        print("\nCancelled. Nothing was paired.", file=sys.stderr)
+        print("\nCanceled. Nothing was paired.", file=sys.stderr)
         return 130
     except connect.AlreadyPaired as exc:
         until = exc.expires_at.astimezone().strftime("%Y-%m-%d")

@@ -1730,7 +1730,7 @@ def _uninstall(zap: bool, assume_yes: bool, *, from_app: bool = False) -> int:
         except EOFError:
             answer = ""
         if answer.strip().lower() != "y":
-            print(dimmed("Cancelled"))
+            print(dimmed("Canceled"))
             return 1
     return uninstall.run(zap, _uninstall_say, from_app=from_app)
 

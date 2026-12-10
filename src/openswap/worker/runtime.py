@@ -320,7 +320,7 @@ def _pid_exists(pid: int) -> bool:
 
 
 def _pid_exists_windows(pid: int) -> bool:
-    """Liveness without signalling; anything unclear counts as alive."""
+    """Liveness without signaling; anything unclear counts as alive."""
     try:
         import ctypes
 
@@ -591,7 +591,7 @@ class WorkerRuntime:
                 and _WORKER_JOB_ID.fullmatch(lease.job_id)):
             lease_job = lease.job_id
             job_ids.add(lease_job)
-        terminal = {JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED,
+        terminal = {JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELED,
                     JobState.INTERRUPTED, JobState.EXPIRED}
         for job_id in sorted(job_ids):
             result = None
@@ -800,7 +800,7 @@ class WorkerRuntime:
                         raise RuntimeError("adapter_event_job_mismatch")
                     if event.kind == SafeEventKind.PROVIDER_FINISHED:
                         final_state = event.state
-                        if final_state not in {JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED}:
+                        if final_state not in {JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELED}:
                             raise RuntimeError("invalid_provider_terminal_state")
                     validated_diagnostic = validate_event_fields(
                         kind=event.kind, state=event.state,
@@ -847,7 +847,7 @@ class WorkerRuntime:
                         if current.state not in {JobState.RUNNING, JobState.CANCEL_REQUESTED}:
                             raise RuntimeError("unexpected_provider_terminal_state")
                         if current.state == JobState.CANCEL_REQUESTED:
-                            final_state = JobState.CANCELLED
+                            final_state = JobState.CANCELED
                         final = self.store.transition(
                             current.job_id, expected_states=(current.state,),
                             new_state=final_state, worker_epoch=self.worker_epoch,
@@ -996,12 +996,12 @@ class WorkerRuntime:
         for attempt in range(2):
             current = self.store.get(event.job_id)
             if current.state in {
-                JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED,
+                JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELED,
                 JobState.INTERRUPTED, JobState.EXPIRED,
             }:
                 return current
             if current.state == JobState.CANCEL_REQUESTED:
-                final_state = JobState.CANCELLED
+                final_state = JobState.CANCELED
                 diagnostic = "cancel_requested"
             elif current.state == JobState.RUNNING:
                 final_state = event.state
@@ -1033,7 +1033,7 @@ class WorkerRuntime:
             self._clear_active()
         return self.store.transition(
             current.job_id, expected_states=(JobState.CANCEL_REQUESTED,),
-            new_state=JobState.CANCELLED, worker_epoch=self.worker_epoch,
+            new_state=JobState.CANCELED, worker_epoch=self.worker_epoch,
             expected_generation=current.generation,
             diagnostic_code="cancel_requested",
         )
@@ -1526,7 +1526,7 @@ class WorkerRuntime:
         except Exception:
             return None
         if latest.state in {
-            JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED,
+            JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELED,
             JobState.INTERRUPTED, JobState.EXPIRED,
         }:
             return latest
@@ -1535,7 +1535,7 @@ class WorkerRuntime:
         }:
             return None
         if stopped and latest.state == JobState.CANCEL_REQUESTED:
-            final_state = JobState.CANCELLED
+            final_state = JobState.CANCELED
             diagnostic = "cancel_requested"
         elif stopped:
             final_state = JobState.FAILED
@@ -1588,7 +1588,7 @@ class WorkerRuntime:
         # it as interrupted.
         latest = self.store.get(record.job_id)
         terminal_states = {
-            JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED,
+            JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELED,
             JobState.INTERRUPTED, JobState.EXPIRED,
         }
         if latest.state in terminal_states:
@@ -1599,10 +1599,10 @@ class WorkerRuntime:
             return latest
         if stopped:
             if latest.state == JobState.CANCEL_REQUESTED:
-                new_state = JobState.CANCELLED
+                new_state = JobState.CANCELED
                 diagnostic = "cancel_requested"
             elif reason in {"cancel_requested", "worker_shutdown"}:
-                new_state = JobState.CANCELLED
+                new_state = JobState.CANCELED
                 diagnostic = "cancel_requested" if reason == "cancel_requested" else "worker_disabled"
             elif reason == "runtime_limit_reached":
                 new_state = JobState.FAILED
@@ -1627,7 +1627,7 @@ class WorkerRuntime:
                 }:
                     return latest
                 if latest.state == JobState.CANCEL_REQUESTED and stopped:
-                    new_state, diagnostic = JobState.CANCELLED, "cancel_requested"
+                    new_state, diagnostic = JobState.CANCELED, "cancel_requested"
             # Any other journal failure propagates: the stop/quarantine evidence
             # is already recorded, and returning the stale in-flight record would
             # orphan the job for this process's life. Exiting lets the next

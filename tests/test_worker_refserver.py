@@ -549,7 +549,7 @@ def test_heartbeat_cancel_list_is_bounded_newest_first(service, monkeypatch):
     monkeypatch.setattr(store_module, "MAX_CANCEL_IDS", 3)
     store, _, _, key, epoch = service
     ids = []
-    for n in range(5):  # cancel -> register cycles leave unconfirmed cancelled interruptions behind
+    for n in range(5):  # cancel -> register cycles leave unconfirmed canceled interruptions behind
         submit(service, f"k{n}")
         claim = store.request("poll", {"worker_epoch": epoch}, key)["claim"]
         store.request("cancel", {"job_id": claim["job_id"]}, key)

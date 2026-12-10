@@ -263,7 +263,7 @@ def test_read_only_snapshot_quarantines_incomplete_released_lease(tmp_path):
 @pytest.mark.parametrize(
     ("stopped", "expected_state", "expected_lease"),
     [
-        (True, JobState.CANCELLED, "released"),
+        (True, JobState.CANCELED, "released"),
         (False, JobState.INTERRUPTED, "uncertain"),
     ],
 )
@@ -303,7 +303,7 @@ def test_stale_event_after_stop_interrupts_owned_provider_run(
 @pytest.mark.parametrize(
     ("stopped", "expected_state", "expected_lease"),
     [
-        (True, JobState.CANCELLED, "released"),
+        (True, JobState.CANCELED, "released"),
         (False, JobState.INTERRUPTED, "uncertain"),
     ],
 )
@@ -472,7 +472,7 @@ def test_provider_finished_proof_survives_concurrent_stop(tmp_path, race_point):
     result = runtime.reconcile_once()
 
     assert injected_stop is True
-    assert result.state == JobState.CANCELLED
+    assert result.state == JobState.CANCELED
     assert adapter.interrupt_count == 0
     assert AccountLeaseStore(tmp_path).current().state == "released"
 
@@ -891,7 +891,7 @@ def test_stop_during_slow_provider_start_is_acknowledged_and_enforced(tmp_path, 
     assert results["stop"].accepted is True
     # start() was already committed: the reply says so truthfully.
     assert results["stop"].diagnostic_code == "stop_after_launch_committed"
-    assert results["run"].state == JobState.CANCELLED
+    assert results["run"].state == JobState.CANCELED
     assert adapter.start_count == 1
     assert adapter.interrupt_count == 1
     assert AccountLeaseStore(tmp_path).current().state == "released"
@@ -983,7 +983,7 @@ def test_shutdown_during_slow_probe_never_launches(tmp_path, trigger):
 
 @pytest.mark.parametrize(
     ("trigger", "expected_state"),
-    [("stop", JobState.CANCELLED), ("shutdown", JobState.FAILED)],
+    [("stop", JobState.CANCELED), ("shutdown", JobState.FAILED)],
 )
 def test_stop_or_shutdown_just_before_start_never_launches(tmp_path, monkeypatch, trigger, expected_state):
     import openswap.worker.runtime as runtime_module
@@ -1057,7 +1057,7 @@ def test_stop_right_after_the_launch_fence_reports_the_committed_launch(tmp_path
 
     assert stops[0].accepted is True
     assert stops[0].diagnostic_code == "stop_after_launch_committed"
-    assert result.state == JobState.CANCELLED
+    assert result.state == JobState.CANCELED
     assert adapter.start_count == 1 and adapter.interrupt_count == 1
     assert AccountLeaseStore(tmp_path).current().state == "released"
 
@@ -1079,7 +1079,7 @@ def test_stop_during_slow_probe_cancels_before_launch(tmp_path):
 
     assert not runner.is_alive()
     assert stopped.accepted is True
-    assert results["run"].state == JobState.CANCELLED
+    assert results["run"].state == JobState.CANCELED
     assert adapter.start_count == 0
     assert AccountLeaseStore(tmp_path).current() is None
 
@@ -1090,7 +1090,7 @@ def test_stop_during_slow_probe_cancels_before_launch(tmp_path):
         ("deadline", True, JobState.FAILED, "released"),
         ("deadline", False, JobState.INTERRUPTED, "uncertain"),
         ("deadline", "false", JobState.INTERRUPTED, "uncertain"),
-        ("shutdown", True, JobState.CANCELLED, "released"),
+        ("shutdown", True, JobState.CANCELED, "released"),
         ("shutdown", False, JobState.INTERRUPTED, "uncertain"),
     ],
 )
@@ -1145,8 +1145,8 @@ def test_runtime_limit_counts_time_spent_in_provider_start(tmp_path):
 @pytest.mark.parametrize(
     ("trigger", "expected_state"),
     [
-        ("stop", JobState.CANCELLED),
-        ("shutdown", JobState.CANCELLED),
+        ("stop", JobState.CANCELED),
+        ("shutdown", JobState.CANCELED),
         ("deadline", JobState.FAILED),
     ],
 )
@@ -1225,7 +1225,7 @@ def test_blocked_event_reader_is_interruptible_and_blocks_next_job(
 @pytest.mark.parametrize(
     ("stopped", "expected_state", "expected_lease"),
     [
-        (True, JobState.CANCELLED, "released"),
+        (True, JobState.CANCELED, "released"),
         (False, JobState.INTERRUPTED, "uncertain"),
     ],
 )

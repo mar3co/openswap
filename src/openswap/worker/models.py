@@ -20,7 +20,7 @@ class JobState(StrEnum):
     CANCEL_REQUESTED = "cancel_requested"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
-    CANCELLED = "cancelled"
+    CANCELED = "cancelled"  # the value OpenTag stores and sends; it keeps this spelling (#289)
     INTERRUPTED = "interrupted"
     EXPIRED = "expired"
 

@@ -276,7 +276,7 @@ def test_listener_cancel_closes_it():
     thread, box = _waiting(listener)
     listener.cancel()
     thread.join(5)
-    assert box == {"error": "connect_cancelled"} and listener.closed
+    assert box == {"error": "connect_canceled"} and listener.closed
 
 
 
@@ -303,7 +303,7 @@ def test_a_slow_local_client_cannot_hold_cancel_or_the_deadline():
         started = time.monotonic()
         listener.cancel()
         thread.join(5)
-        assert box == {"error": "connect_cancelled"} and time.monotonic() - started < 2
+        assert box == {"error": "connect_canceled"} and time.monotonic() - started < 2
     listener = connect.CallbackListener(connect.new_state(), timeout=1)
     started = time.monotonic()
     with socket.create_connection(("127.0.0.1", listener.port), timeout=10) as client:
@@ -649,7 +649,7 @@ def test_the_connect_lock_is_held_while_waiting_and_freed_after(tmp_path, keycha
             pass
     finally:
         first.cancel()
-        with pytest.raises(ProtocolError, match="connect_cancelled"):
+        with pytest.raises(ProtocolError, match="connect_canceled"):
             first.finish()
     probe = connect.connect_lock(tmp_path)
     assert probe.acquire(timeout=0)
@@ -761,7 +761,7 @@ def test_owner_cancel_in_the_portal_stops_the_mac(tmp_path, keychain):
         with pytest.raises(ProtocolError, match="access_denied"):
             connect.ConnectFlow(tmp_path, server.url, open_browser=browser).run()
         assert server.pair_requests == [] and not keychain
-        assert browser.answered.wait(10) and "cancelled" in browser.page
+        assert browser.answered.wait(10) and "canceled" in browser.page
     finally:
         server.close()
 
@@ -777,14 +777,14 @@ def test_cancel_during_redemption_saves_nothing(tmp_path, keychain, stub, reconn
         keychain[("openswap", pairing.account_name(stub.url))] = old
     flows = []
 
-    class CancelledMidway:
+    class CanceledMidway:
         def request(self, operation, data):
             flows[0].cancel()  # the owner presses Cancel while the code is being redeemed
             return Transport(stub.url).request(operation, data)
     browser = FakeBrowser(stub)
     flows.append(connect.ConnectFlow(tmp_path, None if reconnect else stub.url, open_browser=browser,
-                                     transport=CancelledMidway()))
-    with pytest.raises(ProtocolError, match="connect_cancelled"):
+                                     transport=CanceledMidway()))
+    with pytest.raises(ProtocolError, match="connect_canceled"):
         flows[0].run()
     assert len(stub.pair_requests) == 1
     if reconnect:
@@ -792,7 +792,7 @@ def test_cancel_during_redemption_saves_nothing(tmp_path, keychain, stub, reconn
         assert load_worker_settings(tmp_path).control_service_worker_id == "worker-1"
     else:
         assert not keychain and load_worker_settings(tmp_path).control_service_url is None
-    assert browser.answered.wait(10) and browser.status == 400 and "cancelled in OpenSwap" in browser.page
+    assert browser.answered.wait(10) and browser.status == 400 and "canceled in OpenSwap" in browser.page
 
 
 def test_a_refused_redemption_shows_the_error_in_the_tab(tmp_path, keychain):
@@ -1158,7 +1158,7 @@ def test_menu_cancel_closes_the_listener_and_pairs_nothing(tmp_path, keychain, d
     _settle(app)
     assert len(dialogs.waits) == 1 and setup_runs == []
     (final,) = [kwargs["message"] for kind, kwargs in dialogs.shown if kind == "alert"]
-    assert "Cancelled. Nothing was paired." in final
+    assert "Canceled. Nothing was paired." in final and "Could not connect" not in final
     port = urlsplit(parse_qs(urlsplit(opened[0]).query)["redirect_uri"][0]).port
     with pytest.raises(OSError):
         socket.create_connection(("127.0.0.1", port), timeout=2).close()
@@ -1178,7 +1178,7 @@ def test_menu_uses_another_server_typed_by_the_owner(tmp_path, keychain, stub, m
     assert load_worker_settings(tmp_path).control_service_url == stub.url and setup_runs == [tmp_path]
 
 
-def test_menu_another_server_cancelled_does_nothing(tmp_path, keychain, monkeypatch):
+def test_menu_another_server_canceled_does_nothing(tmp_path, keychain, monkeypatch):
     monkeypatch.setattr(connect, "open_in_browser", lambda _url: pytest.fail("browser opened"))
     dialogs = _Dialogs([(0, "https://x.example")])
     app = _menu(tmp_path, dialogs, wait=dialogs.wait_until_done)
@@ -1335,7 +1335,7 @@ def test_error_pages_never_swap_the_address_and_a_failed_result_still_does():
         zip(("head", "body"), _raw_response(listener.port, f"/openswap/callback?code=c&state={state}"))))
     client.start()
     thread.join(10)
-    listener.respond(False, "This Mac wasn't reconnected", "You cancelled in OpenTag. Nothing was changed.")
+    listener.respond(False, "This Mac wasn't reconnected", "You canceled in OpenTag. Nothing was changed.")
     client.join(10)
     assert held["head"].startswith("HTTP/1.1 400") and f"script-src 'sha256-{connect._MOTION_HASH}' 'sha256-{connect._CLEAN_URL_HASH}'" in held["head"]
     assert "This Mac wasn&#x27;t reconnected" in held["body"] and "replaceState" in held["body"]

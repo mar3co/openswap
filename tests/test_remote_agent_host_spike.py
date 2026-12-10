@@ -184,7 +184,7 @@ def test_unsafe_existing_state_directory_permissions_are_preserved_and_refused(t
 
 @pytest.mark.skipif(os.name != "posix", reason="process-group supervision is POSIX-only")
 @pytest.mark.xdist_group("spike_procs")
-def test_timeout_kills_child_that_ignores_term_before_reporting_cancelled(
+def test_timeout_kills_child_that_ignores_term_before_reporting_canceled(
     tmp_path, monkeypatch, generous_scan_budgets
 ):
     child_script = tmp_path / "ignore-term-child.py"

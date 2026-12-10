@@ -1268,7 +1268,7 @@ class RemoteClient:
             self.runtime.cancel(local_id)
             local = self.runtime.get(local_id)
         # An old queued row recovered after registration must not be launched
-        # against a server outcome of interrupted/expired/cancelled.
+        # against a server outcome of `interrupted`, `expired` or `cancelled`.
         if local.state.value == "queued" and remote["state"] in TERMINAL:
             self.runtime.cancel(local_id)
             local = self.runtime.get(local_id)

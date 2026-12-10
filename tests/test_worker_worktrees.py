@@ -972,7 +972,7 @@ def test_a_queued_repo_task_holds_its_folder_of_repos(root, home):
         cli.remove_worker_workspace(root, parent.workspace_id)
     assert refused.value.code == "workspace_in_use"
     assert runtime._resolve_workspace("opentag", job.job_id).branch is not None  # still a worktree
-    store.transition(job.job_id, expected_states=(JobState.QUEUED,), new_state=JobState.CANCELLED,
+    store.transition(job.job_id, expected_states=(JobState.QUEUED,), new_state=JobState.CANCELED,
                      worker_epoch=epoch, expected_generation=job.generation)
     assert cli.set_workspace_mode(root, parent.workspace_id, "direct").mode == "direct"
     cli.remove_worker_workspace(root, parent.workspace_id)

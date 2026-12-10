@@ -1121,7 +1121,7 @@ def run(switcher, codex=None) -> int:
                 self._worker_action("remote_tasks_unpair", (url, policy.control_service_worker_id))
 
         def _wait_dialog(self, *, title, message, done):
-            """The "Finish in your browser…" dialog: True when the owner cancelled."""
+            """The "Finish in your browser…" dialog: True when the owner canceled."""
             from openswap.menubar_dialog import run_waiting_dialog
 
             return run_waiting_dialog(title=title, message=message, done=done, run=self._dialog)

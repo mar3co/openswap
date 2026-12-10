@@ -743,10 +743,10 @@ def _runtime_session(tmp_path, launch, act):
 
 
 @pytest.mark.parametrize("act, state, code", [
-    (lambda runtime, job_id, clock: runtime.cancel(job_id), JobState.CANCELLED, "cancel_requested"),
+    (lambda runtime, job_id, clock: runtime.cancel(job_id), JobState.CANCELED, "cancel_requested"),
     (lambda runtime, job_id, clock: setattr(clock, "skipped", clock.skipped + 601), JobState.FAILED,
      "runtime_limit_reached"),
-    (lambda runtime, job_id, clock: update_worker_settings(runtime.backup_root, enabled=False), JobState.CANCELLED,
+    (lambda runtime, job_id, clock: update_worker_settings(runtime.backup_root, enabled=False), JobState.CANCELED,
      "worker_disabled"),
 ], ids=["cancel", "runtime_limit", "quit"])
 def test_the_runtime_ends_a_session_as_it_ends_a_task(tmp_path, launcher, act, state, code):
@@ -1644,10 +1644,10 @@ def test_a_session_whose_renew_answers_stale_epoch_stops_and_the_worker_stays_on
         remote.sync_tick()
     assert "renew" not in transport.reject  # its renew was the one answered
     assert remote.state == "online"
-    assert runtime.get(local_id).state in (JobState.CANCELLED, JobState.CANCEL_REQUESTED)
+    assert runtime.get(local_id).state in (JobState.CANCELED, JobState.CANCEL_REQUESTED)
     adapter.finish.set()
     runner.join(15)
-    assert runtime.get(local_id).state == JobState.CANCELLED
+    assert runtime.get(local_id).state == JobState.CANCELED
 
 
 # -- the session gate --------------------------------------------------------------------------
