@@ -22,6 +22,7 @@ from openswap.exceptions import LockError, TrashError
 from openswap.menubar_display import desktop_profile_actions
 from openswap.models import Platform
 from openswap.session import keychain_service_name
+from openswap.settings import write_attention_settings
 from tests.test_claude_desktop import Item
 from tests.test_uninstall import FakeDock, launcher
 
@@ -132,7 +133,7 @@ def test_session_notice_hooks_never_recreate_a_removed_profiles_folder(mac, tmp_
     attention.apply(backups, True)
     assert hooks.is_file()  # installed while archived, and recorded for a later removal
     remove(m)
-    attention.apply(backups, True)
+    write_attention_settings(backups, notices=True)
     attention.reconcile(backups)
     attention.apply(backups, False)
     assert not (m.store.root / m.work.id).exists()
@@ -217,16 +218,7 @@ def test_a_folder_the_trash_refuses_stays_with_its_row_and_remove_again_finishes
 
         m.moved.side_effect = refuse
     else:
-        rename = os.rename
-        calls = []
-
-        def refuse_once(*args):
-            calls.append(args)
-            if len(calls) == 1:
-                raise PermissionError(1, "Operation not permitted")
-            rename(*args)
-
-        monkeypatch.setattr(cr.os, "rename", refuse_once)
+        monkeypatch.setattr(cr.os, "rename", fail_once(os.rename, PermissionError(1, "Operation not permitted")))
     before = state(m)
     with pytest.raises(cd.ClaudeDesktopError) as caught:
         remove(m)
@@ -268,6 +260,22 @@ def test_a_registry_that_cannot_be_saved_says_what_was_done_and_remove_again_fin
     assert remove(m) == {"state": "removed", "profile": asdict(m.work), "trashed": False, "warnings": []}
     assert m.moved.call_count == (1 if folder == "moved now" else 0)
     assert [p.id for p in m.store.list(include_archived=True)] == [m.other.id]
+
+
+@pytest.mark.parametrize("trouble, warning", [("launcher", cr.SHORTCUT_WARNING), ("refresh", cr.DOCK_WARNING)])
+def test_a_registry_that_cannot_be_saved_keeps_the_shortcut_and_dock_warnings(mac, monkeypatch, trouble, warning):
+    m = mac
+    if trouble == "launcher":
+        monkeypatch.setattr(cr.shutil, "rmtree", Mock(side_effect=PermissionError(1, "Operation not permitted")))
+    else:
+        m.dock.refresh.side_effect = cd.ClaudeDesktopError("Reopen the Dock")
+    monkeypatch.setattr(m.store, "save", fail_once(m.store.save, OSError(28, "No space left on device")))
+    with pytest.raises(cd.ClaudeDesktopError) as caught:
+        remove(m)
+    assert str(caught.value) == (
+        "Could not finish removing Work (No space left on device). Its files are in the Trash and its Claude Code "
+        f"sign-in was removed. Choose Remove again to finish.\n\n{warning}")
+    assert m.store.get(m.work.id, include_archived=True).archived
 
 
 @pytest.mark.parametrize("stage", ["Dock", "registry"])
