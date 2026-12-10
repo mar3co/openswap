@@ -478,10 +478,10 @@ class ControlStore:
             self._epoch(data, device)
             if op == "heartbeat":
                 db.execute("UPDATE devices SET seen=? WHERE id=?", (now, device["id"]))
-                cancelled = db.execute(
+                canceled = db.execute(
                     "SELECT id FROM jobs WHERE device=? AND cancel=1 AND confirmed=0 AND state IN (?,?,?,?,?) "
                     "ORDER BY state='interrupted', rowid DESC LIMIT ?", (device["id"], *ENFORCE_CANCEL, MAX_CANCEL_IDS))
-                result = {"last_seen_at": stamp(now), "cancel_job_ids": [r[0] for r in cancelled]}
+                result = {"last_seen_at": stamp(now), "cancel_job_ids": [r[0] for r in canceled]}
                 # Outcomes count from any registration of this worker; replies go
                 # only to one that advertised the extension.
                 self._take_acks(db, device["id"], data.get("attention_acks"), now)

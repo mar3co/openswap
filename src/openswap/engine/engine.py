@@ -372,7 +372,7 @@ class Engine(
         if not assume_yes:
             confirm = input("Are you sure you want to purge all data? [y/N] ")
             if confirm.lower() != "y":
-                print(dimmed("Cancelled"))
+                print(dimmed("Canceled"))
                 return
 
         # Confirmation stays outside the locks. Hold the lifecycle lock across

@@ -370,7 +370,7 @@ def test_workspace_removal_waits_for_jobs_that_still_need_the_folder(root, tmp_p
     assert _run(root, "workspace", "remove", "research", "--json") == 1
     assert json.loads(capsys.readouterr().out)["diagnostic_code"] == "workspace_in_use"
 
-    store.transition(job.job_id, expected_states=(JobState.QUEUED,), new_state=JobState.CANCELLED,
+    store.transition(job.job_id, expected_states=(JobState.QUEUED,), new_state=JobState.CANCELED,
                      worker_epoch=epoch, expected_generation=job.generation)
     remote = store.state_dir / "remote.sqlite3"
     db = sqlite3.connect(remote)
@@ -443,7 +443,7 @@ def test_a_changed_pin_applies_to_the_next_job_without_a_restart(root):
     assert adapter.leased == [ALICE, BOB]
 
 
-def test_a_pin_change_just_before_the_launch_takes_its_locks_is_honoured(root, monkeypatch):
+def test_a_pin_change_just_before_the_launch_takes_its_locks_is_honored(root, monkeypatch):
     """The pin is read under the lifecycle lock and the Codex mutation guard:
     a change that completes right before the launch takes them is the account
     the job uses (one that arrives later waits for the lease to be taken)."""

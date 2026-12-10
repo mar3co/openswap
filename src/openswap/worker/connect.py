@@ -206,7 +206,7 @@ def discover(url: str, *, opener=None) -> str:
 
 
 # The result page: the OpenSwap mark and name, a status, what was paired and the
-# next step, in the brand's monochrome with one status colour. Self-contained:
+# next step, in the brand's monochrome with one status color. Self-contained:
 # the CSP allows no network loads, only this inline style and the one script.
 _MARK = ('<svg viewBox="0 0 32 32" aria-hidden="true"><path fill="currentColor" '
          'd="M16 3 A10 10 0 0 0 16 23 L16 19 A6 6 0 0 1 16 7 Z"/><path fill="currentColor" '
@@ -269,7 +269,7 @@ main{animation:rise .5s cubic-bezier(.2,.8,.2,1) both}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important}}
 """
 # The pointer spotlight: eases --mx/--my toward the pointer and the glow
-# (--gx/--gy) a third of the way from the centre toward it, then idles. It
+# (--gx/--gy) a third of the way from the center toward it, then idles. It
 # follows the settings live: with Reduce Motion, or without a hovering pointer
 # (touch screens), the handler is detached and the glow goes back to the middle.
 _MOTION_SCRIPT = (
@@ -359,7 +359,7 @@ class CallbackListener:
     def __init__(self, state: str, *, timeout: float = WAIT_SECONDS):
         self._state = state.encode("ascii")
         self._timeout = timeout
-        self._cancelled = threading.Event()
+        self._canceled = threading.Event()
         self._held: socket.socket | None = None
         self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
@@ -380,19 +380,19 @@ class CallbackListener:
 
     def cancel(self) -> None:
         """From any thread: :meth:`wait` stops within a fraction of a second."""
-        self._cancelled.set()
+        self._canceled.set()
 
     def wait(self) -> dict[str, list[str]]:
         """The callback's query once a request carries the right ``state``.
 
-        Raises ``connect_cancelled`` or ``connect_timed_out``. The listening
+        Raises ``connect_canceled`` or ``connect_timed_out``. The listening
         socket is closed whichever way this returns.
         """
         deadline = time.monotonic() + self._timeout
         try:
             while True:
-                if self._cancelled.is_set():
-                    raise ProtocolError("connect_cancelled")
+                if self._canceled.is_set():
+                    raise ProtocolError("connect_canceled")
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise ProtocolError("connect_timed_out")
@@ -412,14 +412,14 @@ class CallbackListener:
     def _read_head(self, conn: socket.socket) -> bytes | None:
         """The request head, read within ``REQUEST_TIMEOUT`` overall (a slow client
         cannot hold the one waiting thread), or None on cancel or a socket error.
-        Cancel is honoured between reads."""
+        Cancel is honored between reads."""
         until = time.monotonic() + REQUEST_TIMEOUT
         raw = b""
         try:
             while b"\r\n\r\n" not in raw and len(raw) <= MAX_HEAD_DRAIN:
                 if b"\r\n" not in raw and len(raw) > MAX_REQUEST_HEAD:
                     break  # no request line within its bound: answered as a bad request
-                if self._cancelled.is_set():
+                if self._canceled.is_set():
                     return None
                 remaining = until - time.monotonic()
                 if remaining <= 0:
@@ -569,7 +569,7 @@ class ConnectFlow:
         self._opener = opener
         self._lock: FileLock | None = None
         self._listener: CallbackListener | None = None
-        self._cancelled = threading.Event()
+        self._canceled = threading.Event()
         self._verifier: str | None = None
         self.target: Target | None = None
         self.connect_url: str | None = None
@@ -578,7 +578,7 @@ class ConnectFlow:
         return f"ConnectFlow(target={self.target!r})"
 
     def cancel(self) -> None:
-        self._cancelled.set()
+        self._canceled.set()
         listener = self._listener
         if listener is not None:
             listener.cancel()
@@ -590,12 +590,12 @@ class ConnectFlow:
             self._acquire()
             self.target = target(self.root, self._url)
             endpoint = discover(self.target.url, opener=self._opener)
-            if self._cancelled.is_set():
-                raise ProtocolError("connect_cancelled")
+            if self._canceled.is_set():
+                raise ProtocolError("connect_canceled")
             state = new_state()
             self._verifier = new_verifier()
             self._listener = CallbackListener(state, timeout=WAIT_SECONDS if self._timeout is None else self._timeout)
-            if self._cancelled.is_set():
+            if self._canceled.is_set():
                 self._listener.cancel()
             params = {
                 "redirect_uri": self._listener.redirect_uri,
@@ -626,24 +626,24 @@ class ConnectFlow:
             code, error = query.get("code", []), query.get("error", [])
             if error:
                 denied = error == ["access_denied"]
-                listener.respond(False, failed, f"You cancelled in OpenTag. {unchanged}"
+                listener.respond(False, failed, f"You canceled in OpenTag. {unchanged}"
                                  if denied else "OpenTag did not pair this Mac. Start Connect again in OpenSwap.")
                 raise ProtocolError("access_denied" if denied else "connect_refused")
             if len(code) != 1 or not code[0] or len(code[0]) > 200:
                 listener.respond(False, failed, "OpenTag sent no usable code. Start Connect again in OpenSwap.")
                 raise ProtocolError("invalid_callback")
             verifier, self._verifier = self._verifier, None
-            # Cancel still counts until the key is saved (``cancelled``).
+            # Cancel still counts until the key is saved (``canceled``).
             try:
                 if self.target.reconnect:
                     worker = pairing.reconnect(self.root, self.target.url, code[0], code_verifier=verifier,
-                                               transport=self._transport, cancelled=self._cancelled.is_set)
+                                               transport=self._transport, canceled=self._canceled.is_set)
                 else:
                     worker = pairing.pair(self.root, self.target.url, code[0], code_verifier=verifier,
-                                          transport=self._transport, cancelled=self._cancelled.is_set)
+                                          transport=self._transport, canceled=self._canceled.is_set)
             except ProtocolError as exc:
-                if exc.code == "connect_cancelled":
-                    listener.respond(False, failed, "You cancelled in OpenSwap. Nothing was saved on this Mac.")
+                if exc.code == "connect_canceled":
+                    listener.respond(False, failed, "You canceled in OpenSwap. Nothing was saved on this Mac.")
                 else:
                     listener.respond(False, failed, f"OpenSwap could not finish ({exc.code}). "
                                      + next_step(exc.code, self.target.url))
@@ -710,9 +710,9 @@ def next_step(code: str, url: str | None = None) -> str:
                                 f"page instead: `{pair_command(server)}`."),
         "connect_endpoint_refused": (f"The server named a Connect page on another site, so OpenSwap stopped. "
                                      f"Pair with the command from its Workers page: `{pair_command(server)}`."),
-        "access_denied": "You cancelled in the browser. Nothing was paired.",
+        "access_denied": "You canceled in the browser. Nothing was paired.",
         "connect_refused": "The server did not pair this Mac. Start Connect again.",
-        "connect_cancelled": "Cancelled. Nothing was paired.",
+        "connect_canceled": "Canceled. Nothing was paired.",
         "connect_timed_out": "Nothing came back from the browser in 10 minutes. Start Connect again.",
         "browser_unavailable": "OpenSwap could not open your browser. Run `openswap worker connect --no-browser`.",
         "unpair_before_pairing": "This Mac is paired with another server. Run `openswap worker unpair` first.",

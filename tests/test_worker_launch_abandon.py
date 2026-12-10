@@ -92,4 +92,4 @@ def test_committed_launch_is_still_interrupted_not_replayed(remote_setup, monkey
     assert runtime.stop(local.job_id).accepted
     runner.join(WAIT)
     assert not runner.is_alive() and adapter.starts == 1
-    assert runtime.store.get(local.job_id).state in {JobState.CANCELLED, JobState.SUCCEEDED}
+    assert runtime.store.get(local.job_id).state in {JobState.CANCELED, JobState.SUCCEEDED}

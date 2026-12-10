@@ -395,14 +395,14 @@ def test_run_loop_survives_a_journal_error_and_keeps_ticking(remote_setup, monke
     job_id = submit(remote_setup)
     remote.tick()
     store.request("cancel", {"job_id": job_id}, paired["device_key"])
-    original_cancel, failures, cancelled = runtime.cancel, [], threading.Event()
+    original_cancel, failures, canceled = runtime.cancel, [], threading.Event()
 
     def flaky_cancel(local_id):
         if not failures:
             failures.append(local_id)
             raise StaleWriteError("cancel lost its fence")  # RuntimeError: outside tick's own allowlist
         result = original_cancel(local_id)
-        cancelled.set()
+        canceled.set()
         return result
 
     monkeypatch.setattr(runtime, "cancel", flaky_cancel)
@@ -417,7 +417,7 @@ def test_run_loop_survives_a_journal_error_and_keeps_ticking(remote_setup, monke
             passes.append(("returned", remote.state))
             # Wait for the outcome, not a pass count: passes that land before the
             # next heartbeat restores ``online`` return early, more so on a coarse timer.
-            if cancelled.is_set():
+            if canceled.is_set():
                 recovered.set()
         except Exception:
             passes.append(("raised", remote.state))
@@ -1010,7 +1010,7 @@ def test_malformed_cancel_list_is_an_invalid_heartbeat(remote_setup, monkeypatch
     assert remote.heartbeat_tick() is False and remote.state == "offline"
 
 
-def test_unadmitted_claim_cancelled_after_interruption_reconciles_as_cancelled(remote_setup, monkeypatch):
+def test_unadmitted_claim_canceled_after_interruption_reconciles_as_canceled(remote_setup, monkeypatch):
     remote, runtime, adapter, store, ticks, paired, transport = remote_setup
     job_id = submit(remote_setup)
     monkeypatch.setattr(runtime, "submit", lambda *a, **k: (_ for _ in ()).throw(OSError("crash before admission")))
@@ -1046,7 +1046,7 @@ def test_cancel_still_reaches_a_running_job_after_a_cursor_conflict(remote_setup
         adapter.finish.set()
         runner.join(WAIT)
     assert runtime.store.get(local.job_id).state.value == "cancelled"
-    remote.tick()  # the stopped, cancelled outcome is reported although the binding ended
+    remote.tick()  # the stopped, canceled outcome is reported although the binding ended
     key = paired["device_key"]
     assert store.request("job", {"job_id": job_id}, key)["state"] == "cancelled"
     assert store.request("heartbeat", {"worker_epoch": remote.worker_epoch}, key)["cancel_job_ids"] == []

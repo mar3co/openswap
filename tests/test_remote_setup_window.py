@@ -904,7 +904,7 @@ def test_settings_remove_of_a_folder_already_gone_refreshes_the_list(root, resea
     assert settings_app._worker_status_cache["folder_notice"] == GONE
 
 
-def test_settings_cancelled_chooser_changes_nothing(root, settings_app):
+def test_settings_canceled_chooser_changes_nothing(root, settings_app):
     settings_app._on_setting("remote_tasks_folder_add", None)
     assert settings_app._worker_operation is None
 
@@ -1399,7 +1399,7 @@ def test_settings_shows_the_linked_account_and_unpair_ends_the_pairing(root, key
     assert connect[0]["id"] == "remote_tasks_connect"
 
 
-def test_settings_unpair_cancelled_or_refused_keeps_the_pairing(root, keychain, unpair_app, monkeypatch):
+def test_settings_unpair_canceled_or_refused_keeps_the_pairing(root, keychain, unpair_app, monkeypatch):
     unpair_app.answer = 0
     _settings(unpair_app, "remote_tasks_unpair")
     assert unpair_app._worker_operation is None and keychain

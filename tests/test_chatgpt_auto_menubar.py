@@ -290,7 +290,7 @@ def test_child_toggle_refused_while_parent_off(monkeypatch, tmp_path):
     app._show_error.assert_called_once()
 
 
-def test_cancelled_enable_changes_nothing(monkeypatch, tmp_path):
+def test_canceled_enable_changes_nothing(monkeypatch, tmp_path):
     app = _app(monkeypatch, tmp_path)
     app.settings.chatgpt_auto_enabled = False
     app._codex_enabled.return_value = True
