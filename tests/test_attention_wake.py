@@ -441,9 +441,7 @@ def _waiting_across_a_restart(desktop, tmp_path, how, status_at=None, unread_at=
     [item] = [i for i in desktop.store._items if i.kind == "idle"]
     assert desktop.actions(item) == ["message"]
     if unread_at is not None:
-        (desktop.home / "sessions" / f"{PID}.json").write_text(json.dumps(
-            {"pid": PID, "sessionId": SESSION, "status": "idle", "statusUpdatedAt": unread_at * 1000,
-             "entrypoint": "claude-desktop"}))
+        desktop.status("idle", unread_at, read=False)
     if how == "stopped":
         desktop.store.end_waiter(waker, detached=True)
     desktop.store = AttentionStore(tmp_path / "root", clock=desktop.clock, switches=lambda: desktop.switches,
@@ -504,6 +502,11 @@ def test_t10_a_change_this_worker_heard_before_the_hook_reconnected_keeps_its_pl
     desktop.status("idle", launched + 75)
     _own_hook(desktop, launched)  # its retry lands only now
     assert desktop.actions(item) == ["message"]
+    desktop.store = AttentionStore(tmp_path / "root", clock=desktop.clock, switches=lambda: desktop.switches,
+                                   homes=lambda: [desktop.home])  # a crash before the next read
+    desktop.status("idle", launched + 75)
+    _own_hook(desktop, launched)
+    assert desktop.actions(item) == ["message"]
 
 
 def test_t10_a_status_change_after_the_last_read_before_a_stop_keeps_the_hooks_place(desktop, tmp_path):
@@ -511,6 +514,31 @@ def test_t10_a_status_change_after_the_last_read_before_a_stop_keeps_the_hooks_p
     item, _, launched = _waiting_across_a_restart(desktop, tmp_path, "stopped", unread_at=t + 60)
     desktop.status("idle", t + 60)  # a background subagent's dialog closed just before the stop: no turn
     _own_hook(desktop, launched)
+    assert desktop.actions(item) == ["message"]
+
+
+def test_t10_a_read_the_stop_overtakes_keeps_the_later_status(desktop, tmp_path, monkeypatch):
+    t = desktop.clock.now
+    desktop.status("idle", t)
+    stop(desktop, launched=t)
+    waker = _own_hook(desktop, t)
+    desktop.clock.now = t + 61
+    desktop.store.tick()
+    [item] = [i for i in desktop.store._items if i.kind == "idle"]
+    read = store_module.read_session
+
+    def overtaken(home, pid):
+        record = read(home, pid)
+        desktop.status("idle", t + 60)  # read and applied before the stop takes the lock
+        return record
+
+    monkeypatch.setattr(store_module, "read_session", overtaken)
+    desktop.store.end_waiter(waker, detached=True)
+    monkeypatch.undo()
+    desktop.store = AttentionStore(tmp_path / "root", clock=desktop.clock, switches=lambda: desktop.switches,
+                                   homes=lambda: [desktop.home])
+    desktop.status("idle", t + 60)
+    _own_hook(desktop, t)
     assert desktop.actions(item) == ["message"]
 
 
@@ -532,12 +560,17 @@ def test_t10_a_crash_while_a_session_file_is_unread_keeps_the_hooks_place(deskto
     assert desktop.actions(item) == ["message"]
 
 
-def test_t10_a_crash_before_the_next_save_keeps_the_place_of_a_hook_whose_file_went_idle_late(desktop, tmp_path):
+@pytest.mark.parametrize("unread", [False, True], ids=["read after the hook registered", "unread when it registered"])
+def test_t10_a_crash_before_the_next_save_keeps_the_place_of_a_hook_whose_file_went_idle_late(desktop, tmp_path,
+                                                                                            unread):
     t = desktop.clock.now
     desktop.status("busy", t - 30)
     stop(desktop, launched=t)
-    _own_hook(desktop, t)  # registered while the file still says busy
-    desktop.status("idle", t + 2)  # the turn's idle lands after its Stop
+    if unread:
+        desktop.status("idle", t + 2, read=False)  # the turn's idle lands after its Stop
+    _own_hook(desktop, t)
+    if not unread:
+        desktop.status("idle", t + 2)
     desktop.clock.now = t + 30
     desktop.store = AttentionStore(tmp_path / "root", clock=desktop.clock, switches=lambda: desktop.switches,
                                    homes=lambda: [desktop.home])

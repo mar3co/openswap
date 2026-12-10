@@ -37,11 +37,12 @@ class Desktop(Env):
         self.entrypoint = entrypoint
         self.status("busy", self.clock.now - 10)
 
-    def status(self, status, at, session=SESSION):
+    def status(self, status, at, session=SESSION, *, read=True):
         (self.home / "sessions" / f"{PID}.json").write_text(json.dumps(
             {"pid": PID, "sessionId": session, "status": status, "statusUpdatedAt": at * 1000,
              "entrypoint": self.entrypoint}))
-        self.store.observe({session: SessionRecord(session, PID, status, at, entrypoint=self.entrypoint)}, True)
+        if read:
+            self.store.observe({session: SessionRecord(session, PID, status, at, entrypoint=self.entrypoint)}, True)
 
     def permission(self, item, command="npm test", *, preview=None, exact=None, agent="", tool_name="Bash",
                    late=0.0, claude=CLAUDE):

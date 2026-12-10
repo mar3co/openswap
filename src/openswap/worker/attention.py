@@ -702,8 +702,8 @@ class Waiter:
     reply_id: str = ""  # the reply whose result it holds
     launched: float = 0.0  # a wake hook's: when the process Claude Code started for it began
     launch_pid: int = 0  # a wake hook's: that process's PID
-    # A wake hook's session file's status time, as this worker last read it; for one a restart let
-    # back in (``restored``) until it pairs again (``_let_pair``), as the worker before saw it.
+    # A wake hook's session file's status time, the latest any read by this worker showed; for one a
+    # restart let back in (``restored``) until it pairs again (``_follow_status``), the worker before's.
     status_at: float = 0.0
     restored: bool = False
     sender: str | None = None  # the assistant whose reply it holds (its safe label); None: the owner's
@@ -989,7 +989,7 @@ class AttentionStore:
         # again and keeps its place (#215).
         self._wake_saved: dict[tuple[str, int, int, float], tuple[float, float]] = {}
         # (session, Claude Code PID) -> the status time this worker first read in its session file: every
-        # change after that read, this worker heard (``_let_pair``).
+        # change after that read, this worker heard (``_follow_status``).
         self._first_status: dict[tuple[str, int], float] = {}
         self._busy_at: dict[tuple[str, int], float] = {}  # (session, PID) -> its latest busy status
         self._read_at = 0.0  # when the session files were last read whole (0 while the last read was not)
@@ -1877,10 +1877,7 @@ class AttentionStore:
                 self._first_status.setdefault((record.session_id, record.pid), record.status_at)
             moved = False  # the status time a crash lets a waiting hook back in with (``_wakers_saved``)
             for waker in [w for w in self._wakers if not w.done.is_set()]:
-                self._let_pair(waker)
-                record = self._record_for(waker.session, waker.claude_pid)
-                if not waker.restored and record is not None and record.status_at != waker.status_at:
-                    waker.status_at, moved = record.status_at, True
+                moved = self._follow_status(waker, self._record_for(waker.session, waker.claude_pid)) or moved
             keep = {r.pid for r in records} | {i.pid for i in self._items} | set(self._channels)
             # In place: IPC threads add to it without this lock.
             for pid in [pid for pid in list(self._starts) if pid not in keep]:
@@ -2582,16 +2579,17 @@ class AttentionStore:
             held.link.close()
         return None
 
-    def _serves(self, home: str | None, claude, session: str, *, channel: bool) -> bool:
-        """Whether a hook of ``session`` under Claude Code process ``claude`` is
-        served: that process's session file in ``home`` names the session and,
-        without a channel, it runs on a surface in ``HOOK_REPLY_SURFACES`` and is
-        that very process."""
+    def _serves(self, home: str | None, claude, session: str, *, channel: bool) -> SessionRecord | None:
+        """The session file, read now, that serves a hook of ``session`` under
+        Claude Code process ``claude``; or None. It is that process's file in
+        ``home``, names the session and, without a channel, runs on a surface in
+        ``HOOK_REPLY_SURFACES`` and is that very process."""
         record = read_session(home, claude.pid) if home is not None else None
         if record is None or record.session_id != session:
-            return False
-        return channel or (record.entrypoint in HOOK_REPLY_SURFACES and (
+            return None
+        served = channel or (record.entrypoint in HOOK_REPLY_SURFACES and (
             not record.proc_start or record.proc_start == " ".join(claude.started.split())))
+        return record if served else None
 
     def wake_waiter(self, claude, session: str, launched: float | None, launch_pid: int) -> Waiter | None:
         """A waiter for the wake hook of ``session`` under Claude Code process
@@ -2614,7 +2612,8 @@ class AttentionStore:
                 or not isinstance(session, str) or self._registered(claude) is not None):
             return None
         home = self.session_home(claude.pid)
-        if not self._serves(home, claude, session, channel=False):
+        served = self._serves(home, claude, session, channel=False)
+        if served is None:
             return None
         with self._lock:
             key = (session, claude.pid)
@@ -2626,11 +2625,10 @@ class AttentionStore:
             if sum(not w.done.is_set() for w in self._wakers) >= MAX_WAKERS:
                 return None
             saved = self._wake_saved.pop((session, claude.pid, launch_pid, launched), None)
-            record = self._record_for(session, claude.pid)
-            at, status_at = saved or (self.clock(), record.status_at if record is not None else 0.0)
+            at, status_at = saved or (self.clock(), 0.0)
             waker = Waiter("wake", session, "", "", claude.pid, at, home, "", launched=launched,
                            launch_pid=launch_pid, status_at=status_at, restored=saved is not None)
-            self._let_pair(waker)
+            self._follow_status(waker, served)
             self._wakers.append(waker)
             self._keep()  # a worker that crashes still lets it back in
             self.changed.set()
@@ -2646,7 +2644,7 @@ class AttentionStore:
         the latest prompt, and exactly one waiting hook registered within
         PAIR_SECONDS of it, from a process Claude Code started for it
         (``_started_for_stop``), and not one a restart let back in that has yet
-        to pair again (``_let_pair``). With two such hooks, neither: which one
+        to pair again (``_follow_status``). With two such hooks, neither: which one
         ran with the ``Stop`` is not known."""
         key = (session, pid)
         at = self._stopped.get(key)
@@ -2656,17 +2654,25 @@ class AttentionStore:
                  if abs(w.at - at) <= PAIR_SECONDS and self._started_for_stop(key, w.launched) and not w.restored]
         return hooks[0] if len(hooks) == 1 else None
 
-    def _let_pair(self, waker: Waiter) -> None:
-        """A wake hook a restart let back in pairs again (``_paired``) when this
-        worker's first read of its session file (``_first_status``) showed the
-        status time the worker before saw: every change after that read, this
-        worker heard. A different one is a change no worker heard, perhaps a
-        turn whose notices found none listening, so the saved ``Stop`` may not
-        be the latest and the hook pairs with nothing. A file with no status
-        time shows neither."""
+    def _follow_status(self, waker: Waiter, record: SessionRecord | None) -> bool:
+        """Bring a waiting wake hook up to ``record``, a read of its session
+        file; whether its status time changed. One a restart let back in pairs
+        again (``_paired``) when this worker's first read of that file
+        (``_first_status``) showed the status time the worker before saw: every
+        change after that read, this worker heard. A different one is a change
+        no worker heard, perhaps a turn whose notices found none listening, so
+        the saved ``Stop`` may not be the latest and the hook pairs with
+        nothing. A file with no status time shows neither. Any other hook takes
+        a later status time from ``record`` (status times only move on, and
+        reads can land out of order): the one a restart lets it back in with
+        (``_wakers_saved``)."""
         first = self._first_status.get((waker.session, waker.claude_pid), 0.0)
         if first > 0 and first == waker.status_at:
             waker.restored = False
+        if waker.restored or record is None or record.status_at <= waker.status_at:
+            return False
+        waker.status_at = record.status_at
+        return True
 
     def _started_for_stop(self, key: tuple[str, int], launched: float) -> bool:
         """Whether a wake hook whose process under Claude Code began at
@@ -2800,10 +2806,11 @@ class AttentionStore:
         reached the hook settles as not delivered, and its item takes a reply again.
         ``detached``: a stopping worker let a wake hook go unanswered, to connect
         to the next worker and keep its place there (``wake_waiter``), with the
-        status time its session file shows now. A change since this worker's
-        last read is one with no turn, or a turn this worker heard or the next
-        one sees running (``_turned_since``): only a whole turn in the half
-        second between this worker's socket closing and this read goes unseen."""
+        status time its session file shows now (``_follow_status``). A change
+        since this worker's last read is one with no turn, or a turn this worker
+        heard or the next one sees running (``_turned_since``): only a whole turn
+        in the half second between this worker's socket closing and this read
+        goes unseen."""
         fresh = read_session(waiter.home, waiter.claude_pid) if detached and waiter.kind == "wake" else None
         with self._lock:
             for waiters in (self._waiters, self._wakers):
@@ -2811,8 +2818,7 @@ class AttentionStore:
                     waiters.remove(waiter)
                     self.changed.set()
             if detached and waiter.kind == "wake":
-                if fresh is not None and not waiter.restored:
-                    waiter.status_at = fresh.status_at
+                self._follow_status(waiter, fresh)
                 identity = (waiter.session, waiter.claude_pid, waiter.launch_pid, waiter.launched)
                 self._wake_saved[identity] = (waiter.at, waiter.status_at)
                 self._keep()
