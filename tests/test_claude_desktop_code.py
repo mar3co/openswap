@@ -851,11 +851,18 @@ ANSWERS = {
     "mismatch": ("verified", {"uuid": OTHER, "organizationUuid": ORG, "email": EMAIL}),
     "other account": ("verified", {"uuid": OTHER, "organizationUuid": ORG, "email": "other@example.test"}),
     "other organization": ("verified", {"uuid": ACCOUNT, "organizationUuid": OTHER, "email": EMAIL}),
+    "other account and organization": ("verified", {"uuid": OTHER, "organizationUuid": OTHER,
+                                                    "email": "other@example.test"}),
     "partial mismatch": ("incomplete", {"uuid": ACCOUNT, "organizationUuid": OTHER, "email": None}),
     "incomplete": ("incomplete", {"uuid": ACCOUNT, "organizationUuid": None, "email": None}),
     "rejected": ("rejected", NOTHING),
     "transient": ("transient", NOTHING),
 }
+
+
+def organization_or_account(answer):
+    organization = answer in ("other organization", "partial mismatch")
+    return "for a different organization" if organization else "as a different account"
 
 
 def refreshed(error=None, credentials=REFRESHED, **kwargs):
@@ -907,11 +914,21 @@ def test_legacy_slot_token_is_refreshed_only_through_the_gate(setup, monkeypatch
         assert s.engine.account_identity("7")["uuid"] == (ACCOUNT if state == "connected" else "")
     status = s.connector.state(s.store.get(s.profile.id))["code_status"]
     assert ("Claude Code session" in status) is (gate == "live session")
-    assert ("answers as a different account" in status) is (state == "mismatch")
+    assert status.startswith(f"The saved Claude Code login for {EMAIL} answers {organization_or_account(after or backup)}") is (
+        state == "mismatch")
 
 
-@pytest.mark.parametrize("token, named", [("other account", " (other@example.test)"), ("mismatch", "")])
-def test_a_saved_login_for_another_account_names_it_and_the_remedy_that_replaces_it(setup, token, named):
+@pytest.mark.parametrize("token, note", [
+    *[(token, f"answers as a different account (other@example.test). To use this profile's account, "
+              f"choose Add account → Sign in to Claude Code… and sign in as {EMAIL}.")
+      for token in ("other account", "other account and organization")],
+    ("mismatch", f"answers as a different account. To use this profile's account, "
+                 f"choose Add account → Sign in to Claude Code… and sign in as {EMAIL}."),
+    ("other organization", f"answers for a different organization. To use this profile's organization, "
+                           f"choose Add account → Sign in to Claude Code…, sign in as {EMAIL} "
+                           "and choose Acme when Claude asks which organization to use."),
+])
+def test_a_saved_login_for_another_account_names_it_and_the_remedy_that_replaces_it(setup, token, note):
     s = setup
     seed(s, uuid="")
     s.classifier.side_effect = lambda _token: ANSWERS[token]
@@ -920,9 +937,7 @@ def test_a_saved_login_for_another_account_names_it_and_the_remedy_that_replaces
     assert s.calls == []
     assert s.engine.read_account_credentials("7", EMAIL) == CREDS
     assert s.connector.state(s.store.get(s.profile.id))["code_status"] == (
-        f"The saved Claude Code login for {EMAIL} answers as a different account{named}. "
-        f"To use this profile's account, choose Add account → Sign in to Claude Code… and sign in as {EMAIL}. "
-        "This replaces that saved login.")
+        f"The saved Claude Code login for {EMAIL} {note} This replaces that login.")
 
 
 def test_session_note_belongs_to_its_own_setup_attempt(setup, monkeypatch):
@@ -963,8 +978,8 @@ def test_a_setup_note_is_forgotten_once_its_profile_is_archived(setup, monkeypat
     (UNDATED, "rejected", "connected", True, ""), (STALE, "rejected", "failed", False, ""),
     (LIVE, "incomplete", "connected", True, ""), (LIVE, "transient", "failed", False, ""),
     (LIVE, "mismatch", "mismatch", False, ""), (LIVE, "mismatch", "mismatch", False, OTHER),
-    (LIVE, "mismatch", "failed", False, ACCOUNT), (LIVE, "other account", "failed", False, ""),
-    (LIVE, "other organization", "failed", False, ""), (LIVE, "degraded", "failed", False, ""),
+    (LIVE, "mismatch", "connected", True, ACCOUNT), (LIVE, "other account", "connected", True, ""),
+    (LIVE, "other organization", "connected", True, ""), (LIVE, "degraded", "failed", False, ""),
     ("", None, "connected", True, ""), (None, None, "failed", False, ""),
 ])
 def test_active_legacy_slot_is_verified_read_only_with_the_live_credential(setup, monkeypatch, live, answer, state, browser,
@@ -986,7 +1001,44 @@ def test_active_legacy_slot_is_verified_read_only_with_the_live_credential(setup
     assert s.engine.account_identity("7")["uuid"] == (ACCOUNT if state == "connected" else "")
     status = s.connector.state(s.store.get(s.profile.id))["code_status"]
     assert (status == code.OPEN_CLAUDE_CODE) is (live == STALE)
-    assert ("answers as a different account" in status) is (state == "mismatch")
+    assert status.startswith(f"Claude Code's current login for {EMAIL} answers as a different account") is (
+        state == "mismatch")
+
+
+FRESH = json.dumps({"claudeAiOauth": {"accessToken": "fresh-access", "refreshToken": "fresh-refresh",
+                                      "expiresAt": 99999999999999}})
+
+
+@pytest.mark.parametrize("after, state", [
+    ((EMAIL, ORG, ACCOUNT), "connected"), ((EMAIL, ORG, OTHER), "failed"), (("other@example.test", ORG, OTHER), "failed"),
+    (ConfigError("torn config"), "failed")])
+def test_a_live_login_contradicting_its_config_gets_a_separate_sign_in_only_if_the_config_held_still(setup, monkeypatch,
+                                                                                                  after, state):
+    from openswap.credentials import ActiveCredentials
+    s = setup
+    seed(s, uuid="")
+    config = [(EMAIL, ORG, ACCOUNT)]
+
+    def current(strict=False):
+        if isinstance(config[0], Exception):
+            raise config[0]
+        return config[0]
+
+    def classify(token):
+        config[0] = after
+        return {"live-access": ANSWERS["other account"]}[token]
+
+    monkeypatch.setattr(s.engine, "_get_current_identity_triple", current)
+    monkeypatch.setattr(s.engine, "_read_active_credentials", Mock(return_value=ActiveCredentials(LIVE, False, False)))
+    s.classifier.side_effect = classify
+    s.connector.read_credentials.return_value = FRESH
+    s.connector.poll(enabled=True)
+    assert finish(s).code_setup_state == state
+    assert len(s.calls) == (state == "connected")
+    assert s.engine.read_account_credentials("7", EMAIL) == (FRESH if state == "connected" else CREDS)
+    assert s.engine.account_identity("7")["uuid"] == (ACCOUNT if state == "connected" else "")
+    assert s.connector.state(s.store.get(s.profile.id))["code_status"] == (
+        "In Claude Code" if state == "connected" else "Code setup needs attention")
 
 
 def test_sweeper_that_fails_to_start_is_started_by_a_later_poll(setup, monkeypatch):

@@ -18,6 +18,8 @@ opensoft.me/swap/changelog shows this file.
 - A Claude Code session waiting for a typed reply from your phone or watch still takes one after OpenSwap's worker restarts when, around the restart, the session briefly showed another state without a new turn, for example a background agent's permission prompt, or when the worker stopped unexpectedly just as the session finished its turn. Before, it took none until your next turn at the Mac.
 - If OpenSwap quits partway through removing a Claude Desktop profile, choosing Remove… again now finishes the job. Before, the profile's shortcut and Dock icon could stay behind.
 - Removing a profile whose files were already gone no longer says they are in the Trash.
+- Linking a Claude Desktop profile to a Claude Code account that an earlier OpenSwap saved no longer fails on every try when Claude Code's settings name that account but Claude Code is signed in as someone else. Setup now opens a separate browser sign-in for the profile's account and leaves your Claude Code login as it is.
+- When such a saved Claude Code account answers for the same email in another organization, setup now says which organization to choose.
 
 ## 0.4.7 (2026-12-09)
 
