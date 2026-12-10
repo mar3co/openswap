@@ -128,28 +128,39 @@ def _contradicts(found, expected):
                for value, expected_value in zip(actual, expected))
 
 
-def verdict(status, found, profile, *, live=None):
-    """A token's answer for this profile: match, mismatch, incomplete, rejected or transient.
+def verdict(status, found, profile, *, live=None, settled=False):
+    """A token's answer for this profile: match, mismatch, incomplete, rejected, foreign or transient.
 
     ``live`` is the live config's ``(email, organization, account uuid)``
-    when the token is Claude Code's own. An answer that contradicts it is
-    transient: Claude Code is switching or signing in, so a retry can help.
+    when the token is Claude Code's own, and ``settled`` says a re-read after
+    the profile call found the same config. An answer that contradicts it is
+    transient while Claude Code is switching or signing in, so a retry can
+    help. Under a config that held still through the call it is foreign: the
+    token is another account's login and the config was rewritten without it
+    (#46). That login is the user's to keep, so this slot needs a separate
+    sign-in.
     """
     if status not in ("verified", "incomplete"):
         return status
     if live is not None and _contradicts(found, (live[2].lower(), live[1].lower(), live[0].casefold())):
-        return "transient"
+        return "foreign" if settled else "transient"
     if _contradicts(found, identity(profile)):
         return "mismatch"
     return "match" if status == "verified" else "incomplete"
 
 
-def saved_login_mismatch(email, found):
+def login_mismatch(email, found, profile, *, current):
+    login = "Claude Code's current login" if current else "The saved Claude Code login"
     other = found.get("email") or ""
     named = f" ({other})" if other and other.casefold() != email.casefold() else ""
-    return (f"The saved Claude Code login for {email} answers as a different account{named}. "
+    if not named and (found.get("organizationUuid") or profile.organization_uuid).lower() != profile.organization_uuid:
+        return (f"{login} for {email} answers for a different organization. To use this profile's organization, "
+                f"choose Add account → Sign in to Claude Code…, sign in as {email} "
+                f"and choose {profile.organization} when Claude asks which organization to use. "
+                "This replaces that login.")
+    return (f"{login} for {email} answers as a different account{named}. "
             f"To use this profile's account, choose Add account → Sign in to Claude Code… and sign in as {email}. "
-            "This replaces that saved login.")
+            "This replaces that login.")
 
 
 def refresh_step(outcome):
@@ -613,7 +624,8 @@ class DesktopCodeConnector:
                 status, found = "transient", {}
             else:
                 status, found = answer(active.value)
-            result = verdict(status, found, profile, live=live)
+            settled = self.engine._live_identity_for(email, row["organizationUuid"]) == live
+            result = verdict(status, found, profile, live=live, settled=settled)
             if result == "rejected" and oauth.is_oauth_token_expired(
                     (oauth.extract_oauth_data(active.value) or {}).get("expiresAt")):
                 raise ActionNeeded(OPEN_CLAUDE_CODE)
@@ -633,7 +645,7 @@ class DesktopCodeConnector:
                 status, found = answer(credentials)
                 result = verdict(status, found, profile)
         if result == "mismatch":
-            raise IdentityMismatch(note=saved_login_mismatch(email, found))
+            raise IdentityMismatch(note=login_mismatch(email, found, profile, current=bool(live)))
         if result == "transient":
             raise ClaudeDesktopError("Could not verify the Code login. Continue setup to try again.")
         return credentials if result == "match" else None

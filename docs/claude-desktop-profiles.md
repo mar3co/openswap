@@ -184,9 +184,17 @@ When that account is the one Claude Code is signed in to, OpenSwap only reads
 Claude Code's own login and never refreshes or copies it. If that login has
 expired, setup asks you to **Open Claude Code once (sign in if it asks), then
 continue setup.** If the account has a running Claude Code session, setup asks
-you to close it first. A saved login that answers as a different account is
-never overwritten: setup names it and suggests **Add account → Sign in to
-Claude Code…**, which replaces that saved login.
+you to close it first. A saved login that answers as a different account or
+organization is never overwritten: setup says so and suggests **Add account →
+Sign in to Claude Code…**, which replaces that saved login. When the login has
+this email in another organization, the message names the organization to
+choose.
+
+Claude Code's settings can be rewritten to name a different account without
+its login changing. When Claude Code's settings name this account but its login
+answers as another, setup leaves that login alone and opens a separate browser
+sign-in for this account. If the settings change while setup checks, Claude
+Code may be switching accounts, so setup asks you to continue again instead.
 
 Profiles show **In Claude Code** when linked, plus usage from the same Code
 snapshot shown in the first tab. Stale usage is labeled **Last known**. Running

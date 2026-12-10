@@ -250,3 +250,38 @@ Review dispositions (cold and silent-failure seats on Opus, first round):
 - Re-review, Minor: the version mark in `_lost` was pinned by no test. Kept, because it is the once-per-version bound when the handler comes back without a claim. Now pinned by a test.
 - Re-review, Minor: a `claim_step` test name claimed update coverage. Renamed back. No further seat, since this round's changes were Minors only and the review loop converged.
 - Cold, related, not adopted: a reclaim does not check that the new owner is Claude.app. Since versions are recorded at claim time, a takeover by another router or OpenSwap build on the same Claude version is reported. Only a takeover after a Claude update asks back, once per version, and the user can decline.
+
+## 2026-12-10: issue #151 follow-ups outside the links file
+
+Branch `claude/issue-151-followups`, cut from main. The links-file items (stale pause, unknown-handler wait, doc wording) stay with #309.
+
+Rulings:
+- User, 2026-12-10, superseding #151's fix direction for the live-token contradiction ("treat it as a mismatch whose note says to sign in to Claude Code again"): when Claude Code's config names this profile's account but its login answers as another, and the config held still through the profile call, setup leaves that login alone and opens a separate browser sign-in for this account. Why: other Claude apps rewrite the config alone (#46), so the login is usually the user's real one. The mismatch note sent people to replace it, and its add path can save the other account's token under this slot when that token has expired (the fail-open in `_reject_foreign_credential_capture`). Code: `verdict` returns "foreign", and `_verify_legacy` returns None, so the existing scratch-folder authorization repairs the slot. A config that changed during the call stays transient.
+- Controller: one function, `login_mismatch`, writes both notes. The live branch says "Claude Code's current login" and the saved branch "The saved Claude Code login". Both end "This replaces that login."
+- Controller: an answer with the same (or no) email and another organization says "answers for a different organization" and names the profile's organization to choose. A detected profile always has an organization name (`_validate_detection_time`), so there is no fallback.
+- Controller: no change for "A sign-in callback can be dropped silently". The premise is refuted:
+  - `_toggle_desktop_features` refuses with `SWITCH_OPEN` while discovery is busy.
+  - Links reach `receive_signin` only when idle: not busy, updating, blocked or in a modal.
+  - Update actions need not busy.
+  - Quit sets stopping, so silence is right.
+  - `held is None` with sign-in still wanted therefore can't happen. This matches the W5 ruling on F-3 above.
+
+Review dispositions:
+- Round 1, one cold seat (Opus). The diff was under 150 lines, so no silent-failure seat. No Critical.
+  - Important, fixed: an organization-only disagreement read as "a different account" with no organization to choose.
+  - Minor, fixed: the changelog overclaimed that the account is always named.
+  - Not adopted: making the config re-read lazy. Its only effect is a torn read failing safe to "failed", and laziness would duplicate verdict's status check.
+- Round 2, one cold seat on the fix round (Opus).
+  - Important with a Critical-class path, fixed by the user ruling above: the persistent-contradiction mismatch advised replacing a working Claude Code login, in the #46 state. The owner was told before the loop reopened.
+  - Important, downgraded with a reason: a switch that rolls back during the profile call can read as settled. Under the ruling, that now opens a sign-in that still links the right account, with no data effect; the race needs a failed config write at that moment. Not filed.
+  - Minors fixed: the gate test now keys its expected note on `after or backup`; the changelog and docs wording was rewritten for the new outcome.
+  - Not adopted: computing `settled` only on a contradiction (same reason as round 1).
+- Round 3, the last cold seat (Opus), on the ruling's change. No Critical. It confirmed that no path writes Claude Code's login or saves a credential under the wrong slot.
+  - Important, docs only: the saved-login paragraph still promised a mismatch message for Claude Code's own login, which now gets the separate sign-in. Mapped to Minor, since it is wording with no behavior. Fixed: that paragraph now covers saved logins only.
+  - Important, filed in #151 under the budget: a live mismatch with no `accountUuid` in the config and a uuid-only answer still gets the replace-the-login note. It needs a config without an account ID, which current Claude Code and OpenSwap always write.
+  - Minors, all fixed with no further seat, since none changes behavior:
+    - Neutral wording about the cause, since #46 hasn't confirmed the writer.
+    - The changelog narrowed to accounts saved by an earlier OpenSwap, with the organization half only.
+    - The new test looks tokens up in a dict and gives the browser a distinct credential, so it pins the repaired slot. It also gains a torn-config row.
+    - `login_mismatch`'s bool parameter renamed to `current`.
+  - Noted, not adopted: checking the slot's own saved credential before opening a browser. The user ruled for the separate sign-in.
