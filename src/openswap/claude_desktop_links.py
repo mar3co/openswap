@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from openswap import logging_config
-from openswap.claude_desktop import APP_PATH, BUNDLE_ID, ClaudeDesktopApp, ClaudeDesktopError
+from openswap.claude_desktop import APP_PATH, BUNDLE_ID, ClaudeDesktopError
 from openswap.claude_desktop_signin import callback_link, fourcc, link_text
 
 _logger = logging.getLogger("openswap")
@@ -30,8 +30,11 @@ def log_failure(stage, error=None):
 
 OWNER_IDS = {"com.opensoft.openswap", "com.opensoft.openswap.dev"}
 PREVIOUS_KEY = "ClaudeLinksPreviousApplication"
-PAUSED_KEY = "ClaudeLinksPermissionPaused"
-CLAIMED_KEY = "ClaudeLinksClaimedVersion"
+PAUSED_KEY = "ClaudeLinksPaused"
+# Saved by earlier versions: a pause, usually left by a Claude takeover that is
+# now claimed back, and the Claude version last claimed on. Dropping them
+# retries one claim instead of waiting for Reconnect.
+LEGACY_KEYS = ("ClaudeLinksPermissionPaused", "ClaudeLinksClaimedVersion")
 MAX_AGE = 120
 # How long Quit waits for macOS to answer a handler change before leaving the
 # consent sheet to the user, and how often idle ownership is reconsidered.
@@ -43,7 +46,7 @@ RESTORE_FAILED = "Could not restore Claude links. Open Claude once before signin
 RESTORE_REINSTALL = "Could not restore Claude links. Open Claude once to restore its link handling, or reinstall Claude."
 OWNERSHIP_LOST = "Claude links no longer open in OpenSwap, so a sign-in may open the wrong profile. Choose Reconnect sign-in in the profile menu to fix it."
 PAUSED = "Automatic sign-in is paused. Choose Reconnect sign-in in the profile menu to allow OpenSwap to open Claude links."
-SHARED_PAUSED = "Automatic sign-in is paused while more than one Claude profile is open, so a sign-in or app connection may open in the wrong profile. Choose Reconnect sign-in in the profile menu to fix it."
+SHARED_PAUSED = "Automatic sign-in is paused, and more than one Claude profile is open, so a sign-in or app connection may open in the wrong profile. Choose Reconnect sign-in in the profile menu to fix it."
 SETUP_FAILED = "Could not set up automatic sign-in. Choose Reconnect sign-in in the profile menu to retry."
 
 
@@ -207,23 +210,38 @@ def ownership_lost(*, held, ended, changing, needed, current, application):
     return owner != application
 
 
-def claim_step(*, current, application, held, reconnecting, paused, noticed, shared):
+def claim_step(*, current, application, claude, held, reconnecting, paused, noticed, shared):
     """What the post-launch check does: "held", "claim", "lost", "wait",
     "notice" or "paused".
 
-    Once held in this process, only Reconnect sign-in or a loss after a Claude
-    update may claim again; an unknown owner then waits for the ownership check
-    rather than claiming. A pause never claims. It is explained once per run,
-    and again when ``shared``: a second Claude instance opened since the last
-    check, so a link can reach the wrong profile.
+    Claude registers its links at every launch, so a handler held in this
+    process and taken by Claude (``claude``) is claimed back. Taken by another
+    app it is lost, and only Reconnect sign-in claims again; an unknown owner
+    waits for the ownership check rather than claiming. A pause never claims.
+    It is explained once per run, and again when ``shared``: a second Claude
+    instance opened since the last check, so a link can reach the wrong profile.
     """
     if current == application:
         return "held"
     if paused:
         return "notice" if shared or not noticed else "paused"
-    if held and not reconnecting:
+    if held and not reconnecting and not claude:
         return "wait" if current is None else "lost"
     return "claim"
+
+
+def claim_outcome(*, ok, owner, application, claude, pending):
+    """How a claim ends: "held", "taken" or "failed".
+
+    Claude registering while a granted claim was in flight is one more
+    takeover, "taken", which a pending launch check claims back. With no check
+    left to do that it fails, so links never stay with Claude unannounced.
+    """
+    if not ok:
+        return "failed"
+    if owner == application:
+        return "held"
+    return "taken" if claude and pending else "failed"
 
 
 class MacOSLinks:
@@ -238,6 +256,8 @@ class MacOSLinks:
             raise ClaudeDesktopError("Automatic sign-in needs the OpenSwap app. Open the installed app and try again.")
         self.application = Path(bundle.bundlePath()).resolve()
         self.defaults = NSUserDefaults.standardUserDefaults()
+        for key in LEGACY_KEYS:
+            self.defaults.removeObjectForKey_(key)
 
         # Define once per process; retaining the receiver also retains callbacks.
         global _Receiver
@@ -266,6 +286,11 @@ class MacOSLinks:
         value = self.workspace.URLForApplicationToOpenURL_(NSURL.URLWithString_("claude://"))
         return Path(value.path()).resolve() if value else None
 
+    def is_claude(self, path):
+        from Foundation import NSBundle
+        bundle = NSBundle.bundleWithPath_(str(path)) if path else None
+        return bundle is not None and bundle.bundleIdentifier() == BUNDLE_ID
+
     def previous(self):
         from Foundation import NSBundle
         raw = self.defaults.stringForKey_(PREVIOUS_KEY)
@@ -287,20 +312,6 @@ class MacOSLinks:
 
     def pause(self, value):
         self.defaults.setBool_forKey_(value, PAUSED_KEY)
-
-    def claude_version(self):
-        try:
-            version = ClaudeDesktopApp().bundle_info().get("CFBundleShortVersionString")
-        except Exception as exc:
-            log_failure("claude_version_unavailable", exc)
-            return None
-        return version if isinstance(version, str) and version else None
-
-    def claimed_version(self):
-        return self.defaults.stringForKey_(CLAIMED_KEY)
-
-    def mark_claimed(self, version):
-        self.defaults.setObject_forKey_(version, CLAIMED_KEY)
 
     def instances(self):
         from AppKit import NSRunningApplication
@@ -433,10 +444,11 @@ class DesktopSignInLinks:
         instances = self.native.instances() if paused else frozenset()
         shared = len(instances) > 1 and len(instances & self.last_instances) < 2
         self.last_instances = instances
-        step = claim_step(current=current, application=self.native.application, held=self.held,
+        claude = self.native.is_claude(current)
+        step = claim_step(current=current, application=self.native.application, claude=claude, held=self.held,
                           reconnecting=reconnecting, paused=paused, noticed=self.noticed, shared=shared)
-        _logger.info("Claude sign-in links: claim_decision=%s reconnect=%s paused=%s shared=%s",
-                     step, reconnecting, paused, shared)
+        _logger.info("Claude sign-in links: claim_decision=%s reconnect=%s paused=%s shared=%s claude=%s",
+                     step, reconnecting, paused, shared, claude)
         if step == "held":
             self.held = True
         elif step == "lost":
@@ -549,7 +561,7 @@ class DesktopSignInLinks:
             self._hand_back()
 
     def _verify(self):
-        """Handle a takeover of the held handler: asked back after a Claude update, otherwise reported."""
+        """Hand a takeover of the held handler to the claim check: claimed back from Claude, reported otherwise."""
         enabled = self.enabled()
         lost = ownership_lost(held=self.held, ended=self.stopping or self.released or not enabled,
                               changing=self.changing or self.reconnecting,
@@ -559,20 +571,17 @@ class DesktopSignInLinks:
             return
         self.verify_at = None
         if lost:
-            self._lost()
+            self._check_claim()
+
+    def _check_claim(self):
+        try:
+            self._claim()
+        except Exception as exc:
+            log_failure("setup_failed", exc)
+            self.show_error(SETUP_FAILED)
 
     def _lost(self):
         self.held = False
-        # A Claude update registers its scheme again. Ask once per version, so a
-        # Claude that takes the handler on every launch cannot prompt each time.
-        # Without a version claimed on, a takeover cannot be told from an update.
-        version, claimed = self.native.claude_version(), self.native.claimed_version()
-        if version is not None and claimed is not None and version != claimed:
-            self.native.mark_claimed(version)
-            _logger.info("Claude sign-in links: reclaim_after_update")
-            self.reconnecting = True
-            self.launched()
-            return
         self.reconnecting = False
         self.native.pause(True)
         self._notice(OWNERSHIP_LOST)
@@ -627,20 +636,22 @@ class DesktopSignInLinks:
             self.changing = False
             if operation == "claim":
                 try:
-                    if ok and self.native.current() != self.native.application:
+                    owner = self.native.current() if ok else None
+                    outcome = claim_outcome(ok=ok, owner=owner, application=self.native.application,
+                                            claude=self.native.is_claude(owner),
+                                            pending=self.prepare_at is not None or self.verify_at is not None)
+                    if ok and outcome == "failed":
                         log_failure("claim_handler_mismatch")
-                        ok = False
                 except Exception as exc:
                     log_failure("claim_verification_failed", exc)
-                    ok = False
-                _logger.info("Claude sign-in links: claim_completed success=%s", ok)
-                self.held = ok
-                self.native.pause(not ok)
-                if ok and (version := self.native.claude_version()) is not None:
-                    self.native.mark_claimed(version)
+                    outcome = "failed"
+                _logger.info("Claude sign-in links: claim_completed success=%s taken_by_claude=%s",
+                             outcome == "held", outcome == "taken")
+                self.held = outcome != "failed"
+                self.native.pause(not self.held)
                 if self.stopping or not self.enabled():
                     self.restore()
-                elif not ok:
+                elif not self.held:
                     self._notice(PAUSED)
             else:
                 _logger.info("Claude sign-in links: restore_completed success=%s", ok)
@@ -659,11 +670,7 @@ class DesktopSignInLinks:
             self._recheck()
         if self.prepare_at is not None and self.clock() >= self.prepare_at and not self.changing:
             self.prepare_at = None
-            try:
-                self._claim()
-            except Exception as exc:
-                log_failure("setup_failed", exc)
-                self.show_error(SETUP_FAILED)
+            self._check_claim()
         if self.verify_at is not None and self.clock() >= self.verify_at:
             self._verify()
         # Discard old queued credentials even while another operation is busy.
