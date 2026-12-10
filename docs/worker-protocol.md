@@ -2325,14 +2325,16 @@ questions (details off, or the detail cut for size):
   worker saves each session's latest `Stop` with its hook's launch, and the
   wake hooks waiting, also when one registers and when its session file's
   status changes, so a crash keeps them too: each with when it registered, the
-  PID and start time of the process Claude Code started for it, and the time of
-  the status its session file showed. The next worker gives a hook connecting
-  from that same process the place it had. When the new worker's first read of
-  the file showed that same status time, the hook pairs with its `Stop` as
-  before and the idle item takes a `message` again: any change after that read,
-  this worker heard (mar3co/openswap#288). A different status time is a change
-  no worker heard, perhaps a turn whose notices found none listening, and a
-  file with none shows nothing either way, so that hook pairs with nothing. Any
+  PID and start time of the process Claude Code started for it, and the time
+  of the status its session file showed, as the worker last read it (a
+  stopping worker reads the file again as it lets the hook go;
+  mar3co/openswap#302). The next worker gives a hook connecting from that same
+  process the place it had. When the new worker's first read of the file
+  showed that same status time, the hook pairs with its `Stop` as before and
+  the idle item takes a `message` again: any change after that read, this
+  worker heard (mar3co/openswap#288). A different status time is a change no
+  worker heard, perhaps a turn whose notices found none listening, and a file
+  with none shows nothing either way, so that hook pairs with nothing. Any
   other hook registers as new.
   A `message` whose text is blank once whitespace and byte order marks are
   trimmed from its ends, is not strict UTF-8 (a lone surrogate) or holds

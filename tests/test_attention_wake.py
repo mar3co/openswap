@@ -427,10 +427,11 @@ def _own_hook(env, launched, launch_pid=LAUNCH):
     return env.store.wake_waiter(CLAUDE, SESSION, launched, launch_pid)
 
 
-def _waiting_across_a_restart(desktop, tmp_path, how, status_at=None):
+def _waiting_across_a_restart(desktop, tmp_path, how, status_at=None, unread_at=None):
     """A finished turn whose wake hook was waiting when the worker stopped
     (``how``: "stopped" detaches it, "crashed" leaves only what was saved), and
-    a new worker that has not read the session file yet. Returns (item, hook, its launch)."""
+    a new worker that has not read the session file yet. ``unread_at``: the
+    file's idle status time since the old worker's last read. Returns (item, hook, its launch)."""
     t = desktop.clock.now
     desktop.status("idle", t if status_at is None else status_at)
     stop(desktop, launched=t)
@@ -439,6 +440,10 @@ def _waiting_across_a_restart(desktop, tmp_path, how, status_at=None):
     desktop.store.tick()
     [item] = [i for i in desktop.store._items if i.kind == "idle"]
     assert desktop.actions(item) == ["message"]
+    if unread_at is not None:
+        (desktop.home / "sessions" / f"{PID}.json").write_text(json.dumps(
+            {"pid": PID, "sessionId": SESSION, "status": "idle", "statusUpdatedAt": unread_at * 1000,
+             "entrypoint": "claude-desktop"}))
     if how == "stopped":
         desktop.store.end_waiter(waker, detached=True)
     desktop.store = AttentionStore(tmp_path / "root", clock=desktop.clock, switches=lambda: desktop.switches,
@@ -470,6 +475,9 @@ def test_t10_a_turn_no_worker_heard_of_takes_a_reconnected_hook_off_its_old_stop
     item, _, launched = _waiting_across_a_restart(desktop, tmp_path, "stopped")
     desktop.status(status, launched + offset)  # its prompt and Stop came while no worker listened
     assert _own_hook(desktop, launched) is not None and desktop.actions(item) == []
+    for _ in range(2):
+        desktop.status(status, launched + offset)  # this worker's later reads
+    assert desktop.actions(item) == []
 
 
 @pytest.mark.parametrize("read_first", [True, False], ids=["read, then reconnected", "reconnected, then read"])
@@ -495,6 +503,32 @@ def test_t10_a_change_this_worker_heard_before_the_hook_reconnected_keeps_its_pl
     desktop.status("waiting", launched + 70)  # a background subagent's dialog: no turn
     desktop.status("idle", launched + 75)
     _own_hook(desktop, launched)  # its retry lands only now
+    assert desktop.actions(item) == ["message"]
+
+
+def test_t10_a_status_change_after_the_last_read_before_a_stop_keeps_the_hooks_place(desktop, tmp_path):
+    t = desktop.clock.now
+    item, _, launched = _waiting_across_a_restart(desktop, tmp_path, "stopped", unread_at=t + 60)
+    desktop.status("idle", t + 60)  # a background subagent's dialog closed just before the stop: no turn
+    _own_hook(desktop, launched)
+    assert desktop.actions(item) == ["message"]
+
+
+def test_t10_a_crash_while_a_session_file_is_unread_keeps_the_hooks_place(desktop, tmp_path):
+    t = desktop.clock.now
+    desktop.status("idle", t)
+    stop(desktop, launched=t)
+    _own_hook(desktop, t)
+    desktop.store.observe({}, False)  # its session file could not be read this time
+    desktop.store._keep()
+    desktop.clock.now = t + 30
+    desktop.store = AttentionStore(tmp_path / "root", clock=desktop.clock, switches=lambda: desktop.switches,
+                                   homes=lambda: [desktop.home])
+    desktop.status("idle", t)
+    _own_hook(desktop, t)
+    desktop.clock.now = t + 61
+    desktop.store.tick()
+    [item] = [i for i in desktop.store._items if i.kind == "idle"]
     assert desktop.actions(item) == ["message"]
 
 
