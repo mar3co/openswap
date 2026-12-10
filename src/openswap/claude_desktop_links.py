@@ -233,14 +233,15 @@ def claim_step(*, current, application, claude, held, reconnecting, paused, noti
 def claim_outcome(*, ok, owner, application, claude, pending):
     """How a claim ends: "held", "taken" or "failed".
 
-    Claude registering while a granted claim was in flight is one more
-    takeover, "taken", which a pending launch check claims back. With no check
-    left to do that it fails, so links never stay with Claude unannounced.
+    A claim macOS applied is held even when it reports failure. Claude
+    registering while a granted claim was in flight is one more takeover,
+    "taken", which a pending launch check claims back. With no check left to do
+    that it fails, so links never stay with Claude unannounced.
     """
-    if not ok:
-        return "failed"
     if owner == application:
         return "held"
+    if not ok:
+        return "failed"
     return "taken" if claude and pending else "failed"
 
 
@@ -451,6 +452,8 @@ class DesktopSignInLinks:
                      step, reconnecting, paused, shared, claude)
         if step == "held":
             self.held = True
+            if paused:
+                self.native.pause(False)
         elif step == "lost":
             self._lost()
         elif step == "notice":
@@ -636,7 +639,7 @@ class DesktopSignInLinks:
             self.changing = False
             if operation == "claim":
                 try:
-                    owner = self.native.current() if ok else None
+                    owner = self.native.current()
                     outcome = claim_outcome(ok=ok, owner=owner, application=self.native.application,
                                             claude=self.native.is_claude(owner),
                                             pending=self.prepare_at is not None or self.verify_at is not None)

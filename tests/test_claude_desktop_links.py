@@ -178,6 +178,8 @@ def test_claude_registering_during_the_last_launch_check_claim_pauses_with_a_not
 
 @pytest.mark.parametrize('ok, owner, pending, outcome', [
     (False, None, True, 'failed'),
+    (False, CLAUDE, True, 'failed'),
+    (False, OPENSWAP, False, 'held'),
     (True, OPENSWAP, False, 'held'),
     (True, CLAUDE, True, 'taken'),
     (True, CLAUDE, False, 'failed'),
@@ -1130,12 +1132,11 @@ def test_a_pause_after_a_reconnect_cancels_it_with_only_its_own_notice(env):
 
 
 @pytest.mark.parametrize('state, notice', [
-    ('taken', True), ('missing', True), ('owned', False), ('disabled', False), ('not_needed', False)])
+    ('taken', True), ('missing', True), ('disabled', False), ('not_needed', False)])
 def test_a_pause_from_an_earlier_run_is_explained_once_and_never_claims(env, state, notice):
     e = env
     e.native.pause(True)
     if state == 'missing': e.native.owner = None
-    if state == 'owned': e.native.owner = e.native.application
     if state == 'disabled': e.enabled[0] = False
     if state == 'not_needed': e.needed[0] = False
     e.router.prepare()
@@ -1145,6 +1146,32 @@ def test_a_pause_from_an_earlier_run_is_explained_once_and_never_claims(env, sta
         relaunch(e)
     assert e.native.requests == []
     assert e.error.call_args_list == ([((PAUSED,),)] if notice else [])
+
+
+@pytest.mark.parametrize('owner, notices', [('claude', []), ('other', [OWNERSHIP_LOST])])
+@pytest.mark.parametrize('start', ['paused_in_an_earlier_run', 'claim_reported_failed_but_applied'])
+def test_links_openswap_holds_leave_no_pause_so_a_later_takeover_is_handled(env, start, owner, notices):
+    e = env
+    if start == 'paused_in_an_earlier_run':
+        e.native.pause(True)
+        e.native.owner = e.native.application
+        e.router.prepare()
+    else:
+        e.router.prepare()
+        e.now[0] += 3
+        e.router.poll()
+        e.native.owner = e.native.application
+        e.native.respond(False)
+    e.now[0] += 3
+    e.router.poll()
+    assert not e.native.paused()
+    requests = len(e.native.requests)
+    e.native.launched()
+    e.native.owner = e.native.saved if owner == 'claude' else OTHER
+    e.now[0] += 3
+    e.router.poll()
+    assert len(e.native.requests) == requests + (owner == 'claude')
+    assert [args[0] for args, _ in e.error.call_args_list] == notices
 
 
 @pytest.mark.parametrize('start', [{1}, {1, 2}])

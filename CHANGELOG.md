@@ -15,7 +15,7 @@ opensoft.me/swap/changelog shows this file.
 
 ### Fixed
 
-- With more than one Claude Desktop profile open, sign-ins and app connections keep returning to the profile you choose. Before, opening a profile took Claude links away from OpenSwap and paused automatic sign-in until you chose Reconnect sign-in. A pause left from before this update clears by itself.
+- With more than one Claude Desktop profile open, sign-ins and app connections keep returning to the profile you choose. Before, opening a profile took Claude links away from OpenSwap and paused automatic sign-in until you chose Reconnect sign-in. A pause left from before this update clears by itself, as does any pause left in place while OpenSwap holds the links, so a later takeover is claimed back or reported again.
 - A Claude Code session waiting for a typed reply from your phone or watch still takes one after OpenSwap's worker restarts when, around the restart, the session briefly showed another state without a new turn, for example a background agent's permission prompt, or when the worker stopped unexpectedly just as the session finished its turn. Before, it took none until your next turn at the Mac.
 - If OpenSwap quits partway through removing a Claude Desktop profile, choosing Remove… again now finishes the job. Before, the profile's shortcut and Dock icon could stay behind.
 - Removing a profile whose files were already gone no longer says they are in the Trash.

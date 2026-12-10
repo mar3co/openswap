@@ -112,11 +112,13 @@ after each Claude launch, or at the 30-second check if a slow start registers
 later. A link that arrives in between reaches whichever Claude instance macOS
 picks. If an app other than Claude takes the links, or macOS refuses or you
 decline OpenSwap's request, OpenSwap says so and pauses instead of asking again
-on every Claude launch. Choose **Reconnect sign-in…** to claim them again. While
-a profile needs links and OpenSwap does not hold them, a pause is explained once
-per run, and again when a second Claude profile opens, because a sign-in or app
-connection can then reach the wrong profile. Reconnect sign-in waits for an unreadable profile list and claims
-once it can be read, or says that automatic sign-in could not be set up.
+on every Claude launch. Choose **Reconnect sign-in…** to claim them again. A
+pause also clears by itself whenever OpenSwap's check finds it holding the
+links, for example after OpenSwap restarts. While a profile needs links and
+OpenSwap does not hold them, a pause is explained once per run, and again when a
+second Claude profile opens, because a sign-in or app connection can then reach
+the wrong profile. Reconnect sign-in waits for an unreadable profile list and
+claims once it can be read, or says that automatic sign-in could not be set up.
 
 Sign-in link setup and Reconnect outcomes are recorded in `openswap.log` in
 OpenSwap's data folder (`~/Library/Application Support/OpenSwap` on macOS).
