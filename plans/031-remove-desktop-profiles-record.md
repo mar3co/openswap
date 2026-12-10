@@ -267,3 +267,32 @@ plan's test plan is still open.
   none. The test got the same POSIX-only skip the attention test modules
   use; the other new tests ran on Windows. A one-line test marker, so no
   review seat.
+- #304 merged as 693ac881 once all three checks passed on the rebased
+  commit. A merge before the checks finished needed an admin bypass, which
+  the app's permission check refused; the owner chose to wait instead.
+
+### Issue #303 follow-ups (2026-12-09)
+
+- Owner's request: "fix the issues in #303 too". Done inline by the lead
+  agent rather than by an implementer: four small items, about 30 changed
+  lines.
+- The save-failure error now carries the shortcut and Dock warnings, as
+  separate paragraphs after "Choose Remove again to finish." A Dock refresh
+  failure is otherwise lost for good, since Remove again finds no tile to
+  unpin. The docstring no longer says Remove again finishes whatever is
+  left: a Remove killed between the Dock write and its refresh is not
+  finished by it.
+- Minors: the rename stub uses `fail_once`; the recreate test turns notices
+  on so `reconcile` runs its install branch; the menu builds its summary
+  line beside `body`.
+- New test pins the warnings in the error for a launcher failure and a Dock
+  refresh failure; it fails on main's code. `uv run pytest`: 8486 passed,
+  13 skipped.
+- One cold seat on Opus (diff under 150 lines): no Critical or Important.
+  Its clean verdict was checked against the code: the menu shows the error
+  in a modal alert (`menubar._show_error`), and nothing parses the message.
+  One Minor, the docstring's "since" clause attached to the wrong claim,
+  fixed in the same commit. No pre-dispatch ruling check: no dispatch, and
+  no ruling on money or entitlement.
+- No changelog line: the Unreleased entry already covers Remove again, and
+  this only adds what to do to an error that needs two rare failures at once.

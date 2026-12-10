@@ -42,8 +42,9 @@ def remove_profile(store: DesktopProfiles, identifier: str, *, app) -> dict:
     Nothing changes until its Claude is confirmed closed and its Code login is
     confirmed gone from the Keychain. Its launcher and Dock tile go after its
     files are in the Trash and before its row, so a Remove that is refused or
-    interrupted keeps the row, and Remove again finishes whatever is left.
-    Launcher and Dock trouble only adds a warning to the result.
+    interrupted keeps the row and can be chosen again. Launcher and Dock
+    trouble only adds a warning. A failed save's error carries it too, since
+    Remove again may not see that trouble.
     """
     with store.lock():
         if UpdateJournal().read() is not None:
@@ -80,8 +81,8 @@ def remove_profile(store: DesktopProfiles, identifier: str, *, app) -> dict:
             except (ClaudeSwitchError, OSError) as exc:
                 done = ("Its files are in the Trash and its Claude Code sign-in was removed."
                         if trashed else "Its Claude Code sign-in was removed.")
-                raise ClaudeDesktopError(f"Could not finish removing {profile.name} ({_reason(exc)}). {done} "
-                                         "Choose Remove again to finish.") from exc
+                message = f"Could not finish removing {profile.name} ({_reason(exc)}). {done} Choose Remove again to finish."
+                raise ClaudeDesktopError("\n\n".join([message, *warnings])) from exc
         finally:
             launch.release()
         # The profile is already removed; a lock file left behind is harmless.

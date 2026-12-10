@@ -1042,9 +1042,13 @@ class ClaudeDesktopMenu:
             return
         if result.get("state") == "removed":
             name = result["profile"]["name"]
-            body = f"{name}'s files are in the Trash." if result["trashed"] else f"{name} was removed."
+            if result["trashed"]:
+                body = f"{name}'s files are in the Trash."
+                summary = f"Profile removed. {body}"
+            else:
+                body = summary = f"{name} was removed."
             if result["warnings"]:
-                self.show_status("\n\n".join([f"Profile removed. {body}" if result["trashed"] else body, *result["warnings"]]))
+                self.show_status("\n\n".join([summary, *result["warnings"]]))
             else:
                 self._notify("Profile removed", body)
             return
