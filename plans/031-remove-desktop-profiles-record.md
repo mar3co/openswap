@@ -226,3 +226,44 @@ plan's test plan is still open.
   keeping both sides, with New before Fixed as in earlier releases. No
   conflict review seat: the hunk is changelog text with no code. The full
   suite ran again on the rebased tree before the merge.
+- Merged as #292 (squash 6333eef1) after CI passed on the rebased head.
+  The build branch was deleted.
+
+### Issue #290 follow-ups (2026-12-09)
+
+- The owner asked for every item in #290 to be fixed. The fix went on its
+  own branch, `claude/290-remove-followups`, stacked on #292 and rebased
+  onto main after that merged. Same Opus implementer (about 180k of the
+  400k threshold). The pre-dispatch ruling check was skipped: no ruling
+  touches money or entitlement.
+- One commit ("Finish profile removal cleanup before its row goes"; 7
+  files, +132 −73). `uv run pytest`: 8480 passed, 13 skipped.
+  - The launcher and Dock cleanup now runs under the locks before the row
+    is saved away.
+  - The Trash is claimed only when this call moved something: "<name> was
+    removed." otherwise.
+  - The save-failure message no longer names the Trash item, and reasons
+    lose a trailing period.
+  - `log_failure` moved to `logging_config` and is shared with the links
+    module; the new log lines carry no paths or names.
+  - The recreate test now runs attention's `apply` and `reconcile`.
+  - The docs list `.remove-<id>/`.
+- One cold seat on Opus: no Critical findings. One Important, low reach:
+  warnings are lost when the save fails after the cleanup. It needs a
+  failed Dock refresh or launcher delete plus a failed save in the same
+  Remove. Three Minors (test and structure polish). All are in code this
+  round added, and the Important fails the reach test, so the loop stops
+  here: all four are filed as mar3co/openswap#303.
+
+- Before the PR opened, main gained the 0.4.7 release (#301), which
+  shipped Remove. The branch was rebased onto it without conflicts, and the
+  commit added two Fixed lines under Unreleased in CHANGELOG.md, since
+  these fixes now change released behavior. That commit is copy only,
+  describing behavior the cold seat already reviewed, so it got no review
+  seat. Gate: `tests/test_release_notes.py` plus the full suite.
+- #304's test-windows run failed on one test:
+  `test_session_notice_hooks_never_recreate_a_removed_profiles_folder` now
+  runs attention's real writer, which calls `os.fchmod`, and Windows has
+  none. The test got the same POSIX-only skip the attention test modules
+  use; the other new tests ran on Windows. A one-line test marker, so no
+  review seat.

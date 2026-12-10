@@ -500,6 +500,10 @@ Separate profile data lives in `~/Library/Application Support/OpenSwap Claude De
   authorization, removed with their temporary Keychain entries when the login
   worker finishes. If the Keychain entry can't be confirmed deleted, the folder
   is emptied and kept so a later start can finish the cleanup. Saved Code credentials use OpenSwap's existing account store.
+- `.remove-<id>/`: holds a profile's files, as `Claude profile <name>`, when
+  a Remove stopped before the Trash took them. Choose Remove again to move
+  them to the Trash. Restore doesn't look here: a profile restored instead
+  says its data is missing.
 
 Default has only a registry entry here. Its original Claude-owned folder is
 never moved, recreated, chmodded or deleted by OpenSwap.

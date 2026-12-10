@@ -1041,11 +1041,12 @@ class ClaudeDesktopMenu:
             self.refresh_status()
             return
         if result.get("state") == "removed":
-            trashed = f"{result['profile']['name']}'s files are in the Trash."
+            name = result["profile"]["name"]
+            body = f"{name}'s files are in the Trash." if result["trashed"] else f"{name} was removed."
             if result["warnings"]:
-                self.show_status("\n\n".join([f"Profile removed. {trashed}", *result["warnings"]]))
+                self.show_status("\n\n".join([f"Profile removed. {body}" if result["trashed"] else body, *result["warnings"]]))
             else:
-                self._notify("Profile removed", trashed)
+                self._notify("Profile removed", body)
             return
         if result.get("state") == "already_opening":
             self._notify("Claude is still starting", f"{result['profile']['name']} · Open it again in a moment.")

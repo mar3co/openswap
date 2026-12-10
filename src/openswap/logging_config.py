@@ -62,3 +62,25 @@ def setup_logging(log_dir: Path, debug: bool = False) -> logging.Logger:
         logger.addHandler(console_handler)
 
     return logger
+
+
+def log_failure(area: str, stage: str, error: BaseException | None = None) -> None:
+    """Log a fixed area and stage plus exception type, errno and code locations only.
+
+    No exception text, source lines, locals, paths supplied by an exception,
+    or chained exceptions: those can contain sign-in links, credentials, the
+    home folder or a profile's name.
+    """
+    detail = ""
+    if error is not None:
+        detail = f" exception={type(error).__name__}"
+        if isinstance(error, OSError) and isinstance(error.errno, int):
+            detail += f" errno={error.errno}"
+        frames, tb = [], error.__traceback__
+        while tb is not None:
+            code = tb.tb_frame.f_code
+            frames.append(f"{Path(code.co_filename).name}:{tb.tb_lineno}:{code.co_name}")
+            tb = tb.tb_next
+        if frames:
+            detail += " locations=" + ",".join(frames[-8:])
+    logging.getLogger("openswap").warning("%s: %s%s", area, stage, detail)

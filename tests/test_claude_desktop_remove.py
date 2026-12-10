@@ -17,8 +17,6 @@ from openswap import attention, fsutil, macos_keychain
 from openswap import claude_desktop as cd
 from openswap import claude_desktop_menu as ui
 from openswap import claude_desktop_remove as cr
-from openswap.claude_desktop_code import DesktopCodeConnector
-from openswap.claude_desktop_monitor import ProfileIdentityMonitor
 from openswap.claude_desktop_update import UpdateJournal
 from openswap.exceptions import LockError, TrashError
 from openswap.menubar_display import desktop_profile_actions
@@ -86,6 +84,19 @@ def remove(m):
     return cr.remove_profile(m.store, m.work.id, app=m.app)
 
 
+def fail_once(real, error):
+    """``real``, raising ``error`` the first time it is called."""
+    calls = []
+
+    def call(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            raise error
+        return real(*args)
+
+    return call
+
+
 @pytest.mark.parametrize("login", ["signed in", "never signed in"])
 def test_removal_trashes_the_folder_under_its_name_and_takes_only_its_own_login_launcher_and_tiles(mac, login):
     m = mac
@@ -95,7 +106,7 @@ def test_removal_trashes_the_folder_under_its_name_and_takes_only_its_own_login_
     # Another profile being open never blocks removing this one.
     m.app.run.return_value.stdout = f"42 {m.app.binary} --user-data-dir={m.store.paths(m.other)[0]}\n"
     before = copy.deepcopy(m.dock.apps)
-    assert remove(m) == {"state": "removed", "profile": asdict(m.work), "warnings": []}
+    assert remove(m) == {"state": "removed", "profile": asdict(m.work), "trashed": True, "warnings": []}
     assert [p.id for p in m.store.list(include_archived=True)] == [m.other.id]
     assert (m.trash / "Claude profile Work" / "desktop" / "conversation").read_text() == "kept"
     assert (m.trash / "Claude profile Work" / "code").is_dir()
@@ -111,15 +122,19 @@ def test_removal_trashes_the_folder_under_its_name_and_takes_only_its_own_login_
     assert plistlib.loads(backup.read_bytes())["persistent-apps"] == before
 
 
-def test_nothing_recreates_a_removed_profiles_folder(mac, tmp_path):
+@pytest.mark.skipif(os.name != "posix", reason="the worker and its hooks are POSIX-only")
+def test_session_notice_hooks_never_recreate_a_removed_profiles_folder(mac, tmp_path, monkeypatch):
     m = mac
-    monitor = ProfileIdentityMonitor(m.store, detector=Mock(denied=False), observe=Mock(return_value=None),
-                                     stamp=Mock(return_value=1))
-    connector = DesktopCodeConnector(m.store, Mock(), resolve_binary=lambda: None)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    monkeypatch.setattr(attention, "program", lambda: "/Applications/OpenSwap.app/Contents/MacOS/openswap")
+    backups = tmp_path / "backups"
+    hooks = m.store.paths(m.work)[1] / "settings.json"
+    attention.apply(backups, True)
+    assert hooks.is_file()  # installed while archived, and recorded for a later removal
     remove(m)
-    monitor.poll(enabled=True)
-    connector.poll(enabled=True)
-    attention.config_homes(tmp_path / "backups")
+    attention.apply(backups, True)
+    attention.reconcile(backups)
+    attention.apply(backups, False)
     assert not (m.store.root / m.work.id).exists()
 
 
@@ -198,7 +213,7 @@ def test_a_folder_the_trash_refuses_stays_with_its_row_and_remove_again_finishes
     m = mac
     if failure == "trash refused":
         def refuse(path):
-            raise TrashError(path, "Operation not permitted")
+            raise TrashError(path, "Operation not permitted.")
 
         m.moved.side_effect = refuse
     else:
@@ -228,35 +243,68 @@ def test_a_folder_the_trash_refuses_stays_with_its_row_and_remove_again_finishes
     assert [p.id for p in m.store.list(include_archived=True)] == [m.other.id]
 
 
-@pytest.mark.parametrize("folder", ["moved now", "already gone"])
-def test_a_registry_that_cannot_be_saved_says_what_was_done_and_remove_again_finishes(mac, monkeypatch, folder):
+@pytest.mark.parametrize("folder, error, reason", [
+    ("moved now", OSError(28, "No space left on device"), "No space left on device"),
+    ("already gone", cd.ClaudeDesktopError("A Claude Desktop profile path is not a plain file or directory."),
+     "A Claude Desktop profile path is not a plain file or directory"),
+])
+def test_a_registry_that_cannot_be_saved_says_what_was_done_and_remove_again_finishes(mac, monkeypatch, folder,
+                                                                                        error, reason):
     m = mac
     if folder == "already gone":
         shutil.rmtree(m.store.root / m.work.id)  # an earlier Remove moved it, or the owner deleted it
-    save, saves = m.store.save, []
-
-    def fail_once(rows):
-        saves.append(rows)
-        if len(saves) == 1:
-            raise OSError(28, "No space left on device")
-        save(rows)
-
-    monkeypatch.setattr(m.store, "save", fail_once)
+    monkeypatch.setattr(m.store, "save", fail_once(m.store.save, error))
     with pytest.raises(cd.ClaudeDesktopError) as caught:
         remove(m)
     assert str(caught.value) == (
-        "Could not finish removing Work (No space left on device). "
-        + ("Its files are in the Trash as “Claude profile Work” and its Claude Code sign-in was removed. "
+        f"Could not finish removing Work ({reason}). "
+        + ("Its files are in the Trash and its Claude Code sign-in was removed. "
            if folder == "moved now" else "Its Claude Code sign-in was removed. ")
         + "Choose Remove again to finish.")
     assert (m.trash / "Claude profile Work").is_dir() is (folder == "moved now")
     assert m.item not in m.keychain.data and not (m.store.root / m.work.id).exists()
     assert m.store.get(m.work.id, include_archived=True).archived
-    assert m.launchers["work"].is_dir() and len(m.dock.apps) == 4
-    assert remove(m)["warnings"] == []
+    assert not m.launchers["work"].exists() and len(m.dock.apps) == 2
+    assert remove(m) == {"state": "removed", "profile": asdict(m.work), "trashed": False, "warnings": []}
     assert m.moved.call_count == (1 if folder == "moved now" else 0)
     assert [p.id for p in m.store.list(include_archived=True)] == [m.other.id]
-    assert not m.launchers["work"].exists() and len(m.dock.apps) == 2
+
+
+@pytest.mark.parametrize("stage", ["Dock", "registry"])
+def test_a_remove_killed_before_its_row_goes_is_finished_by_remove_again(mac, monkeypatch, stage):
+    m = mac
+    if stage == "Dock":
+        m.dock.write = fail_once(m.dock.write, SystemExit())
+    else:
+        monkeypatch.setattr(m.store, "save", fail_once(m.store.save, SystemExit()))
+    with pytest.raises(SystemExit):
+        remove(m)
+    assert m.store.get(m.work.id, include_archived=True).archived
+    assert (m.trash / "Claude profile Work").is_dir() and not m.launchers["work"].exists()
+    assert len(m.dock.apps) == (4 if stage == "Dock" else 2)
+    assert remove(m)["warnings"] == []
+    assert [p.id for p in m.store.list(include_archived=True)] == [m.other.id]
+    assert len(m.dock.apps) == 2 and m.moved.call_count == 1
+
+
+@pytest.mark.parametrize("where", ["menu", "menu with a warning", "terminal"])
+def test_with_nothing_to_move_removal_makes_no_trash_claim(mac, capsys, where):
+    m = mac
+    shutil.rmtree(m.store.root / m.work.id)  # the owner deleted it
+    if where == "menu with a warning":
+        m.dock.managed.return_value = True
+    if where == "terminal":
+        assert cd.main(["remove", "Work", "--yes"]) == 0
+        assert capsys.readouterr().out.splitlines() == ["Profile removed."]
+    else:
+        m.menu.perform("remove", m.work.id)
+        m.menu.poll()
+        if where == "menu":
+            m.menu.notify.assert_called_once_with("Profile removed", "Work was removed.")
+        else:
+            m.menu.show_status.assert_called_once_with(f"Work was removed.\n\n{cr.DOCK_WARNING}")
+            m.menu.notify.assert_not_called()
+    assert m.moved.call_count == 0 and m.store.list(include_archived=True) == [m.other]
 
 
 @pytest.mark.parametrize("interruption", ["killed before the Trash", "Trash refused and the folder can't go back"])
@@ -408,7 +456,8 @@ def test_cli_needs_yes_for_json_or_outside_a_terminal(mac, monkeypatch, capsys):
     m.dock.managed.return_value = True
     assert cd.main(["remove", m.work.id, "--yes", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
-    assert data == {"ok": True, "state": "removed", "profile": asdict(m.work), "warnings": [cr.DOCK_WARNING]}
+    assert data == {"ok": True, "state": "removed", "profile": asdict(m.work), "trashed": True,
+                    "warnings": [cr.DOCK_WARNING]}
     assert m.store.list(include_archived=True) == [m.other]
 
 
