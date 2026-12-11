@@ -7868,14 +7868,17 @@ class TestProvenanceGuard:
             )
         assert got == kind
 
-    def test_a_login_only_other_slots_sharing_its_account_could_own_is_alien(
-        self, temp_home, mock_claude_config, sample_sequence_data,
+    @pytest.mark.parametrize("slot_3_org, kind", [
+        ("org-team", ("foreign", "3")), ("", ("alien", None))])
+    def test_a_login_only_other_slots_sharing_its_account_could_own_is_not_the_outgoing_slots(
+        self, temp_home, mock_claude_config, sample_sequence_data, slot_3_org, kind,
     ):
-        """A team login that an org-less team record and the team's own record
-        could both own is not the outgoing personal slot's: it is set aside and
-        the slot restored, not left in place as undecidable (#315)."""
+        """A team login that two team records could own is not the outgoing
+        personal slot's, so it is set aside and the slot restored, not left in
+        place as undecidable (#315). The record holding the login's
+        organization is named as its owner."""
         sample_sequence_data["accounts"]["3"] = {"email": "test@example.com"}
-        for num, org in (("1", "org-p"), ("2", ""), ("3", "org-team")):
+        for num, org in (("1", "org-p"), ("2", ""), ("3", slot_3_org)):
             sample_sequence_data["accounts"][num].update(uuid="uuid-1", organizationUuid=org)
         switcher, _, _ = self._setup_two_accounts(temp_home, sample_sequence_data)
         backups = {"1": _login("rt-1", "max"), "2": _login("rt-2", "team"), "3": _login("rt-3", "team")}
@@ -7889,7 +7892,7 @@ class TestProvenanceGuard:
                 "1", "test@example.com", live,
                 {"live": live, "resolved": resolved}, switcher._get_sequence_data(),
             )
-        assert got == ("alien", None)
+        assert got == kind
 
     @pytest.mark.parametrize("current", ["1", "2"])
     def test_duplicate_records_of_one_personal_account_keep_their_own_rotations(
@@ -7977,7 +7980,10 @@ class TestProvenanceGuard:
                 assert "left in place" in out.out + out.err
         else:
             assert len(switcher.list_unclaimed_credentials()) == 1
-            assert any("couldn't tell" in w for w in result["warnings"])
+            assert any(
+                "couldn't tell" in w and "openswap add --slot 1" in w
+                for w in result["warnings"]
+            )
 
     def test_foreign_attribution_survives_missing_email(
         self, temp_home, mock_claude_config, sample_sequence_data,

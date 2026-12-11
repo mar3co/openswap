@@ -1912,6 +1912,13 @@ class SwitchMixin:
                 return ("own-rotated", None)
             if len(owners) > 1 and current_account in owners:
                 return ("ambiguous", None)
+            if len(owners) > 1 and r_org:
+                # An org-less sibling may be a duplicate record, but the
+                # login is the account recording its organization either way.
+                owners = [
+                    n for n in owners
+                    if data["accounts"][n].get("organizationUuid") == r_org
+                ]
             if len(owners) != 1:
                 return ("alien", None)
             slot = owners[0]

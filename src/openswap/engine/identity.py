@@ -383,10 +383,10 @@ class IdentityMixin:
         organization owns the login outright. When another slot shares the
         uuid and a candidate records no organization or the answer has none,
         candidates whose saved login is on another kind of plan than this
-        login are ruled out. Candidates
-        left in one organization (recording the same one, or all on personal
-        plans like this login, since an account has one personal
-        organization) are one owner, ``prefer`` when among them.
+        login are ruled out. Candidates left in one organization (recording
+        the same one, or all on personal plans like this login, since an
+        account has one personal organization) are one owner, ``prefer``
+        when among them.
         """
         accounts = data.get("accounts", {})
         orgs = {
