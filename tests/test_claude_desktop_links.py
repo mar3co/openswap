@@ -13,6 +13,7 @@ from tests.test_claude_desktop_signin import GOOGLE, MAGIC, SSO
 
 OPENSWAP, CLAUDE = Path('/Applications/OpenSwap.app'), Path('/Applications/Claude.app')
 OTHER = Path('/Applications/Existing Router.app')
+TAKEN = OWNERSHIP_LOST.format(app='Existing Router')
 
 
 class Native:
@@ -43,15 +44,22 @@ class Native:
 @pytest.fixture
 def env(tmp_path):
     now, enabled, needed = [0.0], [True], [True]
-    error, received = Mock(), Mock()
+    error, received, offers, click = Mock(), Mock(), [], [False]
+
+    def show_error(message, reconnect=None):
+        offers.append(reconnect)
+        error(message)
+        if reconnect and click[0]:
+            reconnect()
+
     router = DesktopSignInLinks(enabled=lambda: enabled[0], needed=lambda: needed[0],
-        receive_signin=received, show_error=error, native_factory=Native, clock=lambda: now[0])
+        receive_signin=received, show_error=show_error, native_factory=Native, clock=lambda: now[0])
     # The previous handler must exist on disk for a handback to be attempted.
     claude = tmp_path / 'Claude.app'
     claude.mkdir()
     router.native.owner = router.native.saved = claude
     return SimpleNamespace(router=router, native=router.native, now=now, enabled=enabled,
-                           needed=needed, error=error, received=received)
+                           needed=needed, error=error, received=received, offers=offers, click=click)
 
 
 def claim(e):
@@ -772,6 +780,7 @@ def test_registration_failure_is_explained_without_mislabeling_permission(env):
     e.now[0] += 3
     e.router.poll()
     e.error.assert_called_once_with('Move OpenSwap to Applications')
+    assert e.offers == [None]
     assert not e.router.changing
     assert e.native.paused()
     e.router.poll()
@@ -955,12 +964,13 @@ def test_a_handler_taken_after_it_was_held_is_claimed_back_only_from_claude_or_o
 
 
 @pytest.mark.parametrize('current, held, reconnecting, paused, step', [
-    (None, True, False, False, 'lost'),
+    (None, True, False, False, 'claim'),
+    (OTHER, True, False, False, 'lost'),
     (None, True, True, False, 'claim'),
     (None, True, False, True, 'notice'),
     (None, None, False, False, 'claim'),
     (CLAUDE, True, False, False, 'claim')])
-def test_an_unknown_owner_with_no_ownership_check_left_is_lost(current, held, reconnecting, paused, step):
+def test_the_last_ownership_check_claims_back_an_unknown_owner_and_reports_another_app(current, held, reconnecting, paused, step):
     assert claim_step(current=current, application=OPENSWAP, claude=current == CLAUDE, held=held,
                       reconnecting=reconnecting, paused=paused, noticed=False, shared=False, pending=False) == step
 
@@ -989,7 +999,7 @@ def test_a_handler_another_app_takes_is_reported_once_and_only_reconnect_claims_
         e.router.poll()
     requests = len(e.native.requests)
     take_over(e)
-    e.error.assert_called_once_with(OWNERSHIP_LOST)
+    e.error.assert_called_once_with(TAKEN)
     for _ in range(3):
         relaunch(e)
     assert len(e.native.requests) == requests
@@ -1017,8 +1027,7 @@ def test_a_declined_claim_reports_only_the_claim_failure(env):
     e.router.poll()
     e.native.respond(False)
     take_over(e)
-    e.error.assert_called_once()
-    assert e.error.call_args.args[0] != OWNERSHIP_LOST
+    e.error.assert_called_once_with(PAUSED)
 
 
 @pytest.mark.parametrize('state', ['claim_pending', 'disabled', 'not_needed', 'quitting'])
@@ -1038,7 +1047,7 @@ def test_no_loss_check_while_the_handler_is_in_flux_or_unneeded(env, state):
     e.native.owner = OTHER
     e.now[0] += OWNERSHIP_CHECK
     e.router.poll()
-    assert OWNERSHIP_LOST not in [call.args[0] for call in e.error.call_args_list]
+    assert TAKEN not in [call.args[0] for call in e.error.call_args_list]
 
 
 def test_a_failed_reconnect_claim_shows_only_its_own_error(env):
@@ -1075,13 +1084,13 @@ def test_a_loss_check_that_cannot_run_yet_waits_and_then_reports(env, obstacle):
     else:
         del e.native.current
     e.router.poll()
-    e.error.assert_called_once_with(OWNERSHIP_LOST)
+    e.error.assert_called_once_with(TAKEN)
     assert len(e.native.requests) == 1
 
 
 @pytest.mark.parametrize('owner, requests, notice', [
-    ('claude', 2, False), ('other', 1, True), ('openswap', 1, False), ('never', 1, True)])
-def test_an_unknown_owner_after_holding_waits_then_counts_as_lost(env, owner, requests, notice):
+    ('claude', 2, None), ('other', 1, TAKEN), ('openswap', 1, None), ('never', 2, None)])
+def test_an_unknown_owner_after_holding_waits_then_is_claimed_back_or_reported(env, owner, requests, notice):
     e = env
     claim(e)
     e.native.owner = None
@@ -1101,10 +1110,58 @@ def test_an_unknown_owner_after_holding_waits_then_counts_as_lost(env, owner, re
         e.now[0] += 1
     e.router.poll()
     assert len(e.native.requests) == requests
-    assert e.error.call_args_list == ([call(OWNERSHIP_LOST)] if notice else [])
+    assert e.error.call_args_list == ([call(notice)] if notice else [])
     assert e.router.verify_at is None
     if owner == 'never':
-        assert e.native.paused()
+        e.native.respond(True)
+        e.router.poll()
+        assert e.router.held and not e.native.paused()
+
+
+@pytest.mark.parametrize('cause, notice', [
+    ('taken', TAKEN), ('declined', PAUSED), ('unreadable', SETUP_FAILED), ('paused_earlier', PAUSED),
+    ('store_unreadable', SETUP_FAILED)])
+def test_reconnect_in_a_notice_claims_the_links_again(env, cause, notice):
+    e = env
+    e.click[0] = True
+    if cause == 'store_unreadable':
+        store = e.router.needed
+        e.router.needed = Mock(side_effect=OSError('registry unreadable'))
+        e.router.prepare(retry=True)
+        e.now[0] += RECHECK
+        e.router.poll()
+        e.router.needed = store
+    elif cause == 'taken':
+        claim(e)
+        take_over(e)
+    elif cause == 'paused_earlier':
+        e.native.pause(True)
+        e.router.prepare()
+        e.now[0] += 3
+        e.router.poll()
+    else:
+        if cause == 'unreadable':
+            e.native.current = Mock(side_effect=OSError('Launch Services unavailable'))
+        e.router.prepare()
+        e.now[0] += 3
+        e.router.poll()
+        if cause == 'declined':
+            e.native.respond(False)
+            e.router.poll()
+        else:
+            del e.native.current
+    e.error.assert_called_once_with(notice)
+    assert e.offers[0] is not None
+    requests = len(e.native.requests)
+    e.now[0] += RECHECK
+    e.router.poll()
+    e.now[0] += 3
+    e.router.poll()
+    assert len(e.native.requests) == requests + 1
+    e.native.respond(True)
+    e.router.poll()
+    assert e.router.held and not e.native.paused()
+    e.error.assert_called_once()
 
 
 def take_over_unnoticed(e):
@@ -1154,13 +1211,13 @@ def test_a_pause_after_a_reconnect_cancels_it_with_only_its_own_notice(env):
     store = e.router.needed
     e.router.needed = Mock(side_effect=OSError('registry unreadable'))
     e.router.prepare(retry=True)
-    e.router._lost()
+    e.router._lost(OTHER)
     e.router.needed = store
     e.now[0] += RECHECK
     e.router.poll()
     relaunch(e)
     assert len(e.native.requests) == 1
-    e.error.assert_called_once_with(OWNERSHIP_LOST)
+    e.error.assert_called_once_with(TAKEN)
 
 
 @pytest.mark.parametrize('state, notice', [
@@ -1180,7 +1237,7 @@ def test_a_pause_from_an_earlier_run_is_explained_once_and_never_claims(env, sta
     assert e.error.call_args_list == ([((PAUSED,),)] if notice else [])
 
 
-@pytest.mark.parametrize('owner, notices', [('claude', []), ('other', [OWNERSHIP_LOST])])
+@pytest.mark.parametrize('owner, notices', [('claude', []), ('other', [TAKEN])])
 @pytest.mark.parametrize('start', ['paused_in_an_earlier_run', 'claim_reported_failed_but_applied'])
 def test_links_openswap_holds_leave_no_pause_so_a_later_takeover_is_handled(env, start, owner, notices):
     e = env
@@ -1242,7 +1299,7 @@ def test_a_takeover_noticed_at_a_launch_is_not_explained_again_for_the_same_inst
     e.router.prepare()
     e.now[0] += 3
     e.router.poll()
-    e.error.assert_called_once_with(OWNERSHIP_LOST)
+    e.error.assert_called_once_with(TAKEN)
 
 
 @pytest.mark.parametrize(("link", "route"), [

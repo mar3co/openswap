@@ -43,14 +43,18 @@ RECHECK = 5
 # Long enough after a Claude launch for a slow cold start to register its scheme.
 OWNERSHIP_CHECK = 30
 # How long past the ownership check a handler macOS cannot name is waited out,
-# such as while an app is replaced, before the links count as lost.
+# such as while an app is replaced, before OpenSwap claims the links back.
 UNKNOWN_OWNER_WAIT = 120
 RESTORE_FAILED = "Could not restore Claude links. Open Claude once before signing in again."
 RESTORE_REINSTALL = "Could not restore Claude links. Open Claude once to restore its link handling, or reinstall Claude."
-OWNERSHIP_LOST = "Claude links no longer open in OpenSwap, so a sign-in may open the wrong profile. Choose Reconnect sign-in in the profile menu to fix it."
-PAUSED = "Automatic sign-in is paused. Choose Reconnect sign-in in the profile menu to allow OpenSwap to open Claude links."
-SHARED_PAUSED = "Automatic sign-in is paused, and more than one Claude profile is open, so a sign-in or app connection may open in the wrong profile. Choose Reconnect sign-in in the profile menu to fix it."
-SETUP_FAILED = "Could not set up automatic sign-in. Choose Reconnect sign-in in the profile menu to retry."
+RECONNECT_MENU = "click ••• next to a Claude profile in OpenSwap's Claude Desktop tab and choose Reconnect sign-in"
+LATER = f"Later, you can also {RECONNECT_MENU}."
+OWNERSHIP_LOST = ("Claude sign-ins and app connections from your browser now open in {app} instead of OpenSwap, "
+                  "so they may open in the wrong Claude profile. Choose Reconnect to fix it. " + LATER)
+PAUSED = "Automatic sign-in is paused. Choose Reconnect to let OpenSwap open Claude links again. " + LATER
+SHARED_PAUSED = ("Automatic sign-in is paused, and more than one Claude profile is open, so a sign-in or app connection "
+                 "may open in the wrong profile. Choose Reconnect to fix it. " + LATER)
+SETUP_FAILED = "Could not set up automatic sign-in. Choose Reconnect to try again. " + LATER
 
 
 def register_application(path):
@@ -194,8 +198,8 @@ def ownership_lost(*, held, ended, changing, needed, current, application, waite
     """True when a held handler was taken over while profiles still need it,
     False when there is nothing to report, None when the check cannot run yet.
 
-    An owner macOS cannot name is waited out until ``waited``, then counts as
-    taken. Only reports; the caller decides whether to ask for the handler back.
+    An owner macOS cannot name is waited out until ``waited``, then goes to the
+    claim check. Only reports; the caller decides whether to ask for the handler back.
     """
     if ended:
         return False
@@ -220,9 +224,10 @@ def claim_step(*, current, application, claude, held, reconnecting, paused, noti
 
     Claude registers its links at every launch, so a handler held in this
     process and taken by Claude (``claude``) is claimed back. Taken by another
-    app it is lost, and only Reconnect sign-in claims again; an unknown owner
-    waits while the ownership check is ``pending``, and with no check left it is
-    lost too. A pause never claims.
+    app it is lost, and only Reconnect sign-in claims again, since that app may
+    be a link router the user chose. An owner macOS can't name waits while the
+    ownership check is ``pending``, then is claimed back: no app holds the
+    links to contend for them. A pause never claims.
     It is explained once per run, and again when ``shared``: a second Claude
     instance opened since the last check, so a link can reach the wrong profile.
     """
@@ -231,7 +236,9 @@ def claim_step(*, current, application, claude, held, reconnecting, paused, noti
     if paused:
         return "notice" if shared or not noticed else "paused"
     if held and not reconnecting and not claude:
-        return "wait" if current is None and pending else "lost"
+        if current is None:
+            return "wait" if pending else "claim"
+        return "lost"
     return "claim"
 
 
@@ -339,7 +346,7 @@ class MacOSLinks:
             # URL binding. LSRegisterURL can return success in that case.
             _logger.warning("Claude sign-in links: handler_ineligible restoring=%s", restoring)
             if not restoring:
-                raise ClaudeDesktopError("Move OpenSwap to Applications, reopen it, then choose Reconnect sign-in in the profile menu.")
+                raise ClaudeDesktopError(f"Move OpenSwap to Applications, reopen it, then {RECONNECT_MENU}.")
             raise ClaudeDesktopError(RESTORE_REINSTALL)
         def answered(error):
             if error is not None:
@@ -461,9 +468,11 @@ class DesktopSignInLinks:
             if paused:
                 self.native.pause(False)
         elif step == "lost":
-            self._lost()
+            self._lost(current)
+        elif step == "notice" and shared:
+            self._notice(SHARED_PAUSED, "permission_paused_shared")
         elif step == "notice":
-            self._notice(SHARED_PAUSED if shared else PAUSED)
+            self._notice(PAUSED, "permission_paused")
         if step != "claim":
             return
         self.held = False
@@ -477,7 +486,7 @@ class DesktopSignInLinks:
         except ClaudeDesktopError as exc:
             log_failure("claim_request_failed", exc)
             self.changing = False
-            self._notice(str(exc))
+            self._notice(str(exc), "setup_failed", reconnect=False)
         except Exception as exc:
             log_failure("claim_request_failed", exc)
             self.completions.put(("claim", False))
@@ -544,7 +553,7 @@ class DesktopSignInLinks:
             if needed is None:
                 self.reconnecting = False
                 log_failure("reconnect_profile_store_unavailable")
-                self.show_error(SETUP_FAILED)
+                self.show_error(SETUP_FAILED, reconnect=self.reconnect)
                 return
             if needed:
                 self.launched()
@@ -570,7 +579,7 @@ class DesktopSignInLinks:
             self._hand_back()
 
     def _verify(self):
-        """Hand a takeover of the held handler to the claim check: claimed back from Claude, reported otherwise."""
+        """Hand a takeover of the held handler to the claim check, which claims it back or reports it."""
         enabled = self.enabled()
         lost = ownership_lost(held=self.held, ended=self.stopping or self.released or not enabled,
                               changing=self.changing or self.reconnecting,
@@ -588,21 +597,25 @@ class DesktopSignInLinks:
             self._claim()
         except Exception as exc:
             log_failure("setup_failed", exc)
-            self.show_error(SETUP_FAILED)
+            self.show_error(SETUP_FAILED, reconnect=self.reconnect)
 
-    def _lost(self):
+    def _lost(self, owner):
         self.held = False
         self.reconnecting = False
         self.native.pause(True)
-        self._notice(OWNERSHIP_LOST)
+        self._notice(OWNERSHIP_LOST.format(app=owner.stem), "handler_ownership_lost")
 
-    def _notice(self, message):
+    def reconnect(self):
+        self.prepare(retry=True)
+
+    def _notice(self, message, reason, *, reconnect=True):
         self.noticed = True
         self.last_instances = self.native.instances()
-        reason = {PAUSED: "permission_paused", SHARED_PAUSED: "permission_paused_shared",
-                  OWNERSHIP_LOST: "handler_ownership_lost"}.get(message, "setup_failed")
         log_failure(reason)
-        self.show_error(message)
+        if reconnect:
+            self.show_error(message, reconnect=self.reconnect)
+        else:
+            self.show_error(message)
 
     def _sift(self, *, keep_callbacks):
         """Forward ordinary links now; callbacks expire, or all go when not kept.
@@ -662,7 +675,7 @@ class DesktopSignInLinks:
                 if self.stopping or not self.enabled():
                     self.restore()
                 elif not self.held:
-                    self._notice(PAUSED)
+                    self._notice(PAUSED, "permission_paused")
             else:
                 _logger.info("Claude sign-in links: restore_completed success=%s", ok)
                 if ok:

@@ -3213,8 +3213,11 @@ def run(switcher, codex=None) -> int:
 
             return choose_folder(title=title, message=message, close=close, run=self._dialog)
 
-        def _show_error(self, message: str):
-            self._alert(title="openswap", message=message)
+        def _show_error(self, message: str, reconnect=None):
+            if reconnect is None:
+                self._alert(title="openswap", message=message)
+            elif self._alert(title="Claude sign-in", message=message, ok="Reconnect", cancel="Not now") == 1:
+                reconnect()
 
         def _guard(self, fn):
             """Run a switcher action, surfacing ClaudeSwitchError via an alert."""
