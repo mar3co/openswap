@@ -44,11 +44,13 @@ class Native:
 @pytest.fixture
 def env(tmp_path):
     now, enabled, needed = [0.0], [True], [True]
-    error, received, offers = Mock(), Mock(), []
+    error, received, offers, click = Mock(), Mock(), [], [False]
 
     def show_error(message, reconnect=None):
         offers.append(reconnect)
         error(message)
+        if reconnect and click[0]:
+            reconnect()
 
     router = DesktopSignInLinks(enabled=lambda: enabled[0], needed=lambda: needed[0],
         receive_signin=received, show_error=show_error, native_factory=Native, clock=lambda: now[0])
@@ -57,7 +59,7 @@ def env(tmp_path):
     claude.mkdir()
     router.native.owner = router.native.saved = claude
     return SimpleNamespace(router=router, native=router.native, now=now, enabled=enabled,
-                           needed=needed, error=error, received=received, offers=offers)
+                           needed=needed, error=error, received=received, offers=offers, click=click)
 
 
 def claim(e):
@@ -968,7 +970,7 @@ def test_a_handler_taken_after_it_was_held_is_claimed_back_only_from_claude_or_o
     (None, True, False, True, 'notice'),
     (None, None, False, False, 'claim'),
     (CLAUDE, True, False, False, 'claim')])
-def test_an_unknown_owner_with_no_ownership_check_left_is_claimed_back(current, held, reconnecting, paused, step):
+def test_the_last_ownership_check_claims_back_an_unknown_owner_and_reports_another_app(current, held, reconnecting, paused, step):
     assert claim_step(current=current, application=OPENSWAP, claude=current == CLAUDE, held=held,
                       reconnecting=reconnecting, paused=paused, noticed=False, shared=False, pending=False) == step
 
@@ -1117,10 +1119,19 @@ def test_an_unknown_owner_after_holding_waits_then_is_claimed_back_or_reported(e
 
 
 @pytest.mark.parametrize('cause, notice', [
-    ('taken', TAKEN), ('declined', PAUSED), ('unreadable', SETUP_FAILED), ('paused_earlier', PAUSED)])
+    ('taken', TAKEN), ('declined', PAUSED), ('unreadable', SETUP_FAILED), ('paused_earlier', PAUSED),
+    ('store_unreadable', SETUP_FAILED)])
 def test_reconnect_in_a_notice_claims_the_links_again(env, cause, notice):
     e = env
-    if cause == 'taken':
+    e.click[0] = True
+    if cause == 'store_unreadable':
+        store = e.router.needed
+        e.router.needed = Mock(side_effect=OSError('registry unreadable'))
+        e.router.prepare(retry=True)
+        e.now[0] += RECHECK
+        e.router.poll()
+        e.router.needed = store
+    elif cause == 'taken':
         claim(e)
         take_over(e)
     elif cause == 'paused_earlier':
@@ -1140,9 +1151,10 @@ def test_reconnect_in_a_notice_claims_the_links_again(env, cause, notice):
         else:
             del e.native.current
     e.error.assert_called_once_with(notice)
+    assert e.offers[0] is not None
     requests = len(e.native.requests)
-    reconnect, = e.offers
-    reconnect()
+    e.now[0] += RECHECK
+    e.router.poll()
     e.now[0] += 3
     e.router.poll()
     assert len(e.native.requests) == requests + 1

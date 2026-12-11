@@ -43,7 +43,7 @@ RECHECK = 5
 # Long enough after a Claude launch for a slow cold start to register its scheme.
 OWNERSHIP_CHECK = 30
 # How long past the ownership check a handler macOS cannot name is waited out,
-# such as while an app is replaced, before the links count as lost.
+# such as while an app is replaced, before OpenSwap claims the links back.
 UNKNOWN_OWNER_WAIT = 120
 RESTORE_FAILED = "Could not restore Claude links. Open Claude once before signing in again."
 RESTORE_REINSTALL = "Could not restore Claude links. Open Claude once to restore its link handling, or reinstall Claude."
@@ -198,8 +198,8 @@ def ownership_lost(*, held, ended, changing, needed, current, application, waite
     """True when a held handler was taken over while profiles still need it,
     False when there is nothing to report, None when the check cannot run yet.
 
-    An owner macOS cannot name is waited out until ``waited``, then counts as
-    taken. Only reports; the caller decides whether to ask for the handler back.
+    An owner macOS cannot name is waited out until ``waited``, then goes to the
+    claim check. Only reports; the caller decides whether to ask for the handler back.
     """
     if ended:
         return False
@@ -579,7 +579,7 @@ class DesktopSignInLinks:
             self._hand_back()
 
     def _verify(self):
-        """Hand a takeover of the held handler to the claim check: claimed back from Claude, reported otherwise."""
+        """Hand a takeover of the held handler to the claim check, which claims it back or reports it."""
         enabled = self.enabled()
         lost = ownership_lost(held=self.held, ended=self.stopping or self.released or not enabled,
                               changing=self.changing or self.reconnecting,

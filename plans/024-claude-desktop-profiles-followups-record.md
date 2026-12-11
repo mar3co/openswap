@@ -393,5 +393,11 @@ Review dispositions (one cold seat, Opus; diff under 150 lines):
 
 Rulings (user, 2026-12-11, asked whether the notice could offer to relink and whether we do our best to prevent it), added to the same PR:
 - The notices that Reconnect sign-in fixes (links taken by another app, paused, paused while shared, setup failed) get a Reconnect button that does what the menu item does, without opening a profile. "Not now" leaves sign-in paused, and the notice still says where the menu item is for later.
-- When no app is set to open Claude links once the post-launch wait ends, OpenSwap takes them back without a notice, since no app is there to conflict with. A notice shows only if taking them back fails. This supersedes the 2026-12-09 rule that an owner macOS cannot name counts as lost.
+- When no app is set to open Claude links once the post-launch wait ends, OpenSwap takes them back without a notice, since no app is there to conflict with. A notice shows only if taking them back fails. This supersedes the 2026-12-09 rule that an owner macOS cannot name counts as lost, the #316 notice for it, and the "no longer come back through OpenSwap" wording above, which no notice uses now.
 - An app other than Claude that takes the links is still not overridden silently: it may be a link router the user chose, and both apps would keep taking the links from each other. Unchanged from 2026-12-09.
+
+Review dispositions for the Reconnect button and the quiet claim (cold and silent-failure seats, Opus). No Critical.
+- Cold, Important, fixed: the unreleased #316 changelog line still said OpenSwap pauses with a notice when no app holds the links. Reworded to the new behavior.
+- Both, Minor, adopted: three stale comments on the unknown-owner wait; the test fixture now chooses Reconnect inside the notice, as the app does, and covers the unreadable-profile-store notice; a test name.
+- Cold, Minor, not adopted: the "Move OpenSwap to Applications" notice keeps the app-wide "openswap" title, since it has no Reconnect action. Silent, Minor, not adopted: log lines telling a notice's Reconnect from the menu's, and an unknown owner's claim from a first claim; the outcome lines already show what happened.
+- Silent and cold, checked and clean: the button runs inside the modal after each caller has set its state, the timer can't run during the modal, no path makes a second request, and an unknown-owner claim that fails ends paused with one notice.
