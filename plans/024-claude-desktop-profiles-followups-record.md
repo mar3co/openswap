@@ -377,3 +377,16 @@ Final cold seat (Opus, on 6ed52ceb). No Critical.
 - Important, fixed: when only other slots could own the login, it was set aside as "does not match a managed account", though a team record matched it. main named that record (foreign, or foreign-synced with no safety copy when its backup already holds the login). Among the owners, the one recording the login's organization is now named, as main did: an org-less sibling may be a duplicate record, but the login is that account's either way. With no such record (two org-less team records), it stays "alien": still set aside and restored, with wording that says no account matches. Tracked in #318 rather than another round.
 - Minors adopted: the switch-away test checks the recovery sentence; the `_uuid_owners` docstring reflow; this record's claim about main; the changelog says the self-switch says so.
 - Convergence: the finding was in code the previous round added. Folded in without a further seat, since the fix restores main's attribution for this shape and the tests pin both owner shapes.
+
+## 2026-12-11: clearer sign-in link notices
+
+Branch `claude/signin-popup-copy`, cut from main after #316 merged.
+
+The user found the "Claude links no longer open in OpenSwap" notice unclear. It came from the installed 0.4.6: Claude Desktop's auto-update relaunched Claude, which re-registered itself for `claude://`, and 0.4.6 reports every takeover. #309 (merged, unreleased) already claims the links back silently after each Claude launch, per the 2026-12-09 ruling, so that case stops showing a notice once a release ships.
+
+Ruling (user, 2026-12-11): when another app takes the links, the notice names it. Text: "Claude sign-ins and app connections from your browser now open in {app} instead of OpenSwap, so they may open in the wrong Claude profile. To fix it, click ••• next to a Claude profile in OpenSwap's Claude Desktop tab and choose Reconnect sign-in." When macOS names no app, the first sentence says they "no longer come back through OpenSwap". The paused, shared-paused, setup-failed and "Move OpenSwap to Applications" notices point to the same ••• menu instead of "the profile menu". Log reasons are now passed explicitly rather than looked up by message text, which a formatted message can't match.
+
+Review dispositions (one cold seat, Opus; diff under 150 lines):
+- Important by the scale, no change: the app is named by its bundle's file name, so another copy of OpenSwap holding the links would read "now open in OpenSwap instead of OpenSwap". Unreachable: "lost" needs the links held in this process, and the shared `menubar.lock` keeps a second copy from running and claiming meanwhile. A copy that claims while this one is quit is claimed back silently at the next start, since `held` is unset in a new process.
+- Important by the scale, no change: if the popover fails to attach, there is no Claude Desktop tab to point to. Only on that error path; Reconnect is still in the native profile menu.
+- Minors adopted: the declined-claim test asserts the PAUSED notice exactly, and the set-handler error passes its log reason explicitly. Not adopted: tests pinning each log reason, which only the log reads.

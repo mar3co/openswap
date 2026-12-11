@@ -484,7 +484,7 @@ class DesktopSignInLinks:
         except ClaudeDesktopError as exc:
             log_failure("claim_request_failed", exc)
             self.changing = False
-            self._notice(str(exc))
+            self._notice(str(exc), "setup_failed")
         except Exception as exc:
             log_failure("claim_request_failed", exc)
             self.completions.put(("claim", False))
@@ -603,7 +603,7 @@ class DesktopSignInLinks:
         self.native.pause(True)
         self._notice(OWNERSHIP_TAKEN.format(app=owner.stem) if owner else OWNERSHIP_LOST, "handler_ownership_lost")
 
-    def _notice(self, message, reason="setup_failed"):
+    def _notice(self, message, reason):
         self.noticed = True
         self.last_instances = self.native.instances()
         log_failure(reason)

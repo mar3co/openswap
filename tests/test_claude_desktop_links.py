@@ -1018,8 +1018,7 @@ def test_a_declined_claim_reports_only_the_claim_failure(env):
     e.router.poll()
     e.native.respond(False)
     take_over(e)
-    e.error.assert_called_once()
-    assert e.error.call_args.args[0] not in (OWNERSHIP_LOST, TAKEN)
+    e.error.assert_called_once_with(PAUSED)
 
 
 @pytest.mark.parametrize('state', ['claim_pending', 'disabled', 'not_needed', 'quitting'])
