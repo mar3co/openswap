@@ -85,9 +85,9 @@ class Engine(
 
         # Definitive ownership verdicts for credential lineages, keyed by
         # _lineage_key (slot, caller email, stored email, org, uuid,
-        # refresh-lineage fingerprint — the full slot identity, so a slot
-        # re-created for a different account never inherits its
-        # predecessor's verdicts):
+        # refresh-lineage fingerprint, slots sharing the uuid — the full
+        # slot identity, so a slot re-created for a different account never
+        # inherits its predecessor's verdicts):
         # True when the profile oracle resolved the lineage to the slot's
         # identity (or we produced it ourselves with a refresh POST), False
         # when it resolved to a foreign identity. Probe failures and
@@ -98,7 +98,7 @@ class Engine(
         # a persistent drift state from re-probing the profile endpoint
         # every collect pass.
         self._probe_verdicts: dict[
-            tuple[str, str, str, str, str, str], bool
+            tuple[str, str, str, str, str, str, tuple[tuple[str, str], ...]], bool
         ] = {}
 
         # Run any pending one-time data migrations (e.g. relocating Windows

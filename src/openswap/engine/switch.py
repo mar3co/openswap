@@ -1763,7 +1763,7 @@ class SwitchMixin:
             result is not None
             and provenance is not None
             and not result["switched"]
-            and op.get("outgoing") not in (None, "unresolved")
+            and op.get("outgoing") not in (None, "unresolved", "ambiguous")
         ):
             to = result["to"]
             result["reason"] = "repaired"
@@ -1846,9 +1846,11 @@ class SwitchMixin:
           match without uuid confirmation), or any identity matching no
           managed slot whose uuid the outgoing slot's recorded uuid rules
           out (issue #313: Claude Code signed in as another account under a
-          config naming this slot), or one that several slots sharing the
-          outgoing slot's uuid could own and its plan can't tell apart
-          (#315). Preserved in a safety copy.
+          config naming this slot). Preserved in a safety copy.
+        - ``"ambiguous"``      — several slots sharing the outgoing slot's
+          uuid could own the login, and neither its organization nor its plan
+          tells them apart (#315). Preserved like ``"alien"`` on a switch to
+          another slot; a self-switch leaves everything in place.
         - ``"known-foreign"``  — the switch-time oracle failed, but a
           collect-pass probe in this process already condemned this exact
           lineage (a cached definitive verdict, revalidated against the
@@ -1908,9 +1910,10 @@ class SwitchMixin:
             )
             if owners == [current_account]:
                 return ("own-rotated", None)
-            if len(owners) != 1:
-                # No slot, or several the login's plan can't tell apart.
+            if not owners:
                 return ("alien", None)
+            if len(owners) > 1:
+                return ("ambiguous", None)
             slot = owners[0]
         else:
             slot = self._find_account_slot(data, r_email, r_org) if r_email else None
@@ -1940,8 +1943,8 @@ class SwitchMixin:
         if slot is None:
             # A positive "alien" needs a structurally complete identity —
             # email plus organization — matching nothing, or a uuid the
-            # outgoing slot's recorded one rules out (a uuid match with a
-            # compatible org returned own-rotated above). A partial identity
+            # outgoing slot's recorded one rules out (a uuid match was
+            # decided above). A partial identity
             # against a slot with no recorded uuid is indistinguishable from
             # schema drift and must fail open like any other oracle
             # degradation, not preserve-and-skip.
@@ -2468,7 +2471,14 @@ class SwitchMixin:
                     current_account, current_email, original_creds,
                     provenance, data,
                 )
-                if kind in ("foreign", "alien", "known-foreign"):
+                if kind == "ambiguous" and target_account == current_account:
+                    # Restoring the stored backup over a login that may be
+                    # this slot's own newer token could sign Claude Code out.
+                    return {
+                        "from": from_ref, "to": from_ref,
+                        "warnings": warnings_out, "outgoing": kind,
+                    }
+                if kind in ("foreign", "alien", "known-foreign", "ambiguous"):
                     # Positively not this slot's bytes: never into a slot;
                     # never silently destroyed. The safety copy (which raises
                     # on failure, aborting before the live store is
@@ -2485,6 +2495,13 @@ class SwitchMixin:
                             f"{foreign_slot} later cannot authenticate, log "
                             "in as it and run: openswap add --slot "
                             f"{foreign_slot}"
+                        )
+                    elif kind == "ambiguous":
+                        msg = (
+                            "OpenSwap couldn't tell which of your saved "
+                            "accounts the live login belongs to. It was "
+                            "preserved and not written into "
+                            f"Account-{current_account}."
                         )
                     elif kind == "known-foreign":
                         msg = (

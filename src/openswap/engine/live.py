@@ -292,7 +292,9 @@ class LiveMixin:
             str(slot): self._resolved_matches_slot_identity(str(slot), resolved, live)
             for slot in accounts
         }
-        owner = next((slot for slot, v in verdicts.items() if v), None)
+        owner = num if verdicts.get(num) else next(
+            (slot for slot, v in verdicts.items() if v), None
+        )
         if owner is None and None in verdicts.values():
             # A partial profile couldn't rule some slot in or out.
             return {"state": "unknown"}

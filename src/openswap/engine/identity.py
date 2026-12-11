@@ -318,8 +318,8 @@ class IdentityMixin:
         # across personal/org accounts (the reason _live_identity_matches
         # compares the org too). Affirm only an exact (email, org) match
         # with the resolved org structurally present; a missing resolved
-        # org is indistinguishable from a personal account, so it is
-        # unverifiable — never affirmative, never condemning. On a match,
+        # org can't be compared, so it is unverifiable — never
+        # affirmative, never condemning. On a match,
         # record the resolved uuid so future verdicts are uuid-positive.
         if r_email and r_email == own["email"]:
             if r_org is None:
@@ -337,13 +337,15 @@ class IdentityMixin:
 
     def _lineage_key(
         self, account_num: str, email: str, fingerprint: str
-    ) -> tuple[str, str, str, str, str, str]:
+    ) -> tuple[str, str, str, str, str, str, tuple[tuple[str, str], ...]]:
         """``_probe_verdicts`` key for a credential lineage, bound to the
         caller's account email AND the slot's full stored identity (email,
         org, uuid): a slot re-created for a different account — same
         number, same email across orgs, even an add-token record whose
         stored email changed while org and uuid stayed blank — must not
-        inherit verdicts issued for its predecessor. Any mismatch on any
+        inherit verdicts issued for its predecessor. The (slot, org) pairs of
+        other slots sharing its uuid are part of the key too, since they
+        decide which slot owns a login (#315). Any mismatch on any
         component makes the lookup MISS (conservative: re-probe). Built
         fresh at every consult; slot mutations hold the account FileLock,
         so a consult under that lock also revalidates the identity the
@@ -372,14 +374,18 @@ class IdentityMixin:
         self, data: dict, uuid: str, organization_uuid: str,
         credentials: str, prefer: str,
     ) -> list[str]:
-        """Slots a login resolved to (``uuid``, ``organization_uuid``) may belong to.
+        """Slots a login resolved to (``uuid``, ``organization_uuid``) may
+        belong to: none, one, or several when OpenSwap can't tell (#315).
 
-        Personal and organization slots of one account share its uuid
-        (#315). A slot recording the resolved organization owns the login
-        (``prefer`` first among duplicate records). Otherwise every slot with
-        no organization on one side or the other could own it, and several
-        are told apart only by the plan each login records; when the plan
-        can't single one out, all of them are returned.
+        Personal and organization slots of one account share its uuid. A slot
+        is a candidate when it records the resolved organization, records
+        none, or the answer has none; ``prefer`` recording the resolved
+        organization owns the login outright. When a candidate records no
+        organization or the answer has none, candidates whose saved login is
+        on another kind of plan than this login are ruled out. Candidates
+        left in one organization (recording the same one, or all on personal
+        plans like this login, since an account has one personal
+        organization) are one owner, ``prefer`` when among them.
         """
         accounts = data.get("accounts", {})
         orgs = {
@@ -387,21 +393,26 @@ class IdentityMixin:
             for num, acct in accounts.items()
             if (acct.get("uuid") or "").strip() == uuid
         }
-        exact = [n for n, org in orgs.items() if organization_uuid and org == organization_uuid]
-        if exact:
-            return [prefer if prefer in exact else exact[0]]
-        candidates = [n for n, org in orgs.items() if not organization_uuid or not org]
-        if len(candidates) < 2:
-            return candidates
-        plan = oauth.plan_kind(credentials)
-        plans = {
-            n: oauth.plan_kind(self._read_account_credentials(n, accounts[n].get("email", "")))
-            for n in candidates
-        }
-        matching = [n for n in candidates if plans[n] == plan]
-        if plan is None or None in plans.values() or len(matching) != 1:
-            return candidates
-        return matching
+        if organization_uuid and orgs.get(prefer) == organization_uuid:
+            return [prefer]
+        candidates = [
+            n for n, org in orgs.items()
+            if not organization_uuid or not org or org == organization_uuid
+        ]
+        if len(orgs) > 1 and not all(orgs[n] and orgs[n] == organization_uuid for n in candidates):
+            plan = oauth.plan_kind(credentials)
+            plans = {
+                n: oauth.plan_kind(self._read_account_credentials(n, accounts[n].get("email", "")))
+                for n in candidates
+            }
+            if plan:
+                candidates = [n for n in candidates if plans[n] in (plan, None)]
+            if len(candidates) > 1 and not (
+                len({orgs[n] for n in candidates}) == 1 and orgs[candidates[0]]
+                or plan == "personal" and all(plans[n] == "personal" for n in candidates)
+            ):
+                return candidates
+        return [prefer if prefer in candidates else candidates[0]] if candidates else []
 
     @staticmethod
     def _find_account_slot(
