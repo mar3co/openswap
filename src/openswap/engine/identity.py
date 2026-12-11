@@ -276,24 +276,27 @@ class IdentityMixin:
         return None
 
     def _resolved_matches_slot_identity(
-        self, account_num: str, resolved: dict
+        self, account_num: str, resolved: dict, credentials: str
     ) -> bool | None:
         """Whether an oracle-resolved identity is this slot's account.
 
         ``resolved`` is a ``fetch_oauth_profile`` result (non-empty
-        ``uuid``; ``email``/``organizationUuid`` possibly None). Uuid-first,
+        ``uuid``; ``email``/``organizationUuid`` possibly None) for the
+        login ``credentials``. Uuid-first,
         like ``_classify_outgoing_credential``: uuids are stable where an
         email can be recycled across accounts. Tri-state:
 
-        - True: same account (uuid match with a compatible org, or —
-          when the slot has no stored uuid — an exact (email, org) match
-          with the resolved org structurally present).
-        - False: definitively another account (uuid conflict, a matching
-          email under a different org — sibling accounts share emails
-          across orgs — or a structurally complete resolved identity
+        - True: same account (a uuid match ``_uuid_owners`` attributes to
+          this slot alone, or — when the slot has no stored uuid — an exact
+          (email, org) match with the resolved org structurally present).
+        - False: definitively another account (uuid conflict, a uuid
+          match ``_uuid_owners`` doesn't attribute to this slot, a
+          matching email under a different org — sibling accounts share
+          emails across orgs — or a structurally complete resolved identity
           that matches neither field). Safe to cache.
         - None: unverifiable (slot has no uuid and the resolved identity
-          is too partial to condemn or affirm). Must be treated like a
+          is too partial to condemn or affirm, or slots sharing this uuid
+          that the login's plan can't tell apart). Must be treated like a
           probe failure — never cached.
         """
         own = self.account_identity(account_num)
@@ -301,20 +304,22 @@ class IdentityMixin:
         r_email = resolved.get("email")
         r_org = resolved.get("organizationUuid")
         if r_uuid and own["uuid"]:
-            # uuid is globally unique; the org only corroborates, so a
-            # missing org on either side is tolerated (mirrors
-            # _classify_outgoing_credential's own-rotated check).
-            return r_uuid == own["uuid"] and (
-                not r_org or not own["organizationUuid"]
-                or r_org == own["organizationUuid"]
+            if r_uuid != own["uuid"]:
+                return False
+            owners = self._uuid_owners(
+                self._get_sequence_data() or {}, r_uuid, r_org or "",
+                credentials, account_num,
             )
+            if account_num not in owners:
+                return False
+            return True if len(owners) == 1 else None
         # Slot predates uuid tracking (add-token placeholder). Email alone
         # cannot affirm ownership — the same email legitimately exists
         # across personal/org accounts (the reason _live_identity_matches
         # compares the org too). Affirm only an exact (email, org) match
         # with the resolved org structurally present; a missing resolved
-        # org is indistinguishable from a personal account, so it is
-        # unverifiable — never affirmative, never condemning. On a match,
+        # org can't be compared, so it is unverifiable — never
+        # affirmative, never condemning. On a match,
         # record the resolved uuid so future verdicts are uuid-positive.
         if r_email and r_email == own["email"]:
             if r_org is None:
@@ -332,13 +337,15 @@ class IdentityMixin:
 
     def _lineage_key(
         self, account_num: str, email: str, fingerprint: str
-    ) -> tuple[str, str, str, str, str, str]:
+    ) -> tuple[str, str, str, str, str, str, tuple[tuple[str, str], ...]]:
         """``_probe_verdicts`` key for a credential lineage, bound to the
         caller's account email AND the slot's full stored identity (email,
         org, uuid): a slot re-created for a different account — same
         number, same email across orgs, even an add-token record whose
         stored email changed while org and uuid stayed blank — must not
-        inherit verdicts issued for its predecessor. Any mismatch on any
+        inherit verdicts issued for its predecessor. The (slot, org) pairs of
+        other slots sharing its uuid are part of the key too, since they
+        decide which slot owns a login (#315). Any mismatch on any
         component makes the lookup MISS (conservative: re-probe). Built
         fresh at every consult; slot mutations hold the account FileLock,
         so a consult under that lock also revalidates the identity the
@@ -351,10 +358,62 @@ class IdentityMixin:
         (the switch-path classifier shares the property), so a slot
         generation counter would add state without adding evidence."""
         own = self.account_identity(account_num)
+        accounts = (self._get_sequence_data() or {}).get("accounts", {})
+        siblings = tuple(sorted(
+            (num, acct.get("organizationUuid", "") or "")
+            for num, acct in accounts.items()
+            if own["uuid"] and num != account_num
+            and (acct.get("uuid") or "").strip() == own["uuid"]
+        ))
         return (
             account_num, email, own["email"], own["organizationUuid"],
-            own["uuid"], fingerprint,
+            own["uuid"], fingerprint, siblings,
         )
+
+    def _uuid_owners(
+        self, data: dict, uuid: str, organization_uuid: str,
+        credentials: str, prefer: str,
+    ) -> list[str]:
+        """Slots a login resolved to (``uuid``, ``organization_uuid``) may
+        belong to: none, one, or several when OpenSwap can't tell (#315).
+
+        Personal and organization slots of one account share its uuid. A slot
+        is a candidate when it records the resolved organization, records
+        none, or the answer has none; ``prefer`` recording the resolved
+        organization owns the login outright. When another slot shares the
+        uuid and a candidate records no organization or the answer has none,
+        candidates whose saved login is on another kind of plan than this
+        login are ruled out. Candidates left in one organization (recording
+        the same one, or all on personal plans like this login, since an
+        account has one personal organization) are one owner, ``prefer``
+        when among them.
+        """
+        accounts = data.get("accounts", {})
+        orgs = {
+            num: acct.get("organizationUuid", "") or ""
+            for num, acct in accounts.items()
+            if (acct.get("uuid") or "").strip() == uuid
+        }
+        if organization_uuid and orgs.get(prefer) == organization_uuid:
+            return [prefer]
+        candidates = [
+            n for n, org in orgs.items()
+            if not organization_uuid or not org or org == organization_uuid
+        ]
+        if len(orgs) > 1 and not all(orgs[n] and orgs[n] == organization_uuid for n in candidates):
+            plan = oauth.plan_kind(credentials)
+            plans = {
+                n: oauth.plan_kind(self._read_account_credentials(n, accounts[n].get("email", "")))
+                for n in candidates
+            }
+            if plan:
+                candidates = [n for n in candidates if plans[n] in (plan, None)]
+            if len(candidates) > 1 and not (
+                len({orgs[n] for n in candidates}) == 1 and orgs[candidates[0]]
+                or plan == "personal" and all(plans[n] == "personal" for n in candidates)
+            ):
+                return candidates
+        return [prefer if prefer in candidates else candidates[0]] if candidates else []
 
     @staticmethod
     def _find_account_slot(

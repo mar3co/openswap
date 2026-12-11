@@ -46,6 +46,14 @@ def _raise_locked(*args, **kwargs):
     raise KeychainError("locked")
 
 
+
+def _login(refresh_token, plan):
+    """A Claude Code login on ``plan`` (its ``subscriptionType``)."""
+    return json.dumps({"claudeAiOauth": {
+        "accessToken": "sk-" + refresh_token, "refreshToken": refresh_token,
+        "expiresAt": 9999999999000, "subscriptionType": plan,
+    }})
+
 class TestEmailValidation:
     """Test email validation."""
 
@@ -3031,28 +3039,90 @@ class TestActiveAccountRefresh:
         write_backup.assert_not_called()
         read_live.assert_not_called()   # early fingerprint check short-circuits
 
-    def _fresh_drift_pass(self, switcher, probe):
+    def _fresh_drift_pass(self, switcher, probe, live=None, backups=None, org=""):
         """Drive the fresh fast path with a backup-lineage mismatch, with the
-        oracle answering ``probe`` (a return_value or side_effect list)."""
+        oracle answering ``probe`` (a return_value or side_effect list).
+        ``backups`` maps slot numbers to stored logins (default: every slot
+        holds ``_EXPIRED``)."""
+        live = live or self._REFRESHED
         kwargs = (
             {"side_effect": probe} if isinstance(probe, list)
             else {"return_value": probe}
         )
+        stored = (
+            {"side_effect": lambda num, email: backups[num]} if backups
+            else {"return_value": self._EXPIRED}
+        )
         with patch.object(
-                 switcher, "_read_credentials", return_value=self._REFRESHED
+                 switcher, "_read_credentials", return_value=live
              ), \
-             patch.object(
-                 switcher, "_read_account_credentials",
-                 return_value=self._EXPIRED,
-             ), \
+             patch.object(switcher, "_read_account_credentials", **stored), \
              patch.object(switcher, "_write_account_credentials") as write_backup, \
              patch("openswap.oauth.fetch_oauth_profile", **kwargs) as mock_probe, \
              patch("openswap.oauth.try_fetch_usage_for_account",
                    return_value=oauth.UsageOutcome({"five_hour": {"pct": 3}})):
             result = switcher._fetch_active_usage(
-                "1", "test@example.com", self._REFRESHED
+                "1", "test@example.com", live, org
             )
         return result, write_backup, mock_probe
+
+    @pytest.mark.parametrize("own_org, other_org, answer_org, plans, verdict", [
+        ("", "org-team", "org-team", ("max", "team", "team"), False),
+        ("", "org-personal", "org-personal", ("max", "max", "max"), True),
+        ("", "org-team", "org-team", (None, None, None), None),
+        ("", "org-other", "org-team", (None, None, None), True),
+        ("org-team", "org-personal", None, ("team", "max", "team"), True),
+        ("org-team", "org-personal", None, ("team", "max", "max"), False),
+        ("org-a", "org-b", None, ("team", "team", "team"), None),
+    ])
+    def test_fresh_probe_attributes_a_login_slots_sharing_its_account_could_own(
+        self, temp_home: Path, mock_claude_config: Path, sample_sequence_data: dict,
+        own_org, other_org, answer_org, plans, verdict,
+    ):
+        """The background resync uses the switch's rule for slots sharing an
+        account uuid (#315): a login another slot owns is never written, and
+        one the plan can't attribute is skipped without caching a verdict."""
+        own_plan, other_plan, live_plan = plans
+        for num, org in (("1", own_org), ("2", other_org)):
+            sample_sequence_data["accounts"][num].update(uuid="uuid-1", organizationUuid=org)
+        config = json.loads(mock_claude_config.read_text())
+        config["oauthAccount"]["organizationUuid"] = own_org
+        mock_claude_config.write_text(json.dumps(config))
+        switcher = self._switcher(sample_sequence_data)
+        live = _login("rt-live", live_plan)
+
+        _, write_backup, _ = self._fresh_drift_pass(
+            switcher,
+            {"uuid": "uuid-1", "email": None, "organizationUuid": answer_org},
+            live=live,
+            backups={"1": _login("rt-1", own_plan), "2": _login("rt-2", other_plan)},
+            org=own_org,
+        )
+
+        assert write_backup.called is (verdict is True)
+        assert switcher._probe_verdicts.get(switcher._lineage_key(
+            "1", "test@example.com", oauth.credential_fingerprint(live),
+        )) is verdict
+
+    def test_fresh_probe_rechecks_once_another_slot_shares_the_account(
+        self, temp_home: Path, mock_claude_config: Path, sample_sequence_data: dict,
+    ):
+        """A verdict cached while the slot's account uuid was its own is not
+        reused after a sibling slot recording the login's organization is
+        added (#315)."""
+        sample_sequence_data["accounts"]["1"]["organizationUuid"] = ""
+        switcher = self._switcher(sample_sequence_data)
+        answer = {"uuid": "uuid-1", "email": None, "organizationUuid": "org-team"}
+        _, write_backup, _ = self._fresh_drift_pass(switcher, answer)
+        assert write_backup.called
+
+        data = switcher._get_sequence_data()
+        data["accounts"]["2"].update(uuid="uuid-1", organizationUuid="org-team")
+        switcher._write_json(switcher.sequence_file, data)
+        _, write_backup, mock_probe = self._fresh_drift_pass(switcher, answer)
+
+        assert mock_probe.called
+        assert not write_backup.called
 
     def test_fresh_foreign_probe_mismatch_skips_resync_warns_once_and_caches(
         self, temp_home: Path, mock_claude_config: Path, sample_sequence_data: dict,
@@ -7753,6 +7823,167 @@ class TestProvenanceGuard:
                 {"live": live, "resolved": resolved}, data,
             )
         assert got == kind
+
+    @pytest.mark.parametrize("own_org, other_org, answer_org, plans, kind", [
+        ("", "org-team", "org-team", ("max", "team", "team"), ("foreign", "2")),
+        ("", "org-personal", "org-personal", ("max", "max", "max"), ("own-rotated", None)),
+        ("", "org-team", "org-team", ("team", "team", "team"), ("ambiguous", None)),
+        ("", "org-team", "org-team", (None, "team", "team"), ("ambiguous", None)),
+        ("", "org-team", "org-personal", ("max", "team", "max"), ("own-rotated", None)),
+        ("", "org-team", "org-third", ("max", "team", "team"), ("alien", None)),
+        ("org-team", "", None, ("team", "max", "max"), ("foreign", "2")),
+        ("org-team", "org-personal", None, ("team", "max", "team"), ("own-rotated", None)),
+        ("org-team", "org-personal", None, ("team", "max", "max"), ("foreign", "2")),
+        ("org-team", "org-personal", None, ("team", "pro", "enterprise"), ("own-rotated", None)),
+        ("org-a", "org-b", None, ("team", "team", "team"), ("ambiguous", None)),
+        ("org-team", "org-personal", None, ("team", "max", None), ("ambiguous", None)),
+        ("org-team", "org-personal", None, ("team", None, "team"), ("ambiguous", None)),
+        ("org-team", "org-team", "org-team", ("team", "team", "team"), ("own-rotated", None)),
+        ("org-team", "org-team", None, ("team", "team", "team"), ("own-rotated", None)),
+    ])
+    def test_a_login_slots_sharing_its_account_could_own_is_attributed_by_org_then_plan(
+        self, temp_home, mock_claude_config, sample_sequence_data,
+        own_org, other_org, answer_org, plans, kind,
+    ):
+        """Personal and organization slots of one account share its uuid
+        (#315). A slot recording the answer's organization or none is a
+        candidate; the plan each login records rules candidates out, and
+        candidates left in one organization (the same recorded one, or all
+        personal, since an account has one personal organization) are one
+        owner. Candidates the plan can't tell apart are ambiguous."""
+        own_plan, other_plan, live_plan = plans
+        for num, org in (("1", own_org), ("2", other_org)):
+            sample_sequence_data["accounts"][num].update(uuid="uuid-1", organizationUuid=org)
+        switcher, _, _ = self._setup_two_accounts(temp_home, sample_sequence_data)
+        backups = {"1": _login("rt-1", own_plan), "2": _login("rt-2", other_plan)}
+        live = _login("rt-x", live_plan)
+        resolved = {"uuid": "uuid-1", "email": None, "organizationUuid": answer_org}
+        with patch.object(
+            switcher, "_read_account_credentials",
+            side_effect=lambda num, email: backups[num],
+        ):
+            got = switcher._classify_outgoing_credential(
+                "1", "test@example.com", live,
+                {"live": live, "resolved": resolved}, switcher._get_sequence_data(),
+            )
+        assert got == kind
+
+    @pytest.mark.parametrize("slot_3_org, kind", [
+        ("org-team", ("foreign", "3")), ("", ("alien", None))])
+    def test_a_login_only_other_slots_sharing_its_account_could_own_is_not_the_outgoing_slots(
+        self, temp_home, mock_claude_config, sample_sequence_data, slot_3_org, kind,
+    ):
+        """A team login that two team records could own is not the outgoing
+        personal slot's, so it is set aside and the slot restored, not left in
+        place as undecidable (#315). The record holding the login's
+        organization is named as its owner."""
+        sample_sequence_data["accounts"]["3"] = {"email": "test@example.com"}
+        for num, org in (("1", "org-p"), ("2", ""), ("3", slot_3_org)):
+            sample_sequence_data["accounts"][num].update(uuid="uuid-1", organizationUuid=org)
+        switcher, _, _ = self._setup_two_accounts(temp_home, sample_sequence_data)
+        backups = {"1": _login("rt-1", "max"), "2": _login("rt-2", "team"), "3": _login("rt-3", "team")}
+        live = _login("rt-x", "team")
+        resolved = {"uuid": "uuid-1", "email": None, "organizationUuid": "org-team"}
+        with patch.object(
+            switcher, "_read_account_credentials",
+            side_effect=lambda num, email: backups[num],
+        ):
+            got = switcher._classify_outgoing_credential(
+                "1", "test@example.com", live,
+                {"live": live, "resolved": resolved}, switcher._get_sequence_data(),
+            )
+        assert got == kind
+
+    @pytest.mark.parametrize("current", ["1", "2"])
+    def test_duplicate_records_of_one_personal_account_keep_their_own_rotations(
+        self, temp_home, mock_claude_config, sample_sequence_data, current,
+    ):
+        """An older record with no organization beside a newer one recording
+        the account's personal organization is the same account (#315):
+        whichever is outgoing keeps its own rotated login."""
+        sample_sequence_data["accounts"]["1"].update(uuid="uuid-1", organizationUuid="org-p")
+        sample_sequence_data["accounts"]["2"].update(uuid="uuid-1", organizationUuid="")
+        switcher, _, _ = self._setup_two_accounts(temp_home, sample_sequence_data)
+        live = _login("rt-x", "max")
+        resolved = {"uuid": "uuid-1", "email": None, "organizationUuid": "org-p"}
+        with patch.object(
+            switcher, "_read_account_credentials",
+            side_effect=lambda num, email: _login("rt-" + num, "max"),
+        ):
+            got = switcher._classify_outgoing_credential(
+                current, "", live, {"live": live, "resolved": resolved},
+                switcher._get_sequence_data(),
+            )
+        assert got == ("own-rotated", None)
+
+    @pytest.mark.parametrize("num", ["1", "2"])
+    def test_live_owner_names_the_asked_slot_when_duplicate_records_both_own_the_login(
+        self, temp_home, mock_claude_config, sample_sequence_data, num,
+    ):
+        """Duplicate records of one account both own its login (#315), so
+        the live-owner lookup reports the slot asked about as its own."""
+        sample_sequence_data["accounts"]["1"].update(uuid="uuid-1", organizationUuid="org-p")
+        sample_sequence_data["accounts"]["2"].update(uuid="uuid-1", organizationUuid="org-p")
+        switcher, _, _ = self._setup_two_accounts(temp_home, sample_sequence_data)
+        live = _login("rt-x", "max")
+        resolved = {"uuid": "uuid-1", "email": None, "organizationUuid": "org-p"}
+        with patch.object(
+            switcher, "_read_active_credentials", return_value=ActiveCredentials(live, False),
+        ), patch.object(
+            switcher, "_read_account_credentials", return_value=_login("rt-old", "max"),
+        ), patch.object(
+            switcher, "_prefetch_live_identity", return_value={"live": live, "resolved": resolved},
+        ):
+            assert switcher.live_credential_owner(num) == {"state": "own"}
+
+    @pytest.mark.parametrize("target, json_output", [("1", True), ("1", False), ("2", True)])
+    def test_a_login_two_slots_could_own_is_left_alone_on_a_self_switch_and_set_aside_otherwise(
+        self, temp_home, mock_claude_config, sample_sequence_data, capsys, target, json_output,
+    ):
+        """When neither organization nor plan tells two slots sharing an
+        account apart (#315), choosing the active slot changes nothing, since
+        restoring its backup could replace its own newer login, and switching
+        away keeps the login in a safety copy with a warning saying OpenSwap
+        couldn't tell. Either way the user is told."""
+        for num, org in (("1", ""), ("2", "org-team")):
+            sample_sequence_data["accounts"][num].update(uuid="uuid-1", organizationUuid=org)
+        switcher, creds_store, configs_store = self._setup_two_accounts(
+            temp_home, sample_sequence_data,
+        )
+        backup = _login("rt-1", "team")
+        creds_store[("1", "test@example.com")] = backup
+        creds_store[("2", "account2@example.com")] = _login("rt-2", "team")
+        live = _login("rt-x", "team")
+        live_state = {"creds": live}
+        patches = self._install_store_patches(
+            switcher, creds_store, configs_store, live_state,
+        )
+        try:
+            with patch(
+                "openswap.oauth.fetch_oauth_profile",
+                return_value={"uuid": "uuid-1", "email": None, "organizationUuid": "org-team"},
+            ), patch.object(switcher, "list_accounts"):
+                result = switcher.switch_to(target, json_output=json_output)
+        finally:
+            for p in patches:
+                p.stop()
+        assert creds_store[("1", "test@example.com")] == backup
+        if target == "1":
+            assert live_state["creds"] == live
+            assert switcher.list_unclaimed_credentials() == {}
+            if json_output:
+                assert result["reason"] == "already-active"
+                assert any("left in place" in w for w in result["warnings"])
+            else:
+                out = capsys.readouterr()
+                assert "Already on Account-1" in out.out + out.err
+                assert "left in place" in out.out + out.err
+        else:
+            assert len(switcher.list_unclaimed_credentials()) == 1
+            assert any(
+                "couldn't tell" in w and "openswap add --slot 1" in w
+                for w in result["warnings"]
+            )
 
     def test_foreign_attribution_survives_missing_email(
         self, temp_home, mock_claude_config, sample_sequence_data,
