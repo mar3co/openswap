@@ -1847,8 +1847,8 @@ class SwitchMixin:
           managed slot whose uuid the outgoing slot's recorded uuid rules
           out (issue #313: Claude Code signed in as another account under a
           config naming this slot). Preserved in a safety copy.
-        - ``"ambiguous"``      — several slots sharing the outgoing slot's
-          uuid could own the login, and neither its organization nor its plan
+        - ``"ambiguous"``      — the outgoing slot and others sharing its uuid
+          could own the login, and neither its organization nor its plan
           tells them apart (#315). Preserved like ``"alien"`` on a switch to
           another slot; a self-switch leaves everything in place.
         - ``"known-foreign"``  — the switch-time oracle failed, but a
@@ -1910,10 +1910,10 @@ class SwitchMixin:
             )
             if owners == [current_account]:
                 return ("own-rotated", None)
-            if not owners:
-                return ("alien", None)
-            if len(owners) > 1:
+            if len(owners) > 1 and current_account in owners:
                 return ("ambiguous", None)
+            if len(owners) != 1:
+                return ("alien", None)
             slot = owners[0]
         else:
             slot = self._find_account_slot(data, r_email, r_org) if r_email else None
@@ -2474,6 +2474,17 @@ class SwitchMixin:
                 if kind == "ambiguous" and target_account == current_account:
                     # Restoring the stored backup over a login that may be
                     # this slot's own newer token could sign Claude Code out.
+                    msg = (
+                        "OpenSwap couldn't tell which of your saved accounts "
+                        "Claude Code's current login belongs to, so it was "
+                        "left in place and not written into "
+                        f"Account-{current_account}."
+                    )
+                    if emit_output:
+                        print(f"{accent('Already on')} Account-{current_account} ({current_email})")
+                        warning(msg)
+                    else:
+                        warnings_out.append(msg)
                     return {
                         "from": from_ref, "to": from_ref,
                         "warnings": warnings_out, "outgoing": kind,
@@ -2501,7 +2512,10 @@ class SwitchMixin:
                             "OpenSwap couldn't tell which of your saved "
                             "accounts the live login belongs to. It was "
                             "preserved and not written into "
-                            f"Account-{current_account}."
+                            f"Account-{current_account}. If Account-"
+                            f"{current_account} later cannot authenticate, "
+                            "log in as it and run: openswap add --slot "
+                            f"{current_account}"
                         )
                     elif kind == "known-foreign":
                         msg = (

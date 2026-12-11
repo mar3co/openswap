@@ -290,10 +290,10 @@ class IdentityMixin:
           this slot alone, or — when the slot has no stored uuid — an exact
           (email, org) match with the resolved org structurally present).
         - False: definitively another account (uuid conflict, a uuid
-          match another slot sharing it owns, a matching email under a
-          different org — sibling accounts share emails across orgs — or a
-          structurally complete resolved identity that matches neither
-          field). Safe to cache.
+          match ``_uuid_owners`` doesn't attribute to this slot, a
+          matching email under a different org — sibling accounts share
+          emails across orgs — or a structurally complete resolved identity
+          that matches neither field). Safe to cache.
         - None: unverifiable (slot has no uuid and the resolved identity
           is too partial to condemn or affirm, or slots sharing this uuid
           that the login's plan can't tell apart). Must be treated like a
@@ -380,9 +380,10 @@ class IdentityMixin:
         Personal and organization slots of one account share its uuid. A slot
         is a candidate when it records the resolved organization, records
         none, or the answer has none; ``prefer`` recording the resolved
-        organization owns the login outright. When a candidate records no
-        organization or the answer has none, candidates whose saved login is
-        on another kind of plan than this login are ruled out. Candidates
+        organization owns the login outright. When another slot shares the
+        uuid and a candidate records no organization or the answer has none,
+        candidates whose saved login is on another kind of plan than this
+        login are ruled out. Candidates
         left in one organization (recording the same one, or all on personal
         plans like this login, since an account has one personal
         organization) are one owner, ``prefer`` when among them.

@@ -7868,6 +7868,29 @@ class TestProvenanceGuard:
             )
         assert got == kind
 
+    def test_a_login_only_other_slots_sharing_its_account_could_own_is_alien(
+        self, temp_home, mock_claude_config, sample_sequence_data,
+    ):
+        """A team login that an org-less team record and the team's own record
+        could both own is not the outgoing personal slot's: it is set aside and
+        the slot restored, not left in place as undecidable (#315)."""
+        sample_sequence_data["accounts"]["3"] = {"email": "test@example.com"}
+        for num, org in (("1", "org-p"), ("2", ""), ("3", "org-team")):
+            sample_sequence_data["accounts"][num].update(uuid="uuid-1", organizationUuid=org)
+        switcher, _, _ = self._setup_two_accounts(temp_home, sample_sequence_data)
+        backups = {"1": _login("rt-1", "max"), "2": _login("rt-2", "team"), "3": _login("rt-3", "team")}
+        live = _login("rt-x", "team")
+        resolved = {"uuid": "uuid-1", "email": None, "organizationUuid": "org-team"}
+        with patch.object(
+            switcher, "_read_account_credentials",
+            side_effect=lambda num, email: backups[num],
+        ):
+            got = switcher._classify_outgoing_credential(
+                "1", "test@example.com", live,
+                {"live": live, "resolved": resolved}, switcher._get_sequence_data(),
+            )
+        assert got == ("alien", None)
+
     @pytest.mark.parametrize("current", ["1", "2"])
     def test_duplicate_records_of_one_personal_account_keep_their_own_rotations(
         self, temp_home, mock_claude_config, sample_sequence_data, current,
@@ -7910,20 +7933,17 @@ class TestProvenanceGuard:
         ):
             assert switcher.live_credential_owner(num) == {"state": "own"}
 
-    @pytest.mark.parametrize("target", ["1", "2"])
+    @pytest.mark.parametrize("target, json_output", [("1", True), ("1", False), ("2", True)])
     def test_a_login_two_slots_could_own_is_left_alone_on_a_self_switch_and_set_aside_otherwise(
-        self, temp_home, mock_claude_config, sample_sequence_data, target,
+        self, temp_home, mock_claude_config, sample_sequence_data, capsys, target, json_output,
     ):
         """When neither organization nor plan tells two slots sharing an
         account apart (#315), choosing the active slot changes nothing, since
         restoring its backup could replace its own newer login, and switching
         away keeps the login in a safety copy with a warning saying OpenSwap
-        couldn't tell."""
-        for num, org in (("1", "org-a"), ("2", "org-b")):
+        couldn't tell. Either way the user is told."""
+        for num, org in (("1", ""), ("2", "org-team")):
             sample_sequence_data["accounts"][num].update(uuid="uuid-1", organizationUuid=org)
-        config = json.loads(mock_claude_config.read_text())
-        config["oauthAccount"]["organizationUuid"] = "org-a"
-        mock_claude_config.write_text(json.dumps(config))
         switcher, creds_store, configs_store = self._setup_two_accounts(
             temp_home, sample_sequence_data,
         )
@@ -7938,17 +7958,23 @@ class TestProvenanceGuard:
         try:
             with patch(
                 "openswap.oauth.fetch_oauth_profile",
-                return_value={"uuid": "uuid-1", "email": None, "organizationUuid": None},
+                return_value={"uuid": "uuid-1", "email": None, "organizationUuid": "org-team"},
             ), patch.object(switcher, "list_accounts"):
-                result = switcher.switch_to(target, json_output=True)
+                result = switcher.switch_to(target, json_output=json_output)
         finally:
             for p in patches:
                 p.stop()
         assert creds_store[("1", "test@example.com")] == backup
         if target == "1":
             assert live_state["creds"] == live
-            assert result["reason"] != "repaired"
             assert switcher.list_unclaimed_credentials() == {}
+            if json_output:
+                assert result["reason"] == "already-active"
+                assert any("left in place" in w for w in result["warnings"])
+            else:
+                out = capsys.readouterr()
+                assert "Already on Account-1" in out.out + out.err
+                assert "left in place" in out.out + out.err
         else:
             assert len(switcher.list_unclaimed_credentials()) == 1
             assert any("couldn't tell" in w for w in result["warnings"])
