@@ -855,6 +855,7 @@ ANSWERS = {
                                                     "email": "other@example.test"}),
     "partial mismatch": ("incomplete", {"uuid": ACCOUNT, "organizationUuid": OTHER, "email": None}),
     "incomplete": ("incomplete", {"uuid": ACCOUNT, "organizationUuid": None, "email": None}),
+    "other account ID only": ("incomplete", {"uuid": OTHER, "organizationUuid": None, "email": None}),
     "rejected": ("rejected", NOTHING),
     "transient": ("transient", NOTHING),
 }
@@ -979,7 +980,9 @@ def test_a_setup_note_is_forgotten_once_its_profile_is_archived(setup, monkeypat
     (LIVE, "incomplete", "connected", True, ""), (LIVE, "transient", "failed", False, ""),
     (LIVE, "mismatch", "mismatch", False, ""), (LIVE, "mismatch", "mismatch", False, OTHER),
     (LIVE, "mismatch", "connected", True, ACCOUNT), (LIVE, "other account", "connected", True, ""),
-    (LIVE, "other organization", "connected", True, ""), (LIVE, "degraded", "failed", False, ""),
+    (LIVE, "other organization", "connected", True, ""), (LIVE, "other account ID only", "connected", True, ""),
+    (LIVE, "other account ID only", "mismatch", False, OTHER), (LIVE, "other account ID only", "connected", True, ACCOUNT),
+    (LIVE, "degraded", "failed", False, ""),
     ("", None, "connected", True, ""), (None, None, "failed", False, ""),
 ])
 def test_active_legacy_slot_is_verified_read_only_with_the_live_credential(setup, monkeypatch, live, answer, state, browser,
@@ -1009,15 +1012,20 @@ FRESH = json.dumps({"claudeAiOauth": {"accessToken": "fresh-access", "refreshTok
                                       "expiresAt": 99999999999999}})
 
 
-@pytest.mark.parametrize("after, state", [
-    ((EMAIL, ORG, ACCOUNT), "connected"), ((EMAIL, ORG, OTHER), "failed"), (("other@example.test", ORG, OTHER), "failed"),
-    (ConfigError("torn config"), "failed")])
-def test_a_live_login_contradicting_its_config_gets_a_separate_sign_in_only_if_the_config_held_still(setup, monkeypatch,
-                                                                                                  after, state):
+@pytest.mark.parametrize("before, answer, after, state", [
+    ((EMAIL, ORG, ACCOUNT), "other account", (EMAIL, ORG, ACCOUNT), "connected"),
+    ((EMAIL, ORG, ACCOUNT), "other account", (EMAIL, ORG, OTHER), "failed"),
+    ((EMAIL, ORG, ACCOUNT), "other account", ("other@example.test", ORG, OTHER), "failed"),
+    ((EMAIL, ORG, ACCOUNT), "other account", ConfigError("torn config"), "failed"),
+    ((EMAIL, ORG, ""), "other account ID only", (EMAIL, ORG, ""), "connected"),
+    ((EMAIL, ORG, ""), "other account ID only", (EMAIL, ORG, ACCOUNT), "failed"),
+    ((EMAIL, ORG, ""), "incomplete", (EMAIL, ORG, ACCOUNT), "connected")])
+def test_a_live_login_its_config_cannot_vouch_for_gets_a_separate_sign_in_only_if_the_config_held_still(
+        setup, monkeypatch, before, answer, after, state):
     from openswap.credentials import ActiveCredentials
     s = setup
     seed(s, uuid="")
-    config = [(EMAIL, ORG, ACCOUNT)]
+    config = [before]
 
     def current(strict=False):
         if isinstance(config[0], Exception):
@@ -1026,7 +1034,7 @@ def test_a_live_login_contradicting_its_config_gets_a_separate_sign_in_only_if_t
 
     def classify(token):
         config[0] = after
-        return {"live-access": ANSWERS["other account"]}[token]
+        return {"live-access": ANSWERS[answer]}[token]
 
     monkeypatch.setattr(s.engine, "_get_current_identity_triple", current)
     monkeypatch.setattr(s.engine, "_read_active_credentials", Mock(return_value=ActiveCredentials(LIVE, False, False)))

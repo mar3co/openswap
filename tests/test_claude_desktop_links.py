@@ -7,6 +7,7 @@ import pytest
 
 from openswap.claude_desktop_links import (
     DesktopSignInLinks, MAX_AGE, OWNERSHIP_CHECK, OWNERSHIP_LOST, PAUSED, RECHECK, SETUP_FAILED, SHARED_PAUSED, RESTORE_TIMEOUT,
+    UNKNOWN_OWNER_WAIT,
     claim_outcome, claim_step, link_route, ordinary_link, ownership_lost)
 from tests.test_claude_desktop_signin import GOOGLE, MAGIC, SSO
 
@@ -909,7 +910,20 @@ def gone():
     (True, False, False, None, lambda: CLAUDE, None)])
 def test_ownership_is_lost_only_when_a_held_handler_is_taken_while_needed(held, ended, changing, needed, current, lost):
     assert ownership_lost(held=held, ended=ended, changing=changing, needed=needed,
-                          current=current, application=OPENSWAP) is lost
+                          current=current, application=OPENSWAP, waited=False) is lost
+
+
+@pytest.mark.parametrize('held, changing, needed, current, lost', [
+    (True, False, True, lambda: None, True),
+    (True, False, True, gone, True),
+    (True, False, True, lambda: OPENSWAP, False),
+    (True, False, True, lambda: CLAUDE, True),
+    (True, True, True, lambda: None, None),
+    (True, False, None, lambda: None, None),
+    (False, False, True, lambda: None, False)])
+def test_an_owner_macos_cannot_name_counts_as_taken_once_the_wait_is_over(held, changing, needed, current, lost):
+    assert ownership_lost(held=held, ended=False, changing=changing, needed=needed,
+                          current=current, application=OPENSWAP, waited=True) is lost
 
 
 @pytest.mark.parametrize('current, held, reconnecting, paused, noticed, shared, step', [
@@ -937,7 +951,18 @@ def test_ownership_is_lost_only_when_a_held_handler_is_taken_while_needed(held, 
 def test_a_handler_taken_after_it_was_held_is_claimed_back_only_from_claude_or_on_reconnect(
         current, held, reconnecting, paused, noticed, shared, step):
     assert claim_step(current=current, application=OPENSWAP, claude=current == CLAUDE, held=held,
-                      reconnecting=reconnecting, paused=paused, noticed=noticed, shared=shared) == step
+                      reconnecting=reconnecting, paused=paused, noticed=noticed, shared=shared, pending=True) == step
+
+
+@pytest.mark.parametrize('current, held, reconnecting, paused, step', [
+    (None, True, False, False, 'lost'),
+    (None, True, True, False, 'claim'),
+    (None, True, False, True, 'notice'),
+    (None, None, False, False, 'claim'),
+    (CLAUDE, True, False, False, 'claim')])
+def test_an_unknown_owner_with_no_ownership_check_left_is_lost(current, held, reconnecting, paused, step):
+    assert claim_step(current=current, application=OPENSWAP, claude=current == CLAUDE, held=held,
+                      reconnecting=reconnecting, paused=paused, noticed=False, shared=False, pending=False) == step
 
 
 def take_over(e):
@@ -1055,8 +1080,8 @@ def test_a_loss_check_that_cannot_run_yet_waits_and_then_reports(env, obstacle):
 
 
 @pytest.mark.parametrize('owner, requests, notice', [
-    ('claude', 2, False), ('other', 1, True), ('openswap', 1, False)])
-def test_an_unknown_owner_after_holding_waits_instead_of_claiming(env, owner, requests, notice):
+    ('claude', 2, False), ('other', 1, True), ('openswap', 1, False), ('never', 1, True)])
+def test_an_unknown_owner_after_holding_waits_then_counts_as_lost(env, owner, requests, notice):
     e = env
     claim(e)
     e.native.owner = None
@@ -1068,11 +1093,18 @@ def test_an_unknown_owner_after_holding_waits_instead_of_claiming(env, owner, re
     assert len(e.native.requests) == 1
     e.error.assert_not_called()
     assert e.router.verify_at is not None
-    e.native.owner = {'claude': e.native.saved, 'other': OTHER, 'openswap': e.native.application}[owner]
+    e.native.owner = {'claude': e.native.saved, 'other': OTHER, 'openswap': e.native.application, 'never': None}[owner]
+    if owner == 'never':
+        e.now[0] = e.router.verify_at + UNKNOWN_OWNER_WAIT - 1
+        e.router.poll()
+        e.error.assert_not_called()
+        e.now[0] += 1
     e.router.poll()
     assert len(e.native.requests) == requests
     assert e.error.call_args_list == ([call(OWNERSHIP_LOST)] if notice else [])
     assert e.router.verify_at is None
+    if owner == 'never':
+        assert e.native.paused()
 
 
 def take_over_unnoticed(e):

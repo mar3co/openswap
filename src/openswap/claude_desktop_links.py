@@ -42,6 +42,9 @@ RESTORE_TIMEOUT = 10
 RECHECK = 5
 # Long enough after a Claude launch for a slow cold start to register its scheme.
 OWNERSHIP_CHECK = 30
+# How long past the ownership check a handler macOS cannot name is waited out,
+# such as while an app is replaced, before the links count as lost.
+UNKNOWN_OWNER_WAIT = 120
 RESTORE_FAILED = "Could not restore Claude links. Open Claude once before signing in again."
 RESTORE_REINSTALL = "Could not restore Claude links. Open Claude once to restore its link handling, or reinstall Claude."
 OWNERSHIP_LOST = "Claude links no longer open in OpenSwap, so a sign-in may open the wrong profile. Choose Reconnect sign-in in the profile menu to fix it."
@@ -187,11 +190,12 @@ def ordinary_link(value):
     return False
 
 
-def ownership_lost(*, held, ended, changing, needed, current, application):
+def ownership_lost(*, held, ended, changing, needed, current, application, waited):
     """True when a held handler was taken over while profiles still need it,
     False when there is nothing to report, None when the check cannot run yet.
 
-    Only reports; the caller decides whether to ask for the handler back.
+    An owner macOS cannot name is waited out until ``waited``, then counts as
+    taken. Only reports; the caller decides whether to ask for the handler back.
     """
     if ended:
         return False
@@ -204,20 +208,21 @@ def ownership_lost(*, held, ended, changing, needed, current, application):
     try:
         owner = current()
     except Exception:
-        return None
+        owner = None
     if owner is None:
-        return None
+        return True if waited else None
     return owner != application
 
 
-def claim_step(*, current, application, claude, held, reconnecting, paused, noticed, shared):
+def claim_step(*, current, application, claude, held, reconnecting, paused, noticed, shared, pending):
     """What the post-launch check does: "held", "claim", "lost", "wait",
     "notice" or "paused".
 
     Claude registers its links at every launch, so a handler held in this
     process and taken by Claude (``claude``) is claimed back. Taken by another
     app it is lost, and only Reconnect sign-in claims again; an unknown owner
-    waits for the ownership check rather than claiming. A pause never claims.
+    waits while the ownership check is ``pending``, and with no check left it is
+    lost too. A pause never claims.
     It is explained once per run, and again when ``shared``: a second Claude
     instance opened since the last check, so a link can reach the wrong profile.
     """
@@ -226,7 +231,7 @@ def claim_step(*, current, application, claude, held, reconnecting, paused, noti
     if paused:
         return "notice" if shared or not noticed else "paused"
     if held and not reconnecting and not claude:
-        return "wait" if current is None else "lost"
+        return "wait" if current is None and pending else "lost"
     return "claim"
 
 
@@ -447,7 +452,8 @@ class DesktopSignInLinks:
         self.last_instances = instances
         claude = self.native.is_claude(current)
         step = claim_step(current=current, application=self.native.application, claude=claude, held=self.held,
-                          reconnecting=reconnecting, paused=paused, noticed=self.noticed, shared=shared)
+                          reconnecting=reconnecting, paused=paused, noticed=self.noticed, shared=shared,
+                          pending=self.verify_at is not None)
         _logger.info("Claude sign-in links: claim_decision=%s reconnect=%s paused=%s shared=%s claude=%s",
                      step, reconnecting, paused, shared, claude)
         if step == "held":
@@ -569,7 +575,8 @@ class DesktopSignInLinks:
         lost = ownership_lost(held=self.held, ended=self.stopping or self.released or not enabled,
                               changing=self.changing or self.reconnecting,
                               needed=self._needed() if enabled else False,
-                              current=self.native.current, application=self.native.application)
+                              current=self.native.current, application=self.native.application,
+                              waited=self.clock() >= self.verify_at + UNKNOWN_OWNER_WAIT)
         if lost is None:
             return
         self.verify_at = None
