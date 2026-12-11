@@ -289,7 +289,7 @@ class LiveMixin:
             return {"state": "unknown"}
         accounts = (self._get_sequence_data() or {}).get("accounts") or {}
         verdicts = {
-            str(slot): self._resolved_matches_slot_identity(str(slot), resolved)
+            str(slot): self._resolved_matches_slot_identity(str(slot), resolved, live)
             for slot in accounts
         }
         owner = next((slot for slot, v in verdicts.items() if v), None)

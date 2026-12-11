@@ -40,6 +40,16 @@ def extract_oauth_data(credentials: str) -> dict | None:
     return oauth if isinstance(oauth, dict) else None
 
 
+_PLAN_KINDS = {"pro": "personal", "max": "personal", "team": "organization", "enterprise": "organization"}
+
+
+def plan_kind(credentials: str) -> str | None:
+    """``"personal"`` or ``"organization"`` from the Claude plan a login records, else None."""
+    data = extract_oauth_data(credentials) if credentials else None
+    plan = data.get("subscriptionType") if data else None
+    return _PLAN_KINDS.get(plan) if isinstance(plan, str) else None
+
+
 def credential_fingerprint(credentials: str) -> str | None:
     """Stable identity fingerprint for a stored credential.
 

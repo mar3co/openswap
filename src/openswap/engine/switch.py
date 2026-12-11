@@ -1846,7 +1846,9 @@ class SwitchMixin:
           match without uuid confirmation), or any identity matching no
           managed slot whose uuid the outgoing slot's recorded uuid rules
           out (issue #313: Claude Code signed in as another account under a
-          config naming this slot). Preserved in a safety copy.
+          config naming this slot), or one that several slots sharing the
+          outgoing slot's uuid could own and its plan can't tell apart
+          (#315). Preserved in a safety copy.
         - ``"known-foreign"``  — the switch-time oracle failed, but a
           collect-pass probe in this process already condemned this exact
           lineage (a cached definitive verdict, revalidated against the
@@ -1895,16 +1897,23 @@ class SwitchMixin:
         r_uuid = (resolved.get("uuid") or "").strip()
         # Outgoing-slot uuid match first: robust to partial responses (a
         # drifted schema may drop email/organization) and to an account
-        # whose email changed. Organization must agree only when both sides
-        # record one — the codebase's usual leniency for org matching.
+        # whose email changed. Slots sharing the uuid (personal and
+        # organization slots of one account) are told apart by
+        # _uuid_owners.
         own = data.get("accounts", {}).get(current_account, {})
         own_uuid = (own.get("uuid") or "").strip()
-        own_org = own.get("organizationUuid", "") or ""
-        if r_uuid and own_uuid and r_uuid == own_uuid and (
-            not r_org or not own_org or r_org == own_org
-        ):
-            return ("own-rotated", None)
-        slot = self._find_account_slot(data, r_email, r_org) if r_email else None
+        if r_uuid and own_uuid and r_uuid == own_uuid:
+            owners = self._uuid_owners(
+                data, r_uuid, r_org, original_creds, current_account
+            )
+            if owners == [current_account]:
+                return ("own-rotated", None)
+            if len(owners) != 1:
+                # No slot, or several the login's plan can't tell apart.
+                return ("alien", None)
+            slot = owners[0]
+        else:
+            slot = self._find_account_slot(data, r_email, r_org) if r_email else None
         if slot is not None and r_uuid:
             # When both sides carry a uuid it must agree: an email+org match
             # with a conflicting uuid is a *different* account wearing a

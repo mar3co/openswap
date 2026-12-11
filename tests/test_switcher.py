@@ -3031,28 +3031,95 @@ class TestActiveAccountRefresh:
         write_backup.assert_not_called()
         read_live.assert_not_called()   # early fingerprint check short-circuits
 
-    def _fresh_drift_pass(self, switcher, probe):
+    def _fresh_drift_pass(self, switcher, probe, live=None, backups=None, org=""):
         """Drive the fresh fast path with a backup-lineage mismatch, with the
-        oracle answering ``probe`` (a return_value or side_effect list)."""
+        oracle answering ``probe`` (a return_value or side_effect list).
+        ``backups`` maps slot numbers to stored logins (default: every slot
+        holds ``_EXPIRED``)."""
+        live = live or self._REFRESHED
         kwargs = (
             {"side_effect": probe} if isinstance(probe, list)
             else {"return_value": probe}
         )
+        stored = (
+            {"side_effect": lambda num, email: backups[num]} if backups
+            else {"return_value": self._EXPIRED}
+        )
         with patch.object(
-                 switcher, "_read_credentials", return_value=self._REFRESHED
+                 switcher, "_read_credentials", return_value=live
              ), \
-             patch.object(
-                 switcher, "_read_account_credentials",
-                 return_value=self._EXPIRED,
-             ), \
+             patch.object(switcher, "_read_account_credentials", **stored), \
              patch.object(switcher, "_write_account_credentials") as write_backup, \
              patch("openswap.oauth.fetch_oauth_profile", **kwargs) as mock_probe, \
              patch("openswap.oauth.try_fetch_usage_for_account",
                    return_value=oauth.UsageOutcome({"five_hour": {"pct": 3}})):
             result = switcher._fetch_active_usage(
-                "1", "test@example.com", self._REFRESHED
+                "1", "test@example.com", live, org
             )
         return result, write_backup, mock_probe
+
+    @staticmethod
+    def _login(refresh_token, plan):
+        return json.dumps({"claudeAiOauth": {
+            "accessToken": "sk-" + refresh_token, "refreshToken": refresh_token,
+            "expiresAt": 9999999999000, "subscriptionType": plan,
+        }})
+
+    @pytest.mark.parametrize("own_org, other_org, answer_org, plans, verdict", [
+        ("", "org-team", "org-team", (None, None, None), False),
+        ("", "org-other", "org-team", (None, None, None), True),
+        ("org-team", "org-personal", None, ("team", "max", "team"), True),
+        ("org-team", "org-personal", None, ("team", "max", "max"), False),
+        ("org-a", "org-b", None, ("team", "team", "team"), None),
+    ])
+    def test_fresh_probe_attributes_a_login_slots_sharing_its_account_could_own(
+        self, temp_home: Path, mock_claude_config: Path, sample_sequence_data: dict,
+        own_org, other_org, answer_org, plans, verdict,
+    ):
+        """The background resync uses the switch's rule for slots sharing an
+        account uuid (#315): a login another slot owns is never written, and
+        one the plan can't attribute is skipped without caching a verdict."""
+        own_plan, other_plan, live_plan = plans
+        for num, org in (("1", own_org), ("2", other_org)):
+            sample_sequence_data["accounts"][num].update(uuid="uuid-1", organizationUuid=org)
+        config = json.loads(mock_claude_config.read_text())
+        config["oauthAccount"]["organizationUuid"] = own_org
+        mock_claude_config.write_text(json.dumps(config))
+        switcher = self._switcher(sample_sequence_data)
+        live = self._login("rt-live", live_plan)
+
+        _, write_backup, _ = self._fresh_drift_pass(
+            switcher,
+            {"uuid": "uuid-1", "email": None, "organizationUuid": answer_org},
+            live=live,
+            backups={"1": self._login("rt-1", own_plan), "2": self._login("rt-2", other_plan)},
+            org=own_org,
+        )
+
+        assert write_backup.called is (verdict is True)
+        assert switcher._probe_verdicts.get(switcher._lineage_key(
+            "1", "test@example.com", oauth.credential_fingerprint(live),
+        )) is verdict
+
+    def test_fresh_probe_rechecks_once_another_slot_shares_the_account(
+        self, temp_home: Path, mock_claude_config: Path, sample_sequence_data: dict,
+    ):
+        """A verdict cached while the slot's account uuid was its own is not
+        reused after a sibling slot recording the login's organization is
+        added (#315)."""
+        sample_sequence_data["accounts"]["1"]["organizationUuid"] = ""
+        switcher = self._switcher(sample_sequence_data)
+        answer = {"uuid": "uuid-1", "email": None, "organizationUuid": "org-team"}
+        _, write_backup, _ = self._fresh_drift_pass(switcher, answer)
+        assert write_backup.called
+
+        data = switcher._get_sequence_data()
+        data["accounts"]["2"].update(uuid="uuid-1", organizationUuid="org-team")
+        switcher._write_json(switcher.sequence_file, data)
+        _, write_backup, mock_probe = self._fresh_drift_pass(switcher, answer)
+
+        assert mock_probe.called
+        assert not write_backup.called
 
     def test_fresh_foreign_probe_mismatch_skips_resync_warns_once_and_caches(
         self, temp_home: Path, mock_claude_config: Path, sample_sequence_data: dict,
@@ -7751,6 +7818,50 @@ class TestProvenanceGuard:
             got = switcher._classify_outgoing_credential(
                 "1", "test@example.com", live,
                 {"live": live, "resolved": resolved}, data,
+            )
+        assert got == kind
+
+    @staticmethod
+    def _login(refresh_token, plan):
+        return json.dumps({"claudeAiOauth": {
+            "accessToken": "sk-" + refresh_token, "refreshToken": refresh_token,
+            "subscriptionType": plan,
+        }})
+
+    @pytest.mark.parametrize("own_org, other_org, answer_org, plans, kind", [
+        ("", "org-team", "org-team", ("max", "team", "team"), ("foreign", "2")),
+        ("", "org-team", "org-personal", ("max", "team", "max"), ("own-rotated", None)),
+        ("org-team", "", None, ("team", "max", "max"), ("foreign", "2")),
+        ("org-team", "org-personal", None, ("team", "max", "team"), ("own-rotated", None)),
+        ("org-team", "org-personal", None, ("team", "max", "max"), ("foreign", "2")),
+        ("org-team", "org-personal", None, ("team", "pro", "enterprise"), ("own-rotated", None)),
+        ("org-a", "org-b", None, ("team", "team", "team"), ("alien", None)),
+        ("org-team", "org-personal", None, ("team", "max", None), ("alien", None)),
+        ("org-team", "org-personal", None, ("team", None, "team"), ("alien", None)),
+        ("org-team", "org-team", "org-team", ("team", "team", "team"), ("own-rotated", None)),
+    ])
+    def test_a_login_slots_sharing_its_account_could_own_is_attributed_by_org_then_plan(
+        self, temp_home, mock_claude_config, sample_sequence_data,
+        own_org, other_org, answer_org, plans, kind,
+    ):
+        """Personal and organization slots of one account share its uuid
+        (#315). A slot recording the answer's organization owns the login.
+        Otherwise the plan each login records tells the candidates apart,
+        and a login the plan can't attribute is set aside."""
+        own_plan, other_plan, live_plan = plans
+        for num, org in (("1", own_org), ("2", other_org)):
+            sample_sequence_data["accounts"][num].update(uuid="uuid-1", organizationUuid=org)
+        switcher, _, _ = self._setup_two_accounts(temp_home, sample_sequence_data)
+        backups = {"1": self._login("rt-1", own_plan), "2": self._login("rt-2", other_plan)}
+        live = self._login("rt-x", live_plan)
+        resolved = {"uuid": "uuid-1", "email": None, "organizationUuid": answer_org}
+        with patch.object(
+            switcher, "_read_account_credentials",
+            side_effect=lambda num, email: backups[num],
+        ):
+            got = switcher._classify_outgoing_credential(
+                "1", "test@example.com", live,
+                {"live": live, "resolved": resolved}, switcher._get_sequence_data(),
             )
         assert got == kind
 

@@ -859,7 +859,7 @@ class SnapshotMixin:
                     )
                     return
                 match = self._resolved_matches_slot_identity(
-                    account_num, resolved
+                    account_num, resolved, creds
                 )
                 if match is None:
                     self._logger.debug(
@@ -1128,7 +1128,7 @@ class SnapshotMixin:
             resolved = oauth.fetch_oauth_profile(token)
             if not resolved:
                 return "deferred"
-            verdict = self._resolved_matches_slot_identity(account_num, resolved)
+            verdict = self._resolved_matches_slot_identity(account_num, resolved, backup)
             if verdict is not None:
                 self._probe_verdicts[key] = verdict
         if verdict is False:
