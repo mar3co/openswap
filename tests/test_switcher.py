@@ -7667,12 +7667,17 @@ class TestProvenanceGuard:
             )
         assert (kind, foreign_slot) == ("own-rotated", None)
 
-    def test_partial_identity_matching_nothing_falls_open(
-        self, temp_home, mock_claude_config, sample_sequence_data,
+    @pytest.mark.parametrize("recorded_uuid", ["", "uuid-1"])
+    def test_partial_identity_matching_nothing_falls_open_only_without_a_recorded_uuid(
+        self, temp_home, mock_claude_config, sample_sequence_data, recorded_uuid,
     ):
         """A response missing email/organization that matches no slot is
         indistinguishable from schema drift → unresolved (pre-fix backup),
-        never alien (preserve-and-skip)."""
+        never alien (preserve-and-skip) — unless the outgoing slot records a
+        uuid the response rules out (#313: Claude Code signed in as another
+        account under a config naming this slot). Then it is preserved and
+        the slot keeps its own login."""
+        sample_sequence_data["accounts"]["1"]["uuid"] = recorded_uuid
         switcher, creds_store, configs_store = self._setup_two_accounts(
             temp_home, sample_sequence_data,
         )
@@ -7692,9 +7697,62 @@ class TestProvenanceGuard:
         finally:
             for p in patches:
                 p.stop()
-        assert creds_store[("1", "test@example.com")] == mystery
-        assert switcher.list_unclaimed_credentials() == {}
-        assert op["warnings"] == []
+        entries = switcher.list_unclaimed_credentials()
+        if recorded_uuid:
+            assert creds_store[("1", "test@example.com")] == self._A1_BACKUP
+            (entry_id,) = entries
+            assert _read_safety_copy(switcher, entry_id) == mystery
+            assert any(
+                "does not match a managed account" in w for w in op["warnings"]
+            )
+        else:
+            assert creds_store[("1", "test@example.com")] == mystery
+            assert entries == {}
+            assert op["warnings"] == []
+
+    @pytest.mark.parametrize("own_uuid, own_org, resolved, kind", [
+        ("uuid-1", "", {"uuid": "uuid-nobody", "email": None,
+                        "organizationUuid": None}, ("alien", None)),
+        ("uuid-1", "", {"uuid": "uuid-nobody", "email": "elsewhere@example.com",
+                        "organizationUuid": None}, ("alien", None)),
+        ("uuid-1", "org-1", {"uuid": "uuid-1", "email": None,
+                             "organizationUuid": "org-other"}, ("alien", None)),
+        ("uuid-1", "org-1", {"uuid": "uuid-1", "email": None,
+                             "organizationUuid": None}, ("own-rotated", None)),
+        ("", "", {"uuid": "uuid-nobody", "email": None,
+                  "organizationUuid": None}, ("unresolved", None)),
+        ("", "", {"uuid": "uuid-nobody", "email": "elsewhere@example.com",
+                  "organizationUuid": None}, ("unresolved", None)),
+        ("uuid-1", "", {"uuid": "uuid-2", "email": None,
+                        "organizationUuid": ""}, ("foreign", "2")),
+    ])
+    def test_partial_identity_classification_by_outgoing_slot_uuid(
+        self, temp_home, mock_claude_config, sample_sequence_data,
+        own_uuid, own_org, resolved, kind,
+    ):
+        """Partial answers fail open only when the outgoing slot has no
+        recorded uuid to compare; a conflicting uuid, or the same uuid in
+        another organization, is positively not this slot's (#313). A uuid
+        another slot records under the same organization attributes to that
+        slot."""
+        sample_sequence_data["accounts"]["1"]["uuid"] = own_uuid
+        sample_sequence_data["accounts"]["1"]["organizationUuid"] = own_org
+        switcher, creds_store, configs_store = self._setup_two_accounts(
+            temp_home, sample_sequence_data,
+        )
+        data = switcher._get_sequence_data()
+        live = json.dumps({"claudeAiOauth": {
+            "accessToken": "sk-x", "refreshToken": "rt-x",
+        }})
+        with patch.object(
+            switcher, "_read_account_credentials",
+            return_value=self._A1_BACKUP,
+        ):
+            got = switcher._classify_outgoing_credential(
+                "1", "test@example.com", live,
+                {"live": live, "resolved": resolved}, data,
+            )
+        assert got == kind
 
     def test_foreign_attribution_survives_missing_email(
         self, temp_home, mock_claude_config, sample_sequence_data,

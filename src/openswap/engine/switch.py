@@ -1843,7 +1843,10 @@ class SwitchMixin:
         - ``"alien"``          — a *structurally complete* identity (uuid +
           email + organization) that matches no managed slot (unmanaged
           login, recycled email wearing a managed address, or an email+org
-          match without uuid confirmation). Preserved in a safety copy.
+          match without uuid confirmation), or any identity matching no
+          managed slot whose uuid the outgoing slot's recorded uuid rules
+          out (issue #313: Claude Code signed in as another account under a
+          config naming this slot). Preserved in a safety copy.
         - ``"known-foreign"``  — the switch-time oracle failed, but a
           collect-pass probe in this process already condemned this exact
           lineage (a cached definitive verdict, revalidated against the
@@ -1855,9 +1858,10 @@ class SwitchMixin:
         - ``"unresolved"``     — mismatch and identity could not be
           established (offline, endpoint failure, malformed response, no
           access token in the blob, bytes moved since the pre-lock read) —
-          or was only *partially* established: a response missing email or
-          organization matching nothing is indistinguishable from schema
-          drift, and preserve-and-skip on drift would silently recreate the
+          or was only *partially* established against a slot with no
+          recorded uuid: a response missing email or organization matching
+          nothing is then indistinguishable from schema drift, and
+          preserve-and-skip on drift would silently recreate the
           fail-closed behavior this design forbids. The caller falls back to
           the exact pre-fix backup: the identity oracle is advisory, and
           endpoint state must never change switch behavior beyond skipping
@@ -1926,10 +1930,15 @@ class SwitchMixin:
             return ("own-rotated", None)
         if slot is None:
             # A positive "alien" needs a structurally complete identity —
-            # email plus organization — matching nothing. A partial one is
-            # indistinguishable from schema drift and must fail open like
-            # any other oracle degradation, not preserve-and-skip.
+            # email plus organization — matching nothing, or a uuid the
+            # outgoing slot's recorded one rules out (a uuid match with a
+            # compatible org returned own-rotated above). A partial identity
+            # against a slot with no recorded uuid is indistinguishable from
+            # schema drift and must fail open like any other oracle
+            # degradation, not preserve-and-skip.
             if r_email and resolved.get("organizationUuid") is not None:
+                return ("alien", None)
+            if r_uuid and own_uuid:
                 return ("alien", None)
             return ("unresolved", None)
         # A cross-slot attribution must be uuid-positive: an email+org match

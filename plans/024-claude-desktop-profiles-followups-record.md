@@ -304,3 +304,23 @@ Review dispositions:
     - The new test looks tokens up in a dict and gives the browser a distinct credential, so it pins the repaired slot. It also gains a torn-config row.
     - `login_mismatch`'s bool parameter renamed to `current`.
   - Noted, not adopted: checking the slot's own saved credential before opening a browser. The user ruled for the separate sign-in.
+
+## 2026-12-11: #313, switches backing up another account's login
+
+Branch `claude/issue-313-outgoing-backup`, cut from main.
+
+Ruling (user, 2026-12-11, by starting the #313 task as briefed): `_classify_outgoing_credential` returns "alien" for a partial identity that matches no managed slot and whose uuid the outgoing slot's recorded uuid rules out (a different uuid, or the same uuid with a conflicting organization). The credential is preserved in a safety copy, nothing is written into the slot, and the existing alien warning shows. A partial identity against a slot with no recorded uuid stays "unresolved" (fail-open). This partly reverses the inherited #117 design (upstream commit 26def0a7), which failed open on every partial identity as indistinguishable from schema drift; `test_partial_identity_matching_nothing_falls_open` pinned it, and that test is now `test_partial_identity_matching_nothing_falls_open_only_without_a_recorded_uuid` and covers both cases.
+- Why: in the #46 state, the config names slot A while Claude Code's login is account B's. When B's profile answer has no email, the next switch wrote B's login over A's, the poisoning #117 set out to stop. That happens after the Desktop "foreign" separate sign-in (#311, `claude/issue-151-last-two`), and also without it for any slot that records a uuid.
+- Drift tradeoff: if the profile endpoint's uuid field ever changed meaning, every switch from a slot with a recorded uuid would now preserve instead of backing up a rotated login. That already happened with complete answers, since an email-and-org match with a conflicting uuid was already "alien". The newly exposed case is drift that also drops email or organization. `_resolved_matches_slot_identity` already condemns on a uuid conflict, so the engine is now consistent with its probe.
+- Self-switch side effect: a reconcile whose under-lock classification is now "alien" restores the slot's stored login and reports "Repaired". That is the existing alien behavior.
+
+Review round 1 (cold and silent-failure seats, Opus): neither found a Critical, and neither found an Important caused by the diff.
+- Important, pre-existing, folded in by controller ruling and then reverted (see round 2): the lenient org rule lets a sibling slot's login pass as the outgoing slot's. Personal and organization slots of one account share its uuid.
+- Important by the scale, filed as #314 (no data effect): a partial answer missing the organization, whose uuid one managed organization slot records, classifies "alien" rather than "foreign". The warning says the login matches no managed account instead of naming the slot.
+- Important by the scale, no known state: the uuid fallback compares the stored uuid unstripped. No writer of padded uuids is known, so no change.
+- Minors adopted: the table test is renamed `test_partial_identity_classification_by_outgoing_slot_uuid` and asserts `foreign_slot` too. The docstring and ruling say "matching no managed slot". The changelog says which accounts still back up. Not adopted: splitting the two-case fail-open test.
+
+Review round 2 (cold and silent-failure seats, Opus, on the round-1 fold-in): no Critical. The core #313 rule was verified again.
+- The sibling fold-in covered only one direction (cold): an organization slot whose personal sibling's login is live, with an answer carrying no organization, still passed as own-rotated. It could also regress (silent): if personal-account answers carry their personal org's uuid, a personal slot saved with org "" beside a Desktop-created slot recording that org would have its own rotations treated as the other slot's and never saved. It also made cached probe verdicts depend on other slots' rows. Which direction is reachable depends on whether `/api/oauth/profile` returns an organization for personal tokens, which the code can't tell. Controller ruling: revert the fold-in, superseding round 1's ruling to fold it in, and file the shared-uuid leniency in both directions with the open question as #315. Per the review-convergence rule, the round's new findings were in code the previous round added, and the other was pre-existing.
+- After the revert, the diff is the round-0 code both seats verified, plus the Minors above. No further seat.
+
