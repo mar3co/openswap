@@ -47,15 +47,14 @@ OWNERSHIP_CHECK = 30
 UNKNOWN_OWNER_WAIT = 120
 RESTORE_FAILED = "Could not restore Claude links. Open Claude once before signing in again."
 RESTORE_REINSTALL = "Could not restore Claude links. Open Claude once to restore its link handling, or reinstall Claude."
-RECONNECT = "click ••• next to a Claude profile in OpenSwap's Claude Desktop tab and choose Reconnect sign-in."
-OWNERSHIP_LOST = ("Claude sign-ins and app connections from your browser no longer come back through OpenSwap, "
-                  "so they may open in the wrong Claude profile. To fix it, " + RECONNECT)
-OWNERSHIP_TAKEN = ("Claude sign-ins and app connections from your browser now open in {app} instead of OpenSwap, "
-                   "so they may open in the wrong Claude profile. To fix it, " + RECONNECT)
-PAUSED = "Automatic sign-in is paused. To let OpenSwap open Claude links again, " + RECONNECT
+RECONNECT_MENU = "click ••• next to a Claude profile in OpenSwap's Claude Desktop tab and choose Reconnect sign-in"
+LATER = f"Later, you can also {RECONNECT_MENU}."
+OWNERSHIP_LOST = ("Claude sign-ins and app connections from your browser now open in {app} instead of OpenSwap, "
+                  "so they may open in the wrong Claude profile. Choose Reconnect to fix it. " + LATER)
+PAUSED = "Automatic sign-in is paused. Choose Reconnect to let OpenSwap open Claude links again. " + LATER
 SHARED_PAUSED = ("Automatic sign-in is paused, and more than one Claude profile is open, so a sign-in or app connection "
-                 "may open in the wrong profile. To fix it, " + RECONNECT)
-SETUP_FAILED = "Could not set up automatic sign-in. To retry, " + RECONNECT
+                 "may open in the wrong profile. Choose Reconnect to fix it. " + LATER)
+SETUP_FAILED = "Could not set up automatic sign-in. Choose Reconnect to try again. " + LATER
 
 
 def register_application(path):
@@ -225,9 +224,10 @@ def claim_step(*, current, application, claude, held, reconnecting, paused, noti
 
     Claude registers its links at every launch, so a handler held in this
     process and taken by Claude (``claude``) is claimed back. Taken by another
-    app it is lost, and only Reconnect sign-in claims again; an unknown owner
-    waits while the ownership check is ``pending``, and with no check left it is
-    lost too. A pause never claims.
+    app it is lost, and only Reconnect sign-in claims again, since that app may
+    be a link router the user chose. An owner macOS can't name waits while the
+    ownership check is ``pending``, then is claimed back: no app holds the
+    links to contend for them. A pause never claims.
     It is explained once per run, and again when ``shared``: a second Claude
     instance opened since the last check, so a link can reach the wrong profile.
     """
@@ -236,7 +236,9 @@ def claim_step(*, current, application, claude, held, reconnecting, paused, noti
     if paused:
         return "notice" if shared or not noticed else "paused"
     if held and not reconnecting and not claude:
-        return "wait" if current is None and pending else "lost"
+        if current is None:
+            return "wait" if pending else "claim"
+        return "lost"
     return "claim"
 
 
@@ -344,7 +346,7 @@ class MacOSLinks:
             # URL binding. LSRegisterURL can return success in that case.
             _logger.warning("Claude sign-in links: handler_ineligible restoring=%s", restoring)
             if not restoring:
-                raise ClaudeDesktopError("Move OpenSwap to Applications, reopen it, then " + RECONNECT)
+                raise ClaudeDesktopError(f"Move OpenSwap to Applications, reopen it, then {RECONNECT_MENU}.")
             raise ClaudeDesktopError(RESTORE_REINSTALL)
         def answered(error):
             if error is not None:
@@ -484,7 +486,7 @@ class DesktopSignInLinks:
         except ClaudeDesktopError as exc:
             log_failure("claim_request_failed", exc)
             self.changing = False
-            self._notice(str(exc), "setup_failed")
+            self._notice(str(exc), "setup_failed", reconnect=False)
         except Exception as exc:
             log_failure("claim_request_failed", exc)
             self.completions.put(("claim", False))
@@ -551,7 +553,7 @@ class DesktopSignInLinks:
             if needed is None:
                 self.reconnecting = False
                 log_failure("reconnect_profile_store_unavailable")
-                self.show_error(SETUP_FAILED)
+                self.show_error(SETUP_FAILED, reconnect=self.reconnect)
                 return
             if needed:
                 self.launched()
@@ -595,19 +597,25 @@ class DesktopSignInLinks:
             self._claim()
         except Exception as exc:
             log_failure("setup_failed", exc)
-            self.show_error(SETUP_FAILED)
+            self.show_error(SETUP_FAILED, reconnect=self.reconnect)
 
     def _lost(self, owner):
         self.held = False
         self.reconnecting = False
         self.native.pause(True)
-        self._notice(OWNERSHIP_TAKEN.format(app=owner.stem) if owner else OWNERSHIP_LOST, "handler_ownership_lost")
+        self._notice(OWNERSHIP_LOST.format(app=owner.stem), "handler_ownership_lost")
 
-    def _notice(self, message, reason):
+    def reconnect(self):
+        self.prepare(retry=True)
+
+    def _notice(self, message, reason, *, reconnect=True):
         self.noticed = True
         self.last_instances = self.native.instances()
         log_failure(reason)
-        self.show_error(message)
+        if reconnect:
+            self.show_error(message, reconnect=self.reconnect)
+        else:
+            self.show_error(message)
 
     def _sift(self, *, keep_callbacks):
         """Forward ordinary links now; callbacks expire, or all go when not kept.

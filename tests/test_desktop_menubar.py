@@ -701,3 +701,13 @@ def test_global_desktop_disabled_during_confirmation_never_starts_switch(app):
     app._make_desktop_switch('2', 'Work')(None)
     app._test_thread.assert_not_called()
     app.codex.switch_to.assert_not_called()
+
+
+@pytest.mark.parametrize("clicked, reconnects", [(1, 1), (0, 0)])
+def test_a_sign_in_notice_reconnects_only_from_its_button(clicked, reconnects):
+    app = extract_class(menubar.__file__, "MenuBarApp", ["_show_error"], {})()
+    app._alert = Mock(return_value=clicked)
+    reconnect = Mock()
+    app._show_error("Automatic sign-in is paused.", reconnect=reconnect)
+    assert app._alert.call_args.kwargs["ok"] == "Reconnect"
+    assert reconnect.call_count == reconnects
