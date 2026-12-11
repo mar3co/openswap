@@ -6,13 +6,14 @@ from unittest.mock import Mock, call
 import pytest
 
 from openswap.claude_desktop_links import (
-    DesktopSignInLinks, MAX_AGE, OWNERSHIP_CHECK, OWNERSHIP_LOST, PAUSED, RECHECK, SETUP_FAILED, SHARED_PAUSED, RESTORE_TIMEOUT,
+    DesktopSignInLinks, MAX_AGE, OWNERSHIP_CHECK, OWNERSHIP_LOST, OWNERSHIP_TAKEN, PAUSED, RECHECK, SETUP_FAILED, SHARED_PAUSED, RESTORE_TIMEOUT,
     UNKNOWN_OWNER_WAIT,
     claim_outcome, claim_step, link_route, ordinary_link, ownership_lost)
 from tests.test_claude_desktop_signin import GOOGLE, MAGIC, SSO
 
 OPENSWAP, CLAUDE = Path('/Applications/OpenSwap.app'), Path('/Applications/Claude.app')
 OTHER = Path('/Applications/Existing Router.app')
+TAKEN = OWNERSHIP_TAKEN.format(app='Existing Router')
 
 
 class Native:
@@ -989,7 +990,7 @@ def test_a_handler_another_app_takes_is_reported_once_and_only_reconnect_claims_
         e.router.poll()
     requests = len(e.native.requests)
     take_over(e)
-    e.error.assert_called_once_with(OWNERSHIP_LOST)
+    e.error.assert_called_once_with(TAKEN)
     for _ in range(3):
         relaunch(e)
     assert len(e.native.requests) == requests
@@ -1018,7 +1019,7 @@ def test_a_declined_claim_reports_only_the_claim_failure(env):
     e.native.respond(False)
     take_over(e)
     e.error.assert_called_once()
-    assert e.error.call_args.args[0] != OWNERSHIP_LOST
+    assert e.error.call_args.args[0] not in (OWNERSHIP_LOST, TAKEN)
 
 
 @pytest.mark.parametrize('state', ['claim_pending', 'disabled', 'not_needed', 'quitting'])
@@ -1038,7 +1039,7 @@ def test_no_loss_check_while_the_handler_is_in_flux_or_unneeded(env, state):
     e.native.owner = OTHER
     e.now[0] += OWNERSHIP_CHECK
     e.router.poll()
-    assert OWNERSHIP_LOST not in [call.args[0] for call in e.error.call_args_list]
+    assert not {OWNERSHIP_LOST, TAKEN} & {call.args[0] for call in e.error.call_args_list}
 
 
 def test_a_failed_reconnect_claim_shows_only_its_own_error(env):
@@ -1075,12 +1076,12 @@ def test_a_loss_check_that_cannot_run_yet_waits_and_then_reports(env, obstacle):
     else:
         del e.native.current
     e.router.poll()
-    e.error.assert_called_once_with(OWNERSHIP_LOST)
+    e.error.assert_called_once_with(TAKEN)
     assert len(e.native.requests) == 1
 
 
 @pytest.mark.parametrize('owner, requests, notice', [
-    ('claude', 2, False), ('other', 1, True), ('openswap', 1, False), ('never', 1, True)])
+    ('claude', 2, None), ('other', 1, TAKEN), ('openswap', 1, None), ('never', 1, OWNERSHIP_LOST)])
 def test_an_unknown_owner_after_holding_waits_then_counts_as_lost(env, owner, requests, notice):
     e = env
     claim(e)
@@ -1101,7 +1102,7 @@ def test_an_unknown_owner_after_holding_waits_then_counts_as_lost(env, owner, re
         e.now[0] += 1
     e.router.poll()
     assert len(e.native.requests) == requests
-    assert e.error.call_args_list == ([call(OWNERSHIP_LOST)] if notice else [])
+    assert e.error.call_args_list == ([call(notice)] if notice else [])
     assert e.router.verify_at is None
     if owner == 'never':
         assert e.native.paused()
@@ -1154,7 +1155,7 @@ def test_a_pause_after_a_reconnect_cancels_it_with_only_its_own_notice(env):
     store = e.router.needed
     e.router.needed = Mock(side_effect=OSError('registry unreadable'))
     e.router.prepare(retry=True)
-    e.router._lost()
+    e.router._lost(None)
     e.router.needed = store
     e.now[0] += RECHECK
     e.router.poll()
@@ -1180,7 +1181,7 @@ def test_a_pause_from_an_earlier_run_is_explained_once_and_never_claims(env, sta
     assert e.error.call_args_list == ([((PAUSED,),)] if notice else [])
 
 
-@pytest.mark.parametrize('owner, notices', [('claude', []), ('other', [OWNERSHIP_LOST])])
+@pytest.mark.parametrize('owner, notices', [('claude', []), ('other', [TAKEN])])
 @pytest.mark.parametrize('start', ['paused_in_an_earlier_run', 'claim_reported_failed_but_applied'])
 def test_links_openswap_holds_leave_no_pause_so_a_later_takeover_is_handled(env, start, owner, notices):
     e = env
@@ -1242,7 +1243,7 @@ def test_a_takeover_noticed_at_a_launch_is_not_explained_again_for_the_same_inst
     e.router.prepare()
     e.now[0] += 3
     e.router.poll()
-    e.error.assert_called_once_with(OWNERSHIP_LOST)
+    e.error.assert_called_once_with(TAKEN)
 
 
 @pytest.mark.parametrize(("link", "route"), [

@@ -47,10 +47,15 @@ OWNERSHIP_CHECK = 30
 UNKNOWN_OWNER_WAIT = 120
 RESTORE_FAILED = "Could not restore Claude links. Open Claude once before signing in again."
 RESTORE_REINSTALL = "Could not restore Claude links. Open Claude once to restore its link handling, or reinstall Claude."
-OWNERSHIP_LOST = "Claude links no longer open in OpenSwap, so a sign-in may open the wrong profile. Choose Reconnect sign-in in the profile menu to fix it."
-PAUSED = "Automatic sign-in is paused. Choose Reconnect sign-in in the profile menu to allow OpenSwap to open Claude links."
-SHARED_PAUSED = "Automatic sign-in is paused, and more than one Claude profile is open, so a sign-in or app connection may open in the wrong profile. Choose Reconnect sign-in in the profile menu to fix it."
-SETUP_FAILED = "Could not set up automatic sign-in. Choose Reconnect sign-in in the profile menu to retry."
+RECONNECT = "click ••• next to a Claude profile in OpenSwap's Claude Desktop tab and choose Reconnect sign-in."
+OWNERSHIP_LOST = ("Claude sign-ins and app connections from your browser no longer come back through OpenSwap, "
+                  "so they may open in the wrong Claude profile. To fix it, " + RECONNECT)
+OWNERSHIP_TAKEN = ("Claude sign-ins and app connections from your browser now open in {app} instead of OpenSwap, "
+                   "so they may open in the wrong Claude profile. To fix it, " + RECONNECT)
+PAUSED = "Automatic sign-in is paused. To let OpenSwap open Claude links again, " + RECONNECT
+SHARED_PAUSED = ("Automatic sign-in is paused, and more than one Claude profile is open, so a sign-in or app connection "
+                 "may open in the wrong profile. To fix it, " + RECONNECT)
+SETUP_FAILED = "Could not set up automatic sign-in. To retry, " + RECONNECT
 
 
 def register_application(path):
@@ -339,7 +344,7 @@ class MacOSLinks:
             # URL binding. LSRegisterURL can return success in that case.
             _logger.warning("Claude sign-in links: handler_ineligible restoring=%s", restoring)
             if not restoring:
-                raise ClaudeDesktopError("Move OpenSwap to Applications, reopen it, then choose Reconnect sign-in in the profile menu.")
+                raise ClaudeDesktopError("Move OpenSwap to Applications, reopen it, then " + RECONNECT)
             raise ClaudeDesktopError(RESTORE_REINSTALL)
         def answered(error):
             if error is not None:
@@ -461,9 +466,11 @@ class DesktopSignInLinks:
             if paused:
                 self.native.pause(False)
         elif step == "lost":
-            self._lost()
+            self._lost(current)
+        elif step == "notice" and shared:
+            self._notice(SHARED_PAUSED, "permission_paused_shared")
         elif step == "notice":
-            self._notice(SHARED_PAUSED if shared else PAUSED)
+            self._notice(PAUSED, "permission_paused")
         if step != "claim":
             return
         self.held = False
@@ -590,17 +597,15 @@ class DesktopSignInLinks:
             log_failure("setup_failed", exc)
             self.show_error(SETUP_FAILED)
 
-    def _lost(self):
+    def _lost(self, owner):
         self.held = False
         self.reconnecting = False
         self.native.pause(True)
-        self._notice(OWNERSHIP_LOST)
+        self._notice(OWNERSHIP_TAKEN.format(app=owner.stem) if owner else OWNERSHIP_LOST, "handler_ownership_lost")
 
-    def _notice(self, message):
+    def _notice(self, message, reason="setup_failed"):
         self.noticed = True
         self.last_instances = self.native.instances()
-        reason = {PAUSED: "permission_paused", SHARED_PAUSED: "permission_paused_shared",
-                  OWNERSHIP_LOST: "handler_ownership_lost"}.get(message, "setup_failed")
         log_failure(reason)
         self.show_error(message)
 
@@ -662,7 +667,7 @@ class DesktopSignInLinks:
                 if self.stopping or not self.enabled():
                     self.restore()
                 elif not self.held:
-                    self._notice(PAUSED)
+                    self._notice(PAUSED, "permission_paused")
             else:
                 _logger.info("Claude sign-in links: restore_completed success=%s", ok)
                 if ok:

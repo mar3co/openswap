@@ -15,6 +15,7 @@ opensoft.me/swap/changelog shows this file.
 
 ### Fixed
 
+- When Claude sign-ins and app connections stop coming back through OpenSwap, the notice now names the app that took them over, says what that means, and says where to find Reconnect sign-in. The other automatic sign-in notices point to the same place.
 - When Claude Code is signed in to a different account than its settings name, switching accounts no longer saves that login over the named account's when Claude's answer about the login leaves out the email or organization. Switching sets it aside and warns you, as it already did when the answer was complete. Accounts an older OpenSwap saved without an account ID still back up as before.
 - When OpenSwap has saved both the personal account and a team account of one Claude user, and one of them was saved without its organization, it no longer saves one's Claude Code login over the other's. It tells them apart by the login's organization and plan. When it can't, switching away sets the login aside and says OpenSwap couldn't tell whose it is, and choosing the account you're already on leaves the login in place and says so.
 - With more than one Claude Desktop profile open, sign-ins and app connections keep returning to the profile you choose. Before, opening a profile took Claude links away from OpenSwap and paused automatic sign-in until you chose Reconnect sign-in. A pause left from before this update clears by itself, as does any pause left in place while OpenSwap holds the links, so a later takeover is claimed back or reported again.
