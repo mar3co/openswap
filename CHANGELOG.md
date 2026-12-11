@@ -22,6 +22,8 @@ opensoft.me/swap/changelog shows this file.
 - Removing a profile whose files were already gone no longer says they are in the Trash.
 - Linking a Claude Desktop profile to a Claude Code account that an earlier OpenSwap saved no longer fails on every try when Claude Code's settings name that account but Claude Code is signed in as someone else. Setup now opens a separate browser sign-in for the profile's account and leaves your Claude Code login as it is.
 - When such a saved Claude Code account answers for the same email in another organization, setup now says which organization to choose.
+- With settings left by an older Claude Code that don't record which account is signed in, linking a Desktop profile no longer suggests replacing a Claude Code login that may belong to another account. Setup opens a separate browser sign-in instead.
+- If macOS stops naming any app for Claude links after a Claude launch, OpenSwap now says so after a few minutes and pauses automatic sign-in until you choose Reconnect sign-in. Before, it kept checking every second without telling you.
 
 ## 0.4.7 (2026-12-09)
 

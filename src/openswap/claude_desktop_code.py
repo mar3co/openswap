@@ -138,13 +138,17 @@ def verdict(status, found, profile, *, live=None, settled=False):
     help. Under a config that held still through the call it is foreign: the
     token is another account's login and the config was rewritten without it
     (#46). That login is the user's to keep, so this slot needs a separate
-    sign-in.
+    sign-in. A config with no account ID cannot tie an answer with no email to
+    itself either way, so one that contradicts the profile is treated the same.
     """
     if status not in ("verified", "incomplete"):
         return status
-    if live is not None and _contradicts(found, (live[2].lower(), live[1].lower(), live[0].casefold())):
-        return "foreign" if settled else "transient"
-    if _contradicts(found, identity(profile)):
+    contradicted = _contradicts(found, identity(profile))
+    if live is not None:
+        unvouched = not live[2] and not found["email"] and contradicted
+        if unvouched or _contradicts(found, (live[2].lower(), live[1].lower(), live[0].casefold())):
+            return "foreign" if settled else "transient"
+    if contradicted:
         return "mismatch"
     return "match" if status == "verified" else "incomplete"
 

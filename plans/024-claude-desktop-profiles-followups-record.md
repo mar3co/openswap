@@ -305,6 +305,21 @@ Review dispositions:
     - `login_mismatch`'s bool parameter renamed to `current`.
   - Noted, not adopted: checking the slot's own saved credential before opening a browser. The user ruled for the separate sign-in.
 
+## 2026-12-10: the last two #151 items
+
+Branch `claude/issue-151-last-two`, cut from main after #309 and #311 merged.
+
+Rulings (controller, within #151's fix directions):
+- Unknown handler: the wait is bounded by time, `UNKNOWN_OWNER_WAIT` = 120 s past the ownership check (about 150 s after a Claude launch), not by a check count, since the check runs every poll. Past the bound, `ownership_lost` counts an owner macOS cannot name, or cannot read, as taken. `claim_step` waits on an unknown owner only while an ownership check is still `pending` (`verify_at` set), so the claim check `_verify` hands it to reports it lost: `_lost` pauses and shows OWNERSHIP_LOST, whose text ("no longer open in OpenSwap") fits a missing handler. An owner that cannot be read at all ends in `_check_claim`'s SETUP_FAILED. The bound counts from when the check was due, so a wait spent while a claim was in flight or the profile store was unreadable counts toward it. That edge only reports sooner, and Reconnect recovers it. A later Claude launch moves the check and restarts the wait, which is harmless: a launching Claude registers itself, so the owner becomes known.
+- No-uuid config: in `verdict`'s live branch, when the config has no account uuid and the answer has no email, an answer that contradicts the profile counts as unvouched and is handled like a contradiction of the config: "foreign" (separate browser sign-in) under a config that held still, "transient" under one that changed. With an email in the answer, or a uuid in the config, the existing rules stand. The docs already say a login that "answers as another" account gets a separate sign-in, so they are unchanged for this item.
+
+
+Review dispositions (one cold seat, Opus; the diff is under 150 changed lines):
+- Important, filed as #313, not fixed here: after a "foreign" verdict, Claude Code's login is still the other account's while its settings name this slot. On the next switch, `_classify_outgoing_credential` cannot attribute a partial answer (no email) and fails open, writing that login over the slot's fresh sign-in. This is the engine's documented fail-open for partial identities. It is pre-existing (before this branch the no-uuid case was a "mismatch" with an unlinked slot, which the switch overwrote the same way), and #311's merged path reaches it with partial answers too. This branch's precondition, settings with no account uuid, needs an old Claude Code. The fix belongs in the switch engine with its own silent-failure seat. It weakens the 2026-12-10 user ruling for partial answers only: with a complete answer, the engine classifies the login as "alien" and never writes it.
+- Important by the scale, accepted with no change: an owner that cannot be read at all past the wait shows SETUP_FAILED a second time per Claude launch (once at the 2 s check, once when the wait ends), where it used to show once and then keep checking every second. The second alert accurately reports the check giving up. Reach needs `MacOSLinks.current` to raise persistently, which `URLForApplicationToOpenURL_` doesn't.
+- Minors adopted: the changelog line says "after a Claude launch"; the unknown-owner test is renamed to `..._waits_then_counts_as_lost`; `verdict` computes the profile contradiction once.
+- Minor, not adopted: no router-level test for an unreadable owner past the wait. The pure-function row pins the decision, and `_check_claim`'s SETUP_FAILED handling is unchanged.
+
 ## 2026-12-11: #313, switches backing up another account's login
 
 Branch `claude/issue-313-outgoing-backup`, cut from main.
