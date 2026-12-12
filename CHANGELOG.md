@@ -11,6 +11,12 @@ release workflow copies that section into the GitHub release, and
 opensoft.me/swap/changelog shows this file.
 -->
 
+## Unreleased
+
+### Fixed
+
+- When switching sets aside a Claude Code login that belongs to another of your saved accounts, the warning now names that account, or the accounts it could belong to, instead of saying the login matches none of them. This happened with accounts an older OpenSwap saved without their organization.
+
 ## 0.4.8 (2026-12-11)
 
 ### Fixed
