@@ -7728,14 +7728,14 @@ class TestProvenanceGuard:
             switcher, "_read_account_credentials",
             return_value=self._A1_BACKUP,
         ):
-            kind, foreign_slot = switcher._classify_outgoing_credential(
+            kind, owners = switcher._classify_outgoing_credential(
                 "1", "test@example.com", rotated,
                 {"live": rotated,
                  "resolved": {"uuid": "uuid-1", "email": None,
                               "organizationUuid": None}},
                 data,
             )
-        assert (kind, foreign_slot) == ("own-rotated", None)
+        assert (kind, owners) == ("own-rotated", [])
 
     @pytest.mark.parametrize("recorded_uuid", ["", "uuid-1"])
     def test_partial_identity_matching_nothing_falls_open_only_without_a_recorded_uuid(
@@ -7782,19 +7782,19 @@ class TestProvenanceGuard:
 
     @pytest.mark.parametrize("own_uuid, own_org, resolved, kind", [
         ("uuid-1", "", {"uuid": "uuid-nobody", "email": None,
-                        "organizationUuid": None}, ("alien", None)),
+                        "organizationUuid": None}, ("alien", [])),
         ("uuid-1", "", {"uuid": "uuid-nobody", "email": "elsewhere@example.com",
-                        "organizationUuid": None}, ("alien", None)),
+                        "organizationUuid": None}, ("alien", [])),
         ("uuid-1", "org-1", {"uuid": "uuid-1", "email": None,
-                             "organizationUuid": "org-other"}, ("alien", None)),
+                             "organizationUuid": "org-other"}, ("alien", [])),
         ("uuid-1", "org-1", {"uuid": "uuid-1", "email": None,
-                             "organizationUuid": None}, ("own-rotated", None)),
+                             "organizationUuid": None}, ("own-rotated", [])),
         ("", "", {"uuid": "uuid-nobody", "email": None,
-                  "organizationUuid": None}, ("unresolved", None)),
+                  "organizationUuid": None}, ("unresolved", [])),
         ("", "", {"uuid": "uuid-nobody", "email": "elsewhere@example.com",
-                  "organizationUuid": None}, ("unresolved", None)),
+                  "organizationUuid": None}, ("unresolved", [])),
         ("uuid-1", "", {"uuid": "uuid-2", "email": None,
-                        "organizationUuid": ""}, ("foreign", "2")),
+                        "organizationUuid": ""}, ("foreign", ["2"])),
     ])
     def test_partial_identity_classification_by_outgoing_slot_uuid(
         self, temp_home, mock_claude_config, sample_sequence_data,
@@ -7825,21 +7825,21 @@ class TestProvenanceGuard:
         assert got == kind
 
     @pytest.mark.parametrize("own_org, other_org, answer_org, plans, kind", [
-        ("", "org-team", "org-team", ("max", "team", "team"), ("foreign", "2")),
-        ("", "org-personal", "org-personal", ("max", "max", "max"), ("own-rotated", None)),
-        ("", "org-team", "org-team", ("team", "team", "team"), ("ambiguous", None)),
-        ("", "org-team", "org-team", (None, "team", "team"), ("ambiguous", None)),
-        ("", "org-team", "org-personal", ("max", "team", "max"), ("own-rotated", None)),
-        ("", "org-team", "org-third", ("max", "team", "team"), ("alien", None)),
-        ("org-team", "", None, ("team", "max", "max"), ("foreign", "2")),
-        ("org-team", "org-personal", None, ("team", "max", "team"), ("own-rotated", None)),
-        ("org-team", "org-personal", None, ("team", "max", "max"), ("foreign", "2")),
-        ("org-team", "org-personal", None, ("team", "pro", "enterprise"), ("own-rotated", None)),
-        ("org-a", "org-b", None, ("team", "team", "team"), ("ambiguous", None)),
-        ("org-team", "org-personal", None, ("team", "max", None), ("ambiguous", None)),
-        ("org-team", "org-personal", None, ("team", None, "team"), ("ambiguous", None)),
-        ("org-team", "org-team", "org-team", ("team", "team", "team"), ("own-rotated", None)),
-        ("org-team", "org-team", None, ("team", "team", "team"), ("own-rotated", None)),
+        ("", "org-team", "org-team", ("max", "team", "team"), ("foreign", ["2"])),
+        ("", "org-personal", "org-personal", ("max", "max", "max"), ("own-rotated", [])),
+        ("", "org-team", "org-team", ("team", "team", "team"), ("ambiguous", [])),
+        ("", "org-team", "org-team", (None, "team", "team"), ("ambiguous", [])),
+        ("", "org-team", "org-personal", ("max", "team", "max"), ("own-rotated", [])),
+        ("", "org-team", "org-third", ("max", "team", "team"), ("alien", [])),
+        ("org-team", "", None, ("team", "max", "max"), ("foreign", ["2"])),
+        ("org-team", "org-personal", None, ("team", "max", "team"), ("own-rotated", [])),
+        ("org-team", "org-personal", None, ("team", "max", "max"), ("foreign", ["2"])),
+        ("org-team", "org-personal", None, ("team", "pro", "enterprise"), ("own-rotated", [])),
+        ("org-a", "org-b", None, ("team", "team", "team"), ("ambiguous", [])),
+        ("org-team", "org-personal", None, ("team", "max", None), ("ambiguous", [])),
+        ("org-team", "org-personal", None, ("team", None, "team"), ("ambiguous", [])),
+        ("org-team", "org-team", "org-team", ("team", "team", "team"), ("own-rotated", [])),
+        ("org-team", "org-team", None, ("team", "team", "team"), ("own-rotated", [])),
     ])
     def test_a_login_slots_sharing_its_account_could_own_is_attributed_by_org_then_plan(
         self, temp_home, mock_claude_config, sample_sequence_data,
@@ -7869,14 +7869,15 @@ class TestProvenanceGuard:
         assert got == kind
 
     @pytest.mark.parametrize("slot_3_org, kind", [
-        ("org-team", ("foreign", "3")), ("", ("alien", None))])
+        ("org-team", ("foreign", ["3"])), ("", ("ambiguous-foreign", ["2", "3"]))])
     def test_a_login_only_other_slots_sharing_its_account_could_own_is_not_the_outgoing_slots(
         self, temp_home, mock_claude_config, sample_sequence_data, slot_3_org, kind,
     ):
         """A team login that two team records could own is not the outgoing
         personal slot's, so it is set aside and the slot restored, not left in
         place as undecidable (#315). The record holding the login's
-        organization is named as its owner."""
+        organization is named as its owner; when neither records it, both
+        are named as possible owners (#318)."""
         sample_sequence_data["accounts"]["3"] = {"email": "test@example.com"}
         for num, org in (("1", "org-p"), ("2", ""), ("3", slot_3_org)):
             sample_sequence_data["accounts"][num].update(uuid="uuid-1", organizationUuid=org)
@@ -7887,6 +7888,49 @@ class TestProvenanceGuard:
         with patch.object(
             switcher, "_read_account_credentials",
             side_effect=lambda num, email: backups[num],
+        ):
+            got = switcher._classify_outgoing_credential(
+                "1", "test@example.com", live,
+                {"live": live, "resolved": resolved}, switcher._get_sequence_data(),
+            )
+        assert got == kind
+
+    @pytest.mark.parametrize("own_uuid, others, answer_org, live_plan, kind", [
+        ("uuid-1", {"2": ("org-2", "team")}, None, "team", ("foreign", ["2"])),
+        ("uuid-1", {"2": ("", "team")}, "org-2", "team", ("foreign", ["2"])),
+        ("uuid-1", {"2": ("", "team")}, "org-2", "max", ("alien", [])),
+        ("uuid-1", {"2": ("", "max"), "3": ("", "team")}, "org-2", "team", ("foreign", ["3"])),
+        ("uuid-1", {"2": ("", "team"), "3": ("", "team")}, "org-2", "team",
+         ("ambiguous-foreign", ["2", "3"])),
+        ("uuid-1", {"2": ("", "max"), "3": ("org-2", "max")}, "org-2", "max", ("foreign", ["3"])),
+        ("uuid-1", {"2": ("", "max"), "3": ("org-2", "max")}, "org-2", "team", ("foreign", ["3"])),
+        ("uuid-1", {"2": ("org-3", "team")}, "org-2", "team", ("alien", [])),
+        ("", {"2": ("org-2", "team")}, None, "team", ("unresolved", [])),
+        ("", {"2": ("", "team"), "3": ("", "team")}, None, "max", ("foreign", ["2"])),
+    ])
+    def test_another_slots_login_is_attributed_when_one_side_records_no_organization(
+        self, temp_home, mock_claude_config, sample_sequence_data,
+        own_uuid, others, answer_org, live_plan, kind,
+    ):
+        """A login set aside as matching no slot outright is reported as the
+        slot's that records its account uuid when the answer or the slot
+        leaves the organization out and the saved plan agrees (#314), and
+        slots that organization and plan can't tell apart are named
+        together. A slot recording the answer's organization still wins
+        outright, and a login that would back up into an outgoing slot with
+        no recorded uuid still does."""
+        sample_sequence_data["accounts"]["1"]["uuid"] = own_uuid
+        sample_sequence_data["accounts"]["3"] = {"email": "account3@example.com"}
+        for num, (org, _) in others.items():
+            sample_sequence_data["accounts"][num].update(uuid="uuid-2", organizationUuid=org)
+        switcher, _, _ = self._setup_two_accounts(temp_home, sample_sequence_data)
+        backups = {"1": _login("rt-1", "max")}
+        backups.update({num: _login("rt-" + num, plan) for num, (_, plan) in others.items()})
+        live = _login("rt-x", live_plan)
+        resolved = {"uuid": "uuid-2", "email": None, "organizationUuid": answer_org}
+        with patch.object(
+            switcher, "_read_account_credentials",
+            side_effect=lambda num, email: backups.get(num, ""),
         ):
             got = switcher._classify_outgoing_credential(
                 "1", "test@example.com", live,
@@ -7914,7 +7958,7 @@ class TestProvenanceGuard:
                 current, "", live, {"live": live, "resolved": resolved},
                 switcher._get_sequence_data(),
             )
-        assert got == ("own-rotated", None)
+        assert got == ("own-rotated", [])
 
     @pytest.mark.parametrize("num", ["1", "2"])
     def test_live_owner_names_the_asked_slot_when_duplicate_records_both_own_the_login(
@@ -7984,6 +8028,51 @@ class TestProvenanceGuard:
                 "couldn't tell" in w and "openswap add --slot 1" in w
                 for w in result["warnings"]
             )
+
+    @pytest.mark.parametrize("target", ["1", "2"])
+    def test_a_login_only_other_slots_could_own_is_set_aside_naming_them(
+        self, temp_home, mock_claude_config, sample_sequence_data, target,
+    ):
+        """A team login two org-less team records could own is not the
+        outgoing personal slot's (#318). It is set aside and the warning
+        names both records, rather than calling the login unmanaged; a
+        self-switch restores the slot's own login."""
+        sample_sequence_data["sequence"] = [1, 2, 3]
+        sample_sequence_data["accounts"]["3"] = {"email": "account3@example.com"}
+        for num, org in (("1", ""), ("2", ""), ("3", "")):
+            sample_sequence_data["accounts"][num].update(uuid="uuid-1", organizationUuid=org)
+        switcher, creds_store, configs_store = self._setup_two_accounts(
+            temp_home, sample_sequence_data,
+        )
+        backup = _login("rt-1", "max")
+        creds_store[("1", "test@example.com")] = backup
+        configs_store[("1", "test@example.com")] = json.dumps({
+            "oauthAccount": {"emailAddress": "test@example.com", "accountUuid": "uuid-1"},
+        })
+        creds_store[("2", "account2@example.com")] = _login("rt-2", "team")
+        creds_store[("3", "account3@example.com")] = _login("rt-3", "team")
+        live = _login("rt-x", "team")
+        live_state = {"creds": live}
+        patches = self._install_store_patches(
+            switcher, creds_store, configs_store, live_state,
+        )
+        try:
+            with patch(
+                "openswap.oauth.fetch_oauth_profile",
+                return_value={"uuid": "uuid-1", "email": None, "organizationUuid": "org-team"},
+            ), patch.object(switcher, "list_accounts"):
+                result = switcher.switch_to(target, json_output=True)
+        finally:
+            for p in patches:
+                p.stop()
+        assert creds_store[("1", "test@example.com")] == backup
+        email = "test@example.com" if target == "1" else "account2@example.com"
+        assert live_state["creds"] == creds_store[(target, email)]
+        assert creds_store[("2", "account2@example.com")] == _login("rt-2", "team")
+        assert creds_store[("3", "account3@example.com")] == _login("rt-3", "team")
+        assert len(switcher.list_unclaimed_credentials()) == 1
+        assert [w for w in result["warnings"] if "Account-2 or Account-3" in w and "couldn't tell" in w]
+        assert not [w for w in result["warnings"] if "does not match a managed account" in w]
 
     def test_foreign_attribution_survives_missing_email(
         self, temp_home, mock_claude_config, sample_sequence_data,
@@ -8376,7 +8465,7 @@ class TestSelfSwitchProvenance:
                               "organizationUuid": ""},
             ), patch.object(
                 switcher, "_classify_outgoing_credential",
-                return_value=("unresolved", None),
+                return_value=("unresolved", []),
             ), patch.object(switcher, "list_accounts"):
                 result = switcher.switch_to("1", json_output=True)
         finally:

@@ -1811,10 +1811,11 @@ class SwitchMixin:
         original_creds: str,
         provenance: dict,
         data: dict,
-    ) -> tuple[str, str | None]:
+    ) -> tuple[str, list[str]]:
         """Decide what the switch-time backup may do with the live credential.
 
-        Returns ``(kind, foreign_slot)``:
+        Returns ``(kind, owners)``, where ``owners`` are the other managed
+        slots the login is attributed to (empty unless stated below):
 
         - ``"own-bytes"``      — byte-identical to the slot's stored backup;
           nothing changed, nothing to capture.
@@ -1825,13 +1826,13 @@ class SwitchMixin:
           (the live→backup re-sync that keeps slots alive across Claude
           Code's routine refresh-token rotations).
         - ``"foreign"``        — uuid-positively resolved to *another* managed
-          slot (``foreign_slot``) holding a different lineage; backing it up
+          slot (``owners[0]``) holding a different lineage; backing it up
           here would destroy this slot's only refresh token (issue #117's
           poisoning). Preserved in a safety copy, never written into any
           slot: identity proves ownership, not generation freshness.
-        - ``"foreign-synced"`` — resolved to another managed slot whose
-          stored backup already holds this exact lineage; nothing needs
-          preserving, nothing may be written.
+        - ``"foreign-synced"`` — resolved to another managed slot
+          (``owners[0]``) whose stored backup already holds this exact
+          lineage; nothing needs preserving, nothing may be written.
         - ``"wiped"``          — an OAuth blob whose token fields are all
           empty: Claude Code's ``invalid_grant`` reaction empties
           ``accessToken``/``refreshToken`` in place, keeping the wrapper and
@@ -1846,11 +1847,17 @@ class SwitchMixin:
           match without uuid confirmation), or any identity matching no
           managed slot whose uuid the outgoing slot's recorded uuid rules
           out (issue #313: Claude Code signed in as another account under a
-          config naming this slot). Preserved in a safety copy.
+          config naming this slot). Slots recording its uuid count as no
+          match when their organization or saved plan rules them out.
+          Preserved in a safety copy.
         - ``"ambiguous"``      — the outgoing slot and others sharing its uuid
           could own the login, and neither its organization nor its plan
           tells them apart (#315). Preserved like ``"alien"`` on a switch to
           another slot; a self-switch leaves everything in place.
+        - ``"ambiguous-foreign"`` — not the outgoing slot's, and several
+          other slots sharing its uuid (``owners``) could own it, with
+          neither organization nor plan telling them apart (#318). Routed
+          like ``"alien"``.
         - ``"known-foreign"``  — the switch-time oracle failed, but a
           collect-pass probe in this process already condemned this exact
           lineage (a cached definitive verdict, revalidated against the
@@ -1873,17 +1880,17 @@ class SwitchMixin:
         """
         backup = self._read_account_credentials(current_account, current_email)
         if backup and backup == original_creds:
-            return ("own-bytes", None)
+            return ("own-bytes", [])
         if backup and (
             oauth.credential_fingerprint(backup)
             == oauth.credential_fingerprint(original_creds)
         ):
-            return ("own-family", None)
+            return ("own-family", [])
         live_oauth = oauth.extract_oauth_data(original_creds)
         if live_oauth is not None and not (
             live_oauth.get("accessToken") or live_oauth.get("refreshToken")
         ):
-            return ("wiped", None)
+            return ("wiped", [])
         resolved = provenance.get("resolved")
         if resolved is None or provenance.get("live") != original_creds:
             if self._probe_verdicts.get(
@@ -1892,8 +1899,8 @@ class SwitchMixin:
                     oauth.credential_fingerprint(original_creds) or "",
                 )
             ) is False:
-                return ("known-foreign", None)
-            return ("unresolved", None)
+                return ("known-foreign", [])
+            return ("unresolved", [])
         r_email = resolved.get("email") or ""
         r_org = resolved.get("organizationUuid") or ""
         r_uuid = (resolved.get("uuid") or "").strip()
@@ -1909,9 +1916,10 @@ class SwitchMixin:
                 data, r_uuid, r_org, original_creds, current_account
             )
             if owners == [current_account]:
-                return ("own-rotated", None)
+                return ("own-rotated", [])
             if len(owners) > 1 and current_account in owners:
-                return ("ambiguous", None)
+                return ("ambiguous", [])
+            candidates = owners
             if len(owners) > 1 and r_org:
                 # An org-less sibling may be a duplicate record, but the
                 # login is the account recording its organization either way.
@@ -1920,7 +1928,10 @@ class SwitchMixin:
                     if data["accounts"][n].get("organizationUuid") == r_org
                 ]
             if len(owners) != 1:
-                return ("alien", None)
+                return self._unmatched_kind(
+                    data, r_uuid, r_org, original_creds, current_account,
+                    candidates,
+                )
             slot = owners[0]
         else:
             slot = self._find_account_slot(data, r_email, r_org) if r_email else None
@@ -1946,7 +1957,8 @@ class SwitchMixin:
                     slot = num
                     break
         if slot == current_account:
-            return ("own-rotated", None)
+            return ("own-rotated", [])
+        unmatched = (data, r_uuid, r_org, original_creds, current_account)
         if slot is None:
             # A positive "alien" needs a structurally complete identity —
             # email plus organization — matching nothing, or a uuid the
@@ -1956,27 +1968,72 @@ class SwitchMixin:
             # schema drift and must fail open like any other oracle
             # degradation, not preserve-and-skip.
             if r_email and resolved.get("organizationUuid") is not None:
-                return ("alien", None)
+                return self._unmatched_kind(*unmatched)
             if r_uuid and own_uuid:
-                return ("alien", None)
-            return ("unresolved", None)
+                return self._unmatched_kind(*unmatched)
+            return ("unresolved", [])
         # A cross-slot attribution must be uuid-positive: an email+org match
         # against a slot with no recorded uuid (add-token placeholder) is not
-        # evidence enough to name that slot in user output — treat as alien.
+        # evidence enough to name that slot in user output — treat as
+        # unmatched.
         stored_uuid = (
             data.get("accounts", {}).get(slot, {}).get("uuid") or ""
         ).strip()
         if not r_uuid or stored_uuid != r_uuid:
-            return ("alien", None)
+            return self._unmatched_kind(*unmatched)
         foreign_email = data.get("accounts", {}).get(slot, {}).get("email", "")
-        foreign_backup = self._read_account_credentials(slot, foreign_email)
-        if foreign_backup and (
-            foreign_backup == original_creds
-            or oauth.credential_fingerprint(foreign_backup)
+        return self._foreign_kind(
+            slot, self._read_account_credentials(slot, foreign_email),
+            original_creds,
+        )
+
+    def _unmatched_kind(
+        self, data: dict, r_uuid: str, r_org: str, original_creds: str,
+        current_account: str, owners: list[str] | None = None,
+    ) -> tuple[str, list[str]]:
+        """How to report a login that matches no slot outright, which is set
+        aside either way: as another slot's when slots recording its uuid
+        lack an organization on one side or the other (#314), naming every
+        slot organization and plan can't tell apart (#318), else
+        ``"alien"``.
+        ``owners`` is ``_uuid_owners``' answer when the caller has it.
+        """
+        if owners is None:
+            owners = self._uuid_owners(
+                data, r_uuid, r_org, original_creds, current_account
+            ) if r_uuid else []
+        if len(owners) > 1 and r_org:
+            owners = [
+                n for n in owners
+                if data["accounts"][n].get("organizationUuid") == r_org
+            ] or owners
+        if len(owners) > 1:
+            return ("ambiguous-foreign", owners)
+        if not owners:
+            return ("alien", [])
+        slot = owners[0]
+        backup = self._read_account_credentials(
+            slot, data["accounts"][slot].get("email", "")
+        )
+        # _uuid_owners may name a slot without checking its plan.
+        plan = oauth.plan_kind(original_creds)
+        if plan and oauth.plan_kind(backup) not in (plan, None):
+            return ("alien", [])
+        return self._foreign_kind(slot, backup, original_creds)
+
+    @staticmethod
+    def _foreign_kind(
+        slot: str, backup: str, original_creds: str,
+    ) -> tuple[str, list[str]]:
+        """``"foreign-synced"`` when ``slot``'s backup already holds this
+        login's lineage, else ``"foreign"``."""
+        if backup and (
+            backup == original_creds
+            or oauth.credential_fingerprint(backup)
             == oauth.credential_fingerprint(original_creds)
         ):
-            return ("foreign-synced", slot)
-        return ("foreign", slot)
+            return ("foreign-synced", [slot])
+        return ("foreign", [slot])
 
     def _stash_live_credential(
         self,
@@ -2474,7 +2531,7 @@ class SwitchMixin:
                 # identity oracle is strictly advisory — "unresolved" falls
                 # back to the exact pre-fix backup, so endpoint state never
                 # decides whether a switch completes.
-                kind, foreign_slot = self._classify_outgoing_credential(
+                kind, owners = self._classify_outgoing_credential(
                     current_account, current_email, original_creds,
                     provenance, data,
                 )
@@ -2496,7 +2553,10 @@ class SwitchMixin:
                         "from": from_ref, "to": from_ref,
                         "warnings": warnings_out, "outgoing": kind,
                     }
-                if kind in ("foreign", "alien", "known-foreign", "ambiguous"):
+                if kind in (
+                    "foreign", "alien", "known-foreign", "ambiguous",
+                    "ambiguous-foreign",
+                ):
                     # Positively not this slot's bytes: never into a slot;
                     # never silently destroyed. The safety copy (which raises
                     # on failure, aborting before the live store is
@@ -2510,9 +2570,19 @@ class SwitchMixin:
                             "Credential ownership mismatch detected. The live "
                             "credential was preserved and was not written "
                             f"into Account-{current_account}. If Account-"
-                            f"{foreign_slot} later cannot authenticate, log "
+                            f"{owners[0]} later cannot authenticate, log "
                             "in as it and run: openswap add --slot "
-                            f"{foreign_slot}"
+                            f"{owners[0]}"
+                        )
+                    elif kind == "ambiguous-foreign":
+                        names = " or ".join(f"Account-{n}" for n in owners)
+                        msg = (
+                            "OpenSwap couldn't tell which of your saved "
+                            "accounts the live login belongs to: "
+                            f"{names}. It was preserved and not written "
+                            f"into Account-{current_account}. If one of them "
+                            "later cannot authenticate, log in as it and "
+                            "run: openswap add --slot <its number>"
                         )
                     elif kind == "ambiguous":
                         msg = (
@@ -2549,7 +2619,7 @@ class SwitchMixin:
                     # may be written.
                     msg = (
                         "Credential ownership mismatch detected. The live "
-                        f"credential already matches Account-{foreign_slot}'s "
+                        f"credential already matches Account-{owners[0]}'s "
                         "stored backup, so nothing was written into "
                         f"Account-{current_account}."
                     )
