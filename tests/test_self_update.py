@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import plistlib
 import time
 from pathlib import Path
@@ -250,8 +251,8 @@ class TestInstallDownload:
 # ---- Homebrew ---------------------------------------------------------------------
 
 def test_brew_runs_first_on_path_with_hints_and_auto_update_off(tmp_path):
-    env = self_update.brew_environment(tmp_path / "opt" / "homebrew" / "bin" / "brew", {"PATH": "/usr/bin:/me/bin", "HOME": "/me"})
-    assert env["PATH"].split(":") == [str(tmp_path / "opt" / "homebrew" / "bin"), "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/me/bin"]
+    env = self_update.brew_environment(tmp_path / "opt" / "homebrew" / "bin" / "brew", {"PATH": os.pathsep.join(["/usr/bin", "/me/bin"]), "HOME": "/me"})
+    assert env["PATH"].split(os.pathsep) == [str(tmp_path / "opt" / "homebrew" / "bin"), "/usr/bin", "/bin", "/usr/sbin", "/sbin", "/me/bin"]
     assert env["HOME"] == "/me"
     assert env["HOMEBREW_NO_AUTO_UPDATE"] == "1" and env["HOMEBREW_NO_ENV_HINTS"] == "1" and env["NO_COLOR"] == "1"
 
@@ -433,11 +434,12 @@ class TestMenuBarUpdateNow:
 
     def test_the_worker_installs_by_method_and_leaves_a_result(self, app, monkeypatch):
         monkeypatch.setattr(self_update, "run_homebrew_upgrade", lambda v: f"brew {v}")
-        monkeypatch.setattr(self_update, "install_download", lambda v: Path("/Applications/OpenSwap.app"))
+        installed = Path("/Applications/OpenSwap.app")
+        monkeypatch.setattr(self_update, "install_download", lambda v: installed)
         app._self_update_worker("0.5.0", "homebrew")
         assert app._self_update_result == ("brew 0.5.0", None)
         app._self_update_worker("0.5.0", "download")
-        assert app._self_update_result == ("OpenSwap 0.5.0 is in /Applications.", None)
+        assert app._self_update_result == (f"OpenSwap 0.5.0 is in {installed.parent}.", None)
 
         def fail(v):
             raise ClaudeSwitchError("no network")
