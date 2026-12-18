@@ -13,6 +13,10 @@ opensoft.me/swap/changelog shows this file.
 
 ## Unreleased
 
+### Added
+
+- Update OpenSwap from the menu bar: when a newer release is out, More… › Update available offers **Update Now**. With the Homebrew cask it runs `brew update` and `brew upgrade --cask openswap` for you (their output goes to `self-update.log` in OpenSwap's data folder); for a copy installed from the DMG it downloads the release for your Mac, checks it against the published checksum and the publisher signature of the copy you run, and puts it in place. Either way OpenSwap restarts on the new version and says so once. A source install still updates with `openswap upgrade`, and a copy still on its disk image, or one not signed by a team, is pointed at the releases page as before.
+
 ### Fixed
 
 - When switching sets aside a Claude Code login that belongs to another of your saved accounts, the warning now names that account, or the accounts it could belong to, instead of saying the login matches none of them. This happened with accounts an older OpenSwap saved without their organization.
