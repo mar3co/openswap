@@ -513,7 +513,8 @@ letters, digits, `_` and `-`. A backend ignores a feature it does not know;
 v1 defines `"origin"`, `"key_rotation"` (see
 [Optional key rotation](#optional-key-rotation-v1-extension)), `"attention"`
 (see [Optional session attention](#optional-session-attention-v1-extension)),
-`"attention_origin"` (see [Reply origin](#reply-origin)) and
+`"attention_origin"` (see [Reply origin](#reply-origin)),
+`"slack_replies"` (see [Replies from Slack](#replies-from-slack)) and
 `"hosted_sessions"` (see
 [Optional hosted sessions](#optional-hosted-sessions-v1-extension)). The response's
 `features` is the subset of the request the backend accepts. The request
@@ -695,7 +696,8 @@ once per item ID). A revocation clears it.
 (set only there, never from the backend). With notices off the worker sends
 `items: []` and `replies_enabled: false`. With replies off every item's
 `actions` is empty (with [Reply origin](#reply-origin): with both reply
-switches off). These are promises of the reference worker; a backend
+switches off; with [Replies from Slack](#replies-from-slack), an item of a
+session started there keeps them while that switch is on). These are promises of the reference worker; a backend
 need not refuse a request that breaks them.
 
 `items` holds 0–50 entries, the newest open items, each a closed object with
@@ -866,8 +868,9 @@ registrations' heartbeat responses are unchanged.
 - `answers`, exactly for `answer`: 1–4 closed `{question, option}` objects,
   0-based positions in the item's `detail.questions` and that question's
   `options`, one per question. Never titles.
-- `text`, exactly for `message`: 1–1,000 characters; newline, carriage return
-  and tab allowed, no other control character.
+- `text`, exactly for `message`: 1–1,000 characters (1–4,000 [from
+  Slack](#replies-from-slack)); newline, carriage return and tab allowed, no
+  other control character.
 
 A reply names an item, never a prompt's own identifier: each item stands for
 one prompt and its ID is never reused, and the Mac keeps the mapping to the
@@ -918,7 +921,8 @@ assistant's reply only to such a registration.
   Mac; `false` with notices off. An item's `actions` lists what the item
   takes while either reply switch is on (one exception: [Replies from
   assistants](#replies-from-assistants)); the two switches say which source
-  may send them, and with both off `actions` is empty. A backend shows the
+  may send them, and with both off `actions` is empty (but see [Replies from
+  Slack](#replies-from-slack)). A backend shows the
   actions to the owner's device only with `replies_enabled`, and to an
   assistant only with `assistant_replies_enabled`.
 - **Replies.** Each `attention_replies` entry gains `origin`, a closed object:
@@ -954,6 +958,43 @@ one reply per item. It accepts `"attention_origin"`, stores the assistants'
 switch, puts `origin` on every reply to a registration that acknowledged it,
 and withholds assistant replies from any other; it does not withdraw replies
 (the Mac's own gate refuses them).
+
+### Replies from Slack
+
+The owner can start a [hosted session](#optional-hosted-sessions-v1-extension)
+from Slack (its submission's `origin` is `slack`) and answer it there, under a
+third switch of its own on the Mac. A worker advertises `"slack_replies"` with
+`"attention_origin"`, and uses everything below only after a registration
+whose `capabilities` the backend acknowledged with both.
+
+- **Report.** The `attention` request gains `slack_replies_enabled` (boolean),
+  the Mac's **Replies from Slack** switch, set only on the Mac; `false` with
+  notices off. A backend starts a session from Slack, and takes
+  a reply there, only with it.
+- **Replies.** `origin` may also be `{"kind": "slack"}`: the owner's own reply,
+  sent in Slack. The Mac applies it only while **Replies from Slack** (and
+  notices) are on and only to an item of a hosted session whose submission's
+  `origin` was `slack`; otherwise `refused` (`item_closed` once that session
+  ended). An item of such a session has its `actions` while that switch is on,
+  whatever the other two say. Its `message` holds up to 4,000 characters, and reaches Claude Code
+  after the note `Reply from the owner in Slack:`. Without the acknowledgement
+  that origin is malformed (`refused`).
+- **Prompts.** A prompt of a session started from Slack opens an item while
+  **Replies from Slack** is on, instead of **Replies from assistants**. Once
+  open, the owner's phone or watch, or an assistant, may answer it too, each
+  under its own switch.
+- **Without the acknowledgement** a session started from Slack needs both
+  **Replies from Slack** and **Replies from assistants** for its prompts, and a
+  reply to it with origin `app` needs **Replies from Slack** as well as the
+  owner's own switch, since it may have been sent in Slack. So that switch
+  being off always means nothing sent in Slack is applied.
+- **Close reason.** `answered_from_watch`, as for any reply of the owner's own.
+
+It installs no hooks: a session the owner started at the Mac never takes a
+reply from Slack. The reference service accepts `"slack_replies"`, stores the
+switch, and withholds such replies from a registration that did not
+acknowledge it; `attention-reply --slack` queues one, only for a session job
+whose `origin` is `slack`.
 
 ## Optional hosted sessions (v1 extension)
 
@@ -1040,7 +1081,8 @@ registration whose `capabilities` the backend acknowledged with it.
   `deny`, and `allow` (a permission) or `answer` (a question) only while
   details are on and the item shows the whole call or every question exactly.
   A prompt opens an item only while the Mac's notices, details and assistant
-  replies are on and a report will carry the item, now or once the backend is
+  replies (for a session started from Slack, [Replies from
+  Slack](#replies-from-slack)) are on and a report will carry the item, now or once the backend is
   reachable again: the pairing is not revoked or expired, its registration
   holds the backend's acknowledgements of `"attention"`, `"attention_origin"`
   and `"hosted_sessions"` (and has not sent `capabilities` since without an
@@ -2407,6 +2449,12 @@ options, the
 channel turn carrying the message's own token, or the woken turn's prompt
 carrying a wake hook's note and text (above). Otherwise the item closes
 with its usual reason and the reply stays `sent`.
+
+#### The Replies from Slack switch
+
+A fifth switch, **Replies from Slack** (off by default, set on this Mac only),
+lets the owner answer from Slack the hosted sessions they started there: see
+[Replies from Slack](#replies-from-slack).
 
 #### Replies from assistants
 

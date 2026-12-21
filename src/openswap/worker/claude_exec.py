@@ -537,6 +537,7 @@ class ClaudeCodeAdapter(CodexExecAdapter):
         if job.mode == SESSION_MODE:
             state = self._run_for(run)
             state.session = self.sessions.open(job.job_id, state.run_dir / STDIN_FILE, cwd=str(workspace.cwd),
+                                               origin=job.origin.kind if job.origin is not None else None,
                                                monotonic=self._monotonic)
             # Claude Code starts once its stdin has a writer: this one, outside the live lock.
             state.session.begin(build_prompt(job.task, workspace))

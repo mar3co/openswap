@@ -124,11 +124,13 @@ class ControlStore:
                                  ("previous_until", "REAL"), ("promoted_at", "REAL")):
                 if column not in columns:
                     db.execute(f"ALTER TABLE devices ADD COLUMN {column} {kind}")
-            # Attention origin extension: the assistants' switch (NULL: a report without it) and
+            # Attention origin extension: the assistants' switch, Slack's (NULL: a report without it) and
             # each reply's origin (NULL: the owner's app). Hosted sessions: the details switch.
             columns = {r[1] for r in db.execute("PRAGMA table_info(attention)")}
             if "assistant_replies" not in columns:
                 db.execute("ALTER TABLE attention ADD COLUMN assistant_replies INTEGER")
+            if "slack_replies" not in columns:
+                db.execute("ALTER TABLE attention ADD COLUMN slack_replies INTEGER")
             if "details" not in columns:
                 db.execute("ALTER TABLE attention ADD COLUMN details INTEGER")
             if "origin" not in {r[1] for r in db.execute("PRAGMA table_info(attention_replies)")}:
@@ -189,7 +191,7 @@ class ControlStore:
         switches, and the close reasons it reported for items it had listed),
         or None when it has never reported (for the operator and tests)."""
         with closing(self.connect()) as db:
-            row = db.execute("SELECT notices,replies,items,assistant_replies,details FROM attention WHERE device=?",
+            row = db.execute("SELECT notices,replies,items,assistant_replies,details,slack_replies FROM attention WHERE device=?",
                              (worker_id,)).fetchone()
             closed = db.execute("SELECT id,reason FROM attention_closed WHERE device=? ORDER BY rowid",
                                 (worker_id,)).fetchall()
@@ -205,28 +207,39 @@ class ControlStore:
             report["assistant_replies_enabled"] = bool(row[3])
         if row[4] is not None:
             report["details_enabled"] = bool(row[4])
+        if row[5] is not None:
+            report["slack_replies_enabled"] = bool(row[5])
         return report
 
     def attention_reply(self, worker_id: str, item_id: str, action: str, *, answers=None, text_value=None,
-                        assistant: str | None = None) -> str:
+                        assistant: str | None = None, slack: bool = False) -> str:
         """Queue a reply to one of the worker's open items, as the owner's phone or
-        watch would, or with ``assistant`` (its label) as an assistant acting for
-        the owner (for the operator and tests). Refused (ProtocolError) unless
+        watch would, with ``assistant`` (its label) as an assistant acting for
+        the owner, or with ``slack`` as the owner in Slack, only to a session
+        started there (for the operator and tests). Refused (ProtocolError) unless
         the worker's latest report lists the item open with that action and
         replies from that source on (an assistant's also needs the worker's
-        current registration to have "attention_origin" accepted), and the item
-        has no reply yet."""
+        current registration to have "attention_origin" accepted, Slack's
+        "slack_replies" too), and the item has no reply yet."""
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT replies,items,assistant_replies FROM attention WHERE device=?",
+            row = db.execute("SELECT replies,items,assistant_replies,slack_replies FROM attention WHERE device=?",
                              (worker_id,)).fetchone()
             item = next((i for i in json.loads(row[1]) if i["id"] == item_id), None) if row is not None else None
             if item is None:
                 raise ProtocolError("item_closed", 409)
             origin = None
-            if assistant is not None:
+            device = db.execute("SELECT id,epoch FROM devices WHERE id=?", (worker_id,)).fetchone()
+            if slack:
+                origin = reply_origin({"kind": "slack"}, slack=True)
+                if not row[3] or not (self._advertised(db, device, "attention_origin")
+                                      and self._advertised(db, device, "slack_replies")):
+                    raise ProtocolError("replies_off", 409)
+                if db.execute("SELECT 1 FROM jobs WHERE id=? AND json_extract(payload,'$.origin.kind')='slack'",
+                              (item.get("job_id"),)).fetchone() is None:
+                    raise ProtocolError("action_not_offered")
+            elif assistant is not None:
                 origin = reply_origin({"kind": "assistant", "label": assistant})
-                device = db.execute("SELECT id,epoch FROM devices WHERE id=?", (worker_id,)).fetchone()
                 if not row[2] or not self._advertised(db, device, "attention_origin"):
                     raise ProtocolError("replies_off", 409)
             elif not row[0]:
@@ -243,7 +256,7 @@ class ControlStore:
                 reply["answers"] = answers
             if action == "message":
                 reply["text"] = text_value
-            attention_reply(reply)
+            attention_reply({**reply, "origin": origin or {"kind": "app"}}, origin=True, slack=slack)
             db.execute("INSERT INTO attention_replies (id,device,item,payload,expiry,origin) VALUES (?,?,?,?,?,?)",
                        (reply["id"], worker_id, item_id, json.dumps(reply), now + REPLY_SECONDS,
                         json.dumps(origin) if origin is not None else None))
@@ -415,7 +428,9 @@ class ControlStore:
     def _owed_replies(cls, db, device, now):
         """The replies still owed: unacknowledged, unexpired, their item still listed.
         Each names its origin for a registration with "attention_origin" accepted;
-        any other gets the owner's own replies only."""
+        any other gets the owner's own replies only, and one from Slack goes only with
+        "slack_replies" accepted too."""
+        slack = cls._advertised(db, device, "slack_replies")
         origins = cls._advertised(db, device, "attention_origin")
         report = db.execute("SELECT items FROM attention WHERE device=?", (device["id"],)).fetchone()
         open_items = {item["id"] for item in json.loads(report[0])} if report is not None else set()
@@ -424,6 +439,8 @@ class ControlStore:
         owed = []
         for item, payload, origin in rows:
             if item not in open_items or (origin is not None and not origins):
+                continue
+            if origin is not None and json.loads(origin)["kind"] == "slack" and not slack:
                 continue
             owed.append({**json.loads(payload), **({"origin": json.loads(origin or '{"kind": "app"}')}
                                                    if origins else {})})
@@ -549,7 +566,9 @@ class ControlStore:
             # Optional session attention extension: atomically replace the open items
             # and record each close once, with its reason.
             origins = self._advertised(db, device, "attention_origin")
-            data = attention_report(value, origin=origins, sessions=self._advertised(db, device, "hosted_sessions"))
+            slack = origins and self._advertised(db, device, "slack_replies")
+            data = attention_report(value, origin=origins, slack=slack,
+                                    sessions=self._advertised(db, device, "hosted_sessions"))
             self._epoch(data, device)
             if not self._advertised(db, device, "attention"):
                 raise ProtocolError("invalid_request")
@@ -560,11 +579,12 @@ class ControlStore:
                         (item["job_id"], device["id"], SESSION_MODE)).fetchone() is None:
                     raise ProtocolError("invalid_request")
             details = data.get("details_enabled")
-            db.execute("INSERT OR REPLACE INTO attention (device,notices,replies,items,assistant_replies,details) "
-                       "VALUES (?,?,?,?,?,?)",
+            db.execute("INSERT OR REPLACE INTO attention "
+                       "(device,notices,replies,items,assistant_replies,details,slack_replies) VALUES (?,?,?,?,?,?,?)",
                        (device["id"], int(data["notices_enabled"]), int(data["replies_enabled"]),
                         json.dumps(data["items"]), int(data["assistant_replies_enabled"]) if origins else None,
-                        None if details is None else int(details)))
+                        None if details is None else int(details),
+                        int(data["slack_replies_enabled"]) if slack else None))
             # A close is kept for any item this service listed since the worker
             # paired (a close can arrive reports after the item left the list);
             # one for an item it never listed is ignored.

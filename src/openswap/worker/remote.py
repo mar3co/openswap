@@ -46,7 +46,7 @@ WIRE_DIAGNOSTICS = {"workspace_refused": "provider_unavailable", "origin_refused
 # What this worker advertises with `capabilities` after each registration, and
 # again whenever the set changes: it adds SESSION_FEATURE only while this Mac may
 # host sessions (live.sessions_available), the one feature that can change.
-WORKER_FEATURES = ("origin", "key_rotation", "attention", "attention_origin")
+WORKER_FEATURES = ("origin", "key_rotation", "attention", "attention_origin", "slack_replies")
 SESSION_FEATURE = "hosted_sessions"
 # After a failed rotation (lost response, refused, Keychain failure) the next
 # attempt waits this long; the old key keeps working meanwhile.
@@ -450,6 +450,10 @@ class RemoteClient:
         # assistants' switch and replies their source.
         self._attention_origin_epoch = (recorded[0] if recorded is not None and "attention_origin" in recorded[1]
                                         else None)
+        # ...and the one whose "slack_replies" it accepted: only then do reports carry the owner's
+        # Slack switch, and may a reply come from Slack.
+        self._slack_replies_epoch = (recorded[0] if recorded is not None and "slack_replies" in recorded[1]
+                                     else None)
         # ...and the one whose "hosted_sessions" it accepted: only then may a claim carry `mode`.
         self._hosted_sessions_epoch = recorded[0] if recorded is not None and SESSION_FEATURE in recorded[1] else None
         # ...and the one whose "hosted_sessions" it accepted at least once: a session claimed under
@@ -624,7 +628,7 @@ class RemoteClient:
             except ProtocolError as exc:
                 if exc.status == 404 and exc.code in {"unsupported_version", "not_found"}:
                     self._capabilities_unsupported_epoch = epoch
-                    self._attention_origin_epoch = None
+                    self._attention_origin_epoch = self._slack_replies_epoch = None
                     self._tell_origin()
                 elif exc.code in {"revoked", "unauthorized", "device_expired"}:
                     self._connectivity(exc)
@@ -640,6 +644,7 @@ class RemoteClient:
             self._rotation_epoch = epoch if "key_rotation" in accepted else None
             self._attention_epoch = epoch if "attention" in accepted else None
             self._attention_origin_epoch = epoch if "attention_origin" in accepted else None
+            self._slack_replies_epoch = epoch if "slack_replies" in accepted else None
             self._hosted_sessions_epoch = epoch if SESSION_FEATURE in accepted else None
             if SESSION_FEATURE in accepted:
                 self._session_claims_epoch = epoch
@@ -649,11 +654,12 @@ class RemoteClient:
             return
 
     def _tell_origin(self) -> None:
-        """Tell the attention store whether an assistant's reply can come: by the last
+        """Tell the attention store whether an assistant's reply, or one from Slack, can come: by the last
         accepted capabilities, so a new registration not yet acknowledged releases nothing."""
         store = getattr(self.runtime, "attention", None)
         if store is not None:
             store.origin_acknowledged = self._attention_origin_epoch is not None
+            store.slack_acknowledged = store.origin_acknowledged and self._slack_replies_epoch is not None
 
     def reports_session(self, local_id: str) -> bool:
         """Whether a report will carry the items of the hosted session running ``local_id``,
@@ -676,6 +682,11 @@ class RemoteClient:
         """Whether this registration advertised "attention_origin" and the service accepted it."""
         epoch = self.worker_epoch
         return epoch is not None and self._attention_origin_epoch == epoch
+
+    def slack_replies_accepted(self) -> bool:
+        """Whether this registration advertised "slack_replies" and the service accepted it
+        (with "attention_origin", which says where a reply came from)."""
+        return self.attention_origin_accepted() and self._slack_replies_epoch == self.worker_epoch
 
     def rotation_accepted(self) -> bool:
         """Whether this registration advertised "key_rotation" and the service accepted it."""
@@ -912,6 +923,8 @@ class RemoteClient:
                 replies=switches.replies and switches.readable,
                 assistant_replies=(switches.assistant_replies and switches.readable
                                    if self.attention_origin_accepted() else None),
+                slack_replies=(switches.slack_replies and switches.readable
+                               if self.slack_replies_accepted() else None),
                 folder_label=lambda cwd: approved_folder_label(workspaces, cwd),
                 budget=shape.budget, plain=frozenset(shape.plain - {shape.trying}), bare=frozenset(shape.bare),
                 closes_only=shape.closes_only, job_ids=self._remote_job if self.hosted_sessions_accepted() else None)
@@ -1082,7 +1095,8 @@ class RemoteClient:
                 if self._attention_epoch is not None and self._attention_epoch == self.worker_epoch:
                     # Only queued here too: the attention thread applies them.
                     store.queue_replies(heartbeat.get("attention_replies"), self,
-                                        origin=self.attention_origin_accepted())
+                                        origin=self.attention_origin_accepted(),
+                                        slack=self.slack_replies_accepted())
                     if "message_reads" in heartbeat:
                         self._message_epoch = self.worker_epoch
                         reads = heartbeat["message_reads"]

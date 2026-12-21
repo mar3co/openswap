@@ -340,7 +340,7 @@ def execution_mode(value: object) -> str:
 MAX_FEATURES = 20
 _FEATURE = re.compile(r"[a-z0-9_-]{1,64}")
 # The features this release defines. A backend answers with the subset it accepts.
-FEATURES = frozenset({"origin", "key_rotation", "attention", "attention_origin", "hosted_sessions"})
+FEATURES = frozenset({"origin", "key_rotation", "attention", "attention_origin", "hosted_sessions", "slack_replies"})
 # Optional key rotation extension: a worker rotates once this little of its key's
 # life is left, and after a promotion the old key is still accepted this long.
 ROTATE_BEFORE_SECONDS = 7 * 86400
@@ -461,12 +461,14 @@ def attention_item(value: object) -> dict:
     return data
 
 
-def attention_report(value: object, *, origin: bool = False, sessions: bool = False) -> dict:
+def attention_report(value: object, *, origin: bool = False, sessions: bool = False, slack: bool = False) -> dict:
     """Validate an ``attention`` request body (without its ``worker_epoch`` check);
     ``origin`` only for a registration whose "attention_origin" was acknowledged,
-    ``sessions`` (an item's ``job_id``) for one whose "hosted_sessions" was. ``details_enabled``
+    ``sessions`` (an item's ``job_id``) for one whose "hosted_sessions" was, and ``slack``
+    (``slack_replies_enabled``) for one whose "slack_replies" was. ``details_enabled``
     is a switch any registration may send, as OpenTag takes it."""
-    switches = {"notices_enabled", "replies_enabled", *({"assistant_replies_enabled"} if origin else ())}
+    switches = {"notices_enabled", "replies_enabled", *({"assistant_replies_enabled"} if origin else ()),
+                *({"slack_replies_enabled"} if slack else ())}
     data = fields(value, {"worker_epoch", "items", "closed", *switches}, {"details_enabled"})
     if any(type(data[name]) is not bool for name in switches | (data.keys() & {"details_enabled"})):
         raise ProtocolError("invalid_request")
@@ -494,6 +496,8 @@ def attention_report(value: object, *, origin: bool = False, sessions: bool = Fa
 MAX_ATTENTION_ACKS = 50
 MAX_ATTENTION_REPLIES = 20
 MAX_REPLY_TEXT = 1000
+# A message the owner typed in Slack, for a registration with "slack_replies" acknowledged.
+MAX_SLACK_REPLY_TEXT = 4000
 REPLY_ACTIONS = frozenset({"allow", "deny", "answer", "message"})
 ACK_OUTCOMES = frozenset({"sent", "applied", "item_closed", "expired", "refused"})
 
@@ -510,11 +514,12 @@ def attention_acks(value: object) -> list[dict]:
     return value
 
 
-def reply_origin(value: object) -> dict:
-    """A reply's closed ``origin``: ``{"kind": "app"}``, or ``{"kind": "assistant",
-    "label": ...}`` with the label in the submission origin's grammar."""
+def reply_origin(value: object, *, slack: bool = False) -> dict:
+    """A reply's closed ``origin``: ``{"kind": "app"}``, ``{"kind": "assistant",
+    "label": ...}`` with the label in the submission origin's grammar, or, for a
+    registration whose "slack_replies" was acknowledged, ``{"kind": "slack"}``."""
     kind = value.get("kind") if isinstance(value, dict) else None
-    if kind == "app":
+    if kind == "app" or (slack and kind == "slack"):
         return fields(value, {"kind"})
     if kind == "assistant":
         data = fields(value, {"kind", "label"})
@@ -523,14 +528,15 @@ def reply_origin(value: object) -> dict:
     raise ProtocolError("invalid_request")
 
 
-def attention_reply(value: object, *, origin: bool = False) -> dict:
+def attention_reply(value: object, *, origin: bool = False, slack: bool = False) -> dict:
     """One closed entry of a heartbeat response's ``attention_replies``:
     ``answers`` exactly for ``answer``, ``text`` exactly for ``message``, and
-    ``origin`` exactly for a registration whose "attention_origin" was acknowledged."""
+    ``origin`` exactly for a registration whose "attention_origin" was acknowledged
+    (from Slack only with ``slack``: "slack_replies" was too)."""
     data = fields(value, {"id", "item_id", "action", "expires_at", *({"origin"} if origin else ())},
                   {"answers", "text"})
     if origin:
-        reply_origin(data["origin"])
+        reply_origin(data["origin"], slack=slack)
     attention_id(data["id"])
     attention_id(data["item_id"])
     timestamp(data["expires_at"])
@@ -550,5 +556,6 @@ def attention_reply(value: object, *, origin: bool = False) -> dict:
         if len({a["question"] for a in answers}) != len(answers):
             raise ProtocolError("invalid_request")
     if action == "message":
-        _detail_text(data["text"], MAX_REPLY_TEXT)
+        from_slack = origin and data["origin"]["kind"] == "slack"
+        _detail_text(data["text"], MAX_SLACK_REPLY_TEXT if from_slack else MAX_REPLY_TEXT)
     return data

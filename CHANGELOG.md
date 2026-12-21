@@ -13,6 +13,10 @@ opensoft.me/swap/changelog shows this file.
 
 ## Unreleased
 
+### New
+
+- Settings › Remote has a new switch, Replies from Slack, off until you turn it on. With OpenTag, it lets you answer prompts and questions from Slack in the Claude Code sessions you start there, including allowing commands. Messages you send that way can be up to 4,000 characters.
+
 ### Fixed
 
 - When switching sets aside a Claude Code login that belongs to another of your saved accounts, the warning now names that account, or the accounts it could belong to, instead of saying the login matches none of them. This happened with accounts an older OpenSwap saved without their organization.

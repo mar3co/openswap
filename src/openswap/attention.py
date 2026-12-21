@@ -76,6 +76,8 @@ RECONNECT_PAUSE_SECONDS = 1.0
 MAX_RECONNECTS = 5
 WAKE_NOTE = "Reply from the owner's phone or watch:"
 ASSISTANT_NOTE = "Reply from {label}, the owner's assistant:"
+# Only a session the worker hosts hears this one: no hook ever writes it.
+SLACK_NOTE = "Reply from the owner in Slack:"
 UNNAMED_NOTE = "Reply from the owner's assistant:"
 # An assistant's label as a session may see it: its self-chosen name, which no
 # one verifies, must never close a tag, add an attribute or forge a reminder.
