@@ -62,7 +62,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from openswap.attention import WAKE_NOTE, assistant_label, input_preview, wake_note
+from openswap.attention import SLACK_NOTE, WAKE_NOTE, assistant_label, input_preview, wake_note
 from openswap.redact import MASK_MARGIN, PREVIEW_WITHHELD, REDACTED, mask_shapes
 from openswap.worker.protocol import (
     ACK_OUTCOMES, DETAIL_CAPS, MAX_ATTENTION_ACKS, MAX_ATTENTION_CLOSED, MAX_ATTENTION_ITEMS, MAX_BODY,
@@ -765,9 +765,12 @@ def woken_key(note: str, text: str) -> str:
     return reply_key(text if note == WAKE_NOTE else f"{note}\n{text}")
 
 
-def takes_reply(switches, sender: str | None) -> bool:
+def takes_reply(switches, sender: str | None, slack: bool = False) -> bool:
     """Whether the owner's switches take a reply from ``sender`` now: the Watch
-    replies switch for the owner's own (None), the assistants' for an assistant's."""
+    replies switch for the owner's own (None), Slack's for one they sent there
+    (``slack``), the assistants' for an assistant's."""
+    if slack:
+        return switches.notices and switches.slack_replies
     return switches.notices and (switches.replies if sender is None else switches.assistant_replies)
 
 
@@ -794,9 +797,14 @@ def quoted(text: str) -> str:
 
 def reply_sender(reply: dict) -> str | None:
     """The safe label of the assistant a reply came from (empty: unnamed), or None
-    for the owner's own (``origin`` kind ``app``, or no ``origin`` before "attention_origin")."""
+    for the owner's own (``origin`` kind ``app`` or ``slack``, or no ``origin`` before "attention_origin")."""
     origin = reply.get("origin")
     return assistant_label(origin["label"]) if origin is not None and origin["kind"] == "assistant" else None
+
+
+def _sent_in_slack(reply: dict) -> bool:
+    """Whether the owner sent the reply in Slack, to a session they started there."""
+    return reply.get("origin", {}).get("kind") == "slack"
 
 
 def wakes_with(text: str) -> bool:
@@ -953,6 +961,8 @@ class AttentionStore:
         # Whether the last registration whose capabilities the service accepted took
         # "attention_origin" (set by the remote client): only then can an assistant's reply come.
         self.origin_acknowledged = False
+        # ...and whether it took "slack_replies" too: only then can the owner's Slack reply as itself.
+        self.slack_acknowledged = False
         # Whether a report will carry the items of the hosted session running a job, now or on
         # reconnect (set by the remote client): only then does that session's prompt open an item.
         self.reports_session = lambda job_id: False
@@ -2149,7 +2159,8 @@ class AttentionStore:
 
     def _hosted_prompt(self, event) -> None:
         """A hosted session's prompt opens an item only while notices, details and
-        assistant replies are on and a report will carry the item, whether or
+        the replies of whoever started it are on (an assistant's, or Slack's:
+        ``_steered``) and a report will carry the item, whether or
         not the service can be reached now (``reports_session``: a pairing
         that is not final, a registration holding the service's acknowledgements of
         "attention", "attention_origin" and "hosted_sessions" whose reports the service
@@ -2163,7 +2174,7 @@ class AttentionStore:
             return  # it ends, denying what waits
         switches = self.switches()
         if not (self.reports_session(event.job_id) and self._ensure_ready() and switches.readable and switches.notices
-                and switches.details and switches.assistant_replies):
+                and switches.details and self._steered(session, switches)):
             session.deny(event.request_id)
             return
         tool_input = event.tool_input
@@ -2185,6 +2196,25 @@ class AttentionStore:
                        tool_key=event.request_id, detail=detail)
             self._items[-1].job, self._items[-1].whole = event.job_id, whole
             self._commit()
+
+    def _from_slack(self, session) -> bool:
+        """Whether the owner started this hosted session in Slack and answers it there as such: only
+        once the service took "slack_replies" (``slack_acknowledged``). Before, what they send there
+        comes as their app's (``_maybe_slack``)."""
+        return session is not None and session.origin == "slack" and self.slack_acknowledged
+
+    def _steered(self, session, switches) -> bool:
+        """Whether the switches for whoever started the hosted session are on: Slack's for one
+        started there, and the assistants' too until the service took "slack_replies"."""
+        if session.origin == "slack":
+            return switches.slack_replies and (self.slack_acknowledged or switches.assistant_replies)
+        return switches.assistant_replies
+
+    def _maybe_slack(self, item: Item, sender: str | None) -> bool:
+        """Whether a reply that comes as the owner's app's may have been sent in Slack: one to a
+        session started there, from a service that hasn't taken "slack_replies"."""
+        session = self.hosted.get(item.job) if item.job and self.hosted is not None else None
+        return sender is None and session is not None and session.origin == "slack" and not self.slack_acknowledged
 
     # --- replies: channels, prompts and questions ------------------------------
 
@@ -2847,6 +2877,13 @@ class AttentionStore:
         the assistants' once the service took "attention_origin" (``origin_acknowledged``)."""
         return switches.notices and (switches.replies or (switches.assistant_replies and self.origin_acknowledged))
 
+    def _hosted_replies_on(self, item: Item, switches) -> bool:
+        """``_replies_on`` for a hosted session's item, which Slack's replies reach too when it
+        was started there."""
+        return self._replies_on(switches) or (
+            switches.notices and switches.slack_replies and self.hosted is not None
+            and self._from_slack(self.hosted.get(item.job)))
+
     def _actions(self, item: Item, switches) -> list[str]:
         """The replies an item takes now, and only while nothing but its own
         Claude Code process has been seen for its session since it opened. A
@@ -2862,7 +2899,7 @@ class AttentionStore:
         session's: a message to its idle item; deny on its prompts, and allow
         or an answer too while details are on and show the whole prompt."""
         if item.job:
-            if not self._replies_on(switches) or not item.published or item.id in self._sent:
+            if not self._hosted_replies_on(item, switches) or not item.published or item.id in self._sent:
                 return []
             if item.kind == "idle":
                 return ["message"]
@@ -2905,14 +2942,16 @@ class AttentionStore:
         return ["message"] if (record.status == "idle" and item.id not in self._sent
                                and self._waker(item) is not None) else []
 
-    def queue_replies(self, replies: object, source: object = None, *, origin: bool = False) -> None:
+    def queue_replies(self, replies: object, source: object = None, *, origin: bool = False,
+                      slack: bool = False) -> None:
         """From the heartbeat thread: keep the replies for the attention thread,
         with the registration (``source``) that received them and whether it
-        had "attention_origin" acknowledged (``origin``: each reply names its source)."""
+        had "attention_origin" acknowledged (``origin``: each reply names its source)
+        and "slack_replies" (``slack``: which may be the owner's Slack)."""
         if not isinstance(replies, list) or not replies:
             return
         with self._ack_lock:
-            self._incoming.extend((source, raw, origin) for raw in replies[:MAX_INCOMING])
+            self._incoming.extend((source, raw, origin, slack) for raw in replies[:MAX_INCOMING])
             del self._incoming[:-MAX_INCOMING]
         self.changed.set()
 
@@ -2936,12 +2975,12 @@ class AttentionStore:
         if not self._ensure_ready() or not self._reported:
             return  # kept: what this start offered is known only once a report was accepted
         with self._ack_lock:
-            incoming = [(raw, origin) for received, raw, origin in self._incoming if received is source]
+            incoming = [entry[1:] for entry in self._incoming if entry[0] is source]
             others = [entry for entry in self._incoming if entry[0] is not source]
             self._incoming = others
-        for raw, origin in incoming:
+        for raw, origin, slack in incoming:
             try:
-                self._apply_reply(raw, self.clock() if now is None else now, origin)
+                self._apply_reply(raw, self.clock() if now is None else now, origin, slack)
             except Exception:  # noqa: BLE001 - one bad reply must not stop the others
                 logger.warning("Session reply could not be applied", exc_info=True)
         with self._lock:
@@ -2967,9 +3006,9 @@ class AttentionStore:
                 self._acks[reply_id] = handled[0]
         return True
 
-    def _apply_reply(self, raw: object, now: float, origin: bool = False) -> None:
+    def _apply_reply(self, raw: object, now: float, origin: bool = False, slack: bool = False) -> None:
         try:
-            reply = attention_reply(raw, origin=origin)
+            reply = attention_reply(raw, origin=origin, slack=slack)
             expires = timestamp(reply["expires_at"]).timestamp()
         except ProtocolError:
             reply_id = raw.get("id") if isinstance(raw, dict) else None
@@ -3000,15 +3039,23 @@ class AttentionStore:
         """The outcome of a reply that cannot be delivered, or (None, item) for one
         that can, judged now (under the lock). A reply is taken only for an
         action the last report the service accepted offered for that item, and
-        only while the switch for its source (``sender``) is on."""
+        only while the switch for its source (``sender``) is on. One from Slack
+        reaches only a session the owner started there, and one that may be from
+        Slack (``_maybe_slack``) needs that switch too."""
+        slack = _sent_in_slack(reply)
         if expires <= now:
             return "expired", None
-        if not takes_reply(switches, sender):
+        if not takes_reply(switches, sender, slack):
             return "refused", None
         item = next((i for i in self._items if i.id == reply["item_id"]), None)
         if item is None:
             # After the saved state was set aside, a reply may predate this start.
             return ("refused" if self.clock() < self._reset_until else "item_closed"), None
+        if slack and not (item.job and self.hosted is not None and self._from_slack(self.hosted.get(item.job))):
+            return ("item_closed" if item.job and (self.hosted is None or self.hosted.get(item.job) is None)
+                    else "refused"), None
+        if not slack and self._maybe_slack(item, sender) and not switches.slack_replies:
+            return "refused", None
         if (sender is not None and reply["action"] == "message" and item.provider == "claude"
                 and poses_as_wrapper(reply["text"])):
             return "refused", None
@@ -3219,7 +3266,7 @@ class AttentionStore:
             self._sent[item.id] = Sent(reply["id"], action, self.clock(), sender=sender)
             self._record(reply["id"], "sent", until, queue=False)
         if action == "message":
-            applied = session.message(f"{wake_note(sender)}\n"
+            applied = session.message(f"{SLACK_NOTE if _sent_in_slack(reply) else wake_note(sender)}\n"
                                       + (reply["text"] if sender is None else quoted(reply["text"])))
         elif action == "answer":
             applied = session.answer(item.tool_key, sorted([a["question"], a["option"]] for a in reply["answers"]))
@@ -3322,7 +3369,8 @@ class AttentionStore:
         return part if available() else {}
 
     def report(self, *, notices: bool, details: bool, folder_label, replies: bool = False,
-               assistant_replies: bool | None = None, budget: int = REPORT_BUDGET, plain: frozenset = frozenset(),
+               assistant_replies: bool | None = None, slack_replies: bool | None = None,
+               budget: int = REPORT_BUDGET, plain: frozenset = frozenset(),
                bare: frozenset = frozenset(), closes_only: bool = False,
                job_ids=None) -> tuple[dict, list[str]]:
         """The ``attention`` body (without ``worker_epoch``) and the close IDs it carries.
@@ -3331,6 +3379,7 @@ class AttentionStore:
         "attention_origin" acknowledged: the body is then as before it (no
         assistant switch, actions only with ``replies``, and an assistant's
         answer closes as ``answered_from_watch``, the only such reason it knows).
+        ``slack_replies`` is likewise None without "slack_replies" acknowledged.
 
         ``job_ids(job)`` is the remote ID of a hosted session's local job (None
         when it has none), and ``job_ids`` None for a registration without
@@ -3351,7 +3400,7 @@ class AttentionStore:
         from openswap.worker.session_message import ready
 
         switches = AttentionSettings(notices=notices, details=details, replies=replies,
-                                     assistant_replies=bool(assistant_replies))
+                                     assistant_replies=bool(assistant_replies), slack_replies=bool(slack_replies))
         with self._lock:
             jobs = {i.job for i in self._items if i.job}
         # The remote IDs come from a database: never under the lock.
@@ -3393,6 +3442,8 @@ class AttentionStore:
                 "closed": closed}
         if assistant_replies is not None:
             body["assistant_replies_enabled"] = notices and switches.assistant_replies
+        if slack_replies is not None:
+            body["slack_replies_enabled"] = notices and switches.slack_replies
         if job_ids is not None:
             body["details_enabled"] = notices and details
         # Escaped non-ASCII text can exceed the protocol's size limit: drop the

@@ -971,6 +971,7 @@ def run(switcher, codex=None) -> int:
             status["attention"] = {"notices": switches.notices, "details": switches.details, "away": switches.away,
                                    "codex": self._codex_hooks_status() if switches.notices else None,
                                    "replies": switches.replies, "assistant_replies": switches.assistant_replies,
+                                   "slack_replies": switches.slack_replies,
                                    "launcher": claude_launcher(),
                                    "readable": switches.readable,
                                    "missing": recorded_programs(root) if switches.notices else [],
@@ -2528,7 +2529,8 @@ def run(switcher, codex=None) -> int:
             elif row_id == "claude_status_line":
                 self._toggle_status_line()
             elif row_id in ("remote_attention_notices", "remote_attention_away", "remote_attention_details",
-                            "remote_attention_replies", "remote_attention_assistant_replies"):
+                            "remote_attention_replies", "remote_attention_assistant_replies",
+                            "remote_attention_slack_replies"):
                 self._toggle_attention(row_id)
             elif row_id == "kickoff_time":
                 self.on_kickoff_time(value)
@@ -2691,6 +2693,9 @@ def run(switcher, codex=None) -> int:
                 if row_id == "remote_attention_away":
                     write_attention_settings(root, away=not current.away)
                     return
+                if row_id == "remote_attention_slack_replies":
+                    write_attention_settings(root, slack_replies=not current.slack_replies)
+                    return
                 from openswap.attention import set_notices, set_replies
 
                 if row_id == "remote_attention_replies":
@@ -2701,7 +2706,8 @@ def run(switcher, codex=None) -> int:
                     problems = set_notices(root, not current.notices)
             except (ClaudeSwitchError, OSError, ValueError) as e:
                 what = {"remote_attention_replies": "replies from your phone and watch",
-                        "remote_attention_assistant_replies": "replies from assistants"}.get(row_id, "session notices")
+                        "remote_attention_assistant_replies": "replies from assistants",
+                        "remote_attention_slack_replies": "replies from Slack"}.get(row_id, "session notices")
                 self._show_error(f"Couldn't change {what}: {e}")
                 return
             if problems:

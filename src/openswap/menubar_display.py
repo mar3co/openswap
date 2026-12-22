@@ -779,6 +779,8 @@ CODEX_HOOKS_STATUS = {
 }
 REMOTE_ASSISTANT_REPLIES = ("An assistant you connected in OpenTag, such as ChatGPT or Claude, can answer prompts "
                             "and questions in this Mac's sessions.")
+REMOTE_SLACK_REPLIES = ("In Claude Code sessions you start from Slack, you can send messages and answer prompts there, "
+                        "including allowing commands.")
 REMOTE_REPLIES_WHERE = ("Replies reach Claude Desktop and terminal sessions started after you turn this on, "
                         "not VS Code yet. ")
 REMOTE_REPLIES_HOW = REMOTE_REPLIES_WHERE + "Start Claude with {launcher} so typed replies arrive as your own message."
@@ -791,7 +793,7 @@ def remote_attention_rows(worker_status: dict, *, enabled: bool) -> list[dict]:
     paired Mac, and on an unpaired one while notices are on so they can be turned off).
 
     ``worker_status["attention"]`` holds ``notices``, ``away``, ``details``,
-    ``replies`` and ``assistant_replies`` as read from settings, and ``readable``, False when they could
+    ``replies``, ``assistant_replies`` and ``slack_replies`` as read from settings, and ``readable``, False when they could
     not be read; plus ``codex``, Codex's state for OpenSwap's hooks (None
     without Codex), ``launcher``, the ``openswap claude`` command line,
     ``missing``, programs the session hooks run that are gone, ``others``,
@@ -821,6 +823,11 @@ def remote_attention_rows(worker_status: dict, *, enabled: bool) -> list[dict]:
     ]
     if notices:
         rows.append(_remote_hint("remote_attention_assistant_replies_help", REMOTE_ASSISTANT_REPLIES))
+    rows.append({"kind": "toggle", "section": SETTINGS_SECTION_REMOTE, "id": "remote_attention_slack_replies",
+                 "label": "Replies from Slack", "value": switches.get("slack_replies") is True,
+                 "disabled": not notices})
+    if notices:
+        rows.append(_remote_hint("remote_attention_slack_replies_help", REMOTE_SLACK_REPLIES))
     if notices and away:
         rows.append(_remote_hint("remote_attention_away_note", REMOTE_ATTENTION_AWAY))
     if notices and not enabled:
