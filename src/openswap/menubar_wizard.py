@@ -30,8 +30,10 @@ from AppKit import (
     NSImage,
     NSImageScaleProportionallyUpOrDown,
     NSImageView,
+    NSLineBreakByTruncatingMiddle,
     NSPasteboard,
     NSPasteboardTypeString,
+    NSProgressIndicator,
     NSScrollView,
     NSSwitch,
     NSView,
@@ -387,6 +389,15 @@ class SetupWizard:
         if kind == "note":
             color = NSColor.systemOrangeColor() if row.get("tone") == "warning" else NSColor.secondaryLabelColor()
             return self._text(surface, row["text"], y, size=12, color=color)
+        if kind == "progress":
+            height = self._text(surface, row["label"], y, size=13)
+            bar = NSProgressIndicator.alloc().initWithFrame_(NSMakeRect(PAD, y + height + 8, CONTENT, 16))
+            bar.setIndeterminate_(False)
+            bar.setMaxValue_(float(max(1, row["total"])))
+            bar.setDoubleValue_(float(row["value"]))
+            bar.setAccessibilityLabel_(row["label"])
+            surface.addSubview_(bar)
+            return height + 8 + 16
         if kind == "features":
             top = y
             for symbol, title, text in row["items"]:
@@ -483,14 +494,19 @@ class SetupWizard:
                     field.setFrameOrigin_((x, ly + 3))
                     surface.addSubview_(field)
                     x += 20
+                right = _label(value, _font(13, NSFontWeightMedium), NSColor.labelColor(), CONTENT / 2 - 32)
+                width = min(CONTENT / 2 - 32, right.attributedStringValue().size().width + 4)
                 left = _label(label, _font(13), NSColor.secondaryLabelColor(), CONTENT / 2)
+                # One line up to the value: a long email loses its middle, not the row below.
+                left.cell().setWraps_(False)
+                left.setLineBreakMode_(NSLineBreakByTruncatingMiddle)
+                left.setToolTip_(label)
+                left.setFrameSize_((WIDTH - PAD - 16 - width - 12 - x, right.frame().size.height))
                 left.setFrameOrigin_((x, ly + 3))
                 left.setAccessibilityLabel_(
                     f"{label}: {value}" + ("" if not mark else ", done" if mark[0] is True
                                            else ", missing" if mark[0] is False else ""))
                 surface.addSubview_(left)
-                right = _label(value, _font(13, NSFontWeightMedium), NSColor.labelColor(), CONTENT / 2 - 32)
-                width = min(CONTENT / 2 - 32, right.attributedStringValue().size().width + 4)
                 right.setFrame_(NSMakeRect(
                     WIDTH - PAD - 16 - width, ly + 3, width, right.frame().size.height,
                 ))

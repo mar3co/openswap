@@ -400,6 +400,7 @@ def run(switcher, codex=None) -> int:
             self.update_timer.start()
             self.on_update_tick(None)
             self.refresh_async()  # first display fetch
+            threading.Thread(target=self._recover_live_setup, daemon=True).start()
             from openswap.widget_snapshot import wake_widget_host
             wake_widget_host()
             remove_legacy_login_command()
@@ -889,10 +890,23 @@ def run(switcher, codex=None) -> int:
                     policy = load_worker_settings(self.switcher.backup_dir)
                 except Exception:
                     pass
-            snapshot = self._with_folders(self._with_account_picker(snapshot), policy)
+            snapshot = self._with_live_setup(self._with_folders(self._with_account_picker(snapshot), policy))
             with self._worker_result_lock:
                 if generation == self._worker_generation:
                     self._worker_result = (generation, snapshot, policy, None)
+
+        def _with_live_setup(self, snapshot):
+            """Attach what Settings › Remote shows about live tasks and the task limit."""
+            from openswap.worker import live_setup
+            from openswap.worker.cli import permission_override
+
+            root = self.switcher.backup_dir
+            try:
+                snapshot["live_setup"] = live_setup.settings_view(root)
+                snapshot["permission_override"] = permission_override(root)
+            except Exception:
+                self.switcher._logger.debug("live task status read failed", exc_info=True)
+            return snapshot
 
         def _with_folders(self, snapshot, policy):
             """Attach the saved folders for Settings › Remote: ``(ID, name, ~ paths, short use)``, never more."""
@@ -995,7 +1009,7 @@ def run(switcher, codex=None) -> int:
             except OSError:
                 return "unknown"
 
-        def _setup_prompts(self, title):
+        def _setup_prompts(self, title, *, alone=False):
             """The setup's front end: pairing in dialogs, every later step in the setup window."""
             from openswap.worker import guided_setup
             from openswap.worker.setup_window import WindowPrompts
@@ -1006,7 +1020,7 @@ def run(switcher, codex=None) -> int:
                 self._remote_setup_window = make_setup_wizard(self._on_remote_setup_action,
                                                               "Set Up Remote Tasks")
             dialogs = guided_setup.DialogPrompts(self._alert, self._prompt, title, wait=self._wait_dialog)
-            return WindowPrompts(dialogs, self._remote_setup_window, self._choose_task_folder)
+            return WindowPrompts(dialogs, self._remote_setup_window, self._choose_task_folder, alone=alone)
 
         def _on_remote_setup_action(self, action):
             ui = getattr(self, "_guided_setup", None)
@@ -1020,8 +1034,20 @@ def run(switcher, codex=None) -> int:
             return self._choose_folder(title="Add folder",
                                        message="Choose a git repo, or a folder of repos, for tasks to work in.")
 
-        def _run_guided_setup(self):
+        def _recover_live_setup(self):
+            """Finish a live check or a sign-in for tasks that a restart or a crash cut off (worker thread)."""
+            from openswap.worker import live_setup
+
+            try:
+                live_setup.recover(self.switcher.backup_dir)
+            except Exception:
+                self.switcher._logger.warning("could not finish an interrupted live check", exc_info=True)
+
+        def _run_guided_setup(self, *, live=False):
             """Settings › Remote › Set Up…: the steps of `openswap worker pair`, in the setup window.
+
+            ``live`` (Live tasks' button): only the step that checks this Mac
+            and turns live tasks on.
 
             Pair from the pasted pairing command (a dialog) when this Mac is not
             paired, then start the worker, confirm the account, choose the
@@ -1034,7 +1060,7 @@ def run(switcher, codex=None) -> int:
             from openswap.worker import guided_setup
 
             root = self.switcher.backup_dir
-            ui = self._setup_prompts("Set up Remote tasks")
+            ui = self._setup_prompts("Live tasks" if live else "Set up Remote tasks", alone=live)
             self._guided_setup = ui
 
             def steps():
@@ -1042,7 +1068,9 @@ def run(switcher, codex=None) -> int:
 
                 try:
                     paired = load_worker_settings(root).control_service_url is not None
-                    if paired or guided_setup.pair_interactively(root, ui):
+                    if live:
+                        guided_setup.run(root, ui, guided_setup.LIVE_STEPS)
+                    elif paired or guided_setup.pair_interactively(root, ui):
                         guided_setup.run(root, ui)
                 except guided_setup.SetupClosed:
                     pass
@@ -1139,6 +1167,9 @@ def run(switcher, codex=None) -> int:
             if ui.finished:
                 self._guided_setup = None
                 self._remote_setup_window.close()
+                if ui.notice is not None:
+                    title, body = ui.notice
+                    self._notify(NotificationCopy(title=title, body=body))
                 self._worker_view_active()
 
         def _worker_action(self, row_id, value):
@@ -1153,6 +1184,7 @@ def run(switcher, codex=None) -> int:
                 "remote_tasks_folder_add": "worker_folder_update",
                 "remote_tasks_folder_remove": "worker_folder_update",
                 "remote_tasks_unpair": "worker_unpair",
+                "remote_tasks_limit": "worker_limit_update",
             }.get(row_id)
             if self._worker_operation is None:
                 return
@@ -1231,6 +1263,14 @@ def run(switcher, codex=None) -> int:
                 elif row_id == "remote_tasks_web_choice":
                     action = "account"
                     diagnostic = self._toggle_web_choice(root, value)
+                elif row_id == "remote_tasks_limit":
+                    from openswap.worker.cli import set_permission_override
+
+                    action = "limit"
+                    try:
+                        set_permission_override(root, value)
+                    except Exception:
+                        diagnostic = "limit_not_saved"
                 elif row_id == "remote_tasks_folder_add":
                     from openswap.worker.guided_setup import add_folder
 
@@ -1262,7 +1302,7 @@ def run(switcher, codex=None) -> int:
                     policy = load_worker_settings(self.switcher.backup_dir)
                 except Exception:
                     pass
-            snapshot = self._with_folders(self._with_account_picker(snapshot), policy)
+            snapshot = self._with_live_setup(self._with_folders(self._with_account_picker(snapshot), policy))
             if row_id in ("remote_tasks_folder_add", "remote_tasks_folder_remove"):
                 # Changed, but unreadable now: no list, not even the last one.
                 snapshot.setdefault("folders", None)
@@ -2462,6 +2502,8 @@ def run(switcher, codex=None) -> int:
                 return
             if row_id == "remote_tasks_setup":
                 self._run_guided_setup()
+            elif row_id == "remote_tasks_live":
+                self._run_guided_setup(live=True)
             elif row_id in ("remote_tasks_connect", "remote_tasks_reconnect"):
                 self._run_connect()
             elif row_id == "remote_tasks_connect_other":
@@ -2488,6 +2530,7 @@ def run(switcher, codex=None) -> int:
             elif row_id in {
                 "remote_tasks_enabled", "remote_tasks_paused", "remote_tasks_stop",
                 "remote_tasks_account", "remote_tasks_web_choice", "remote_tasks_folder_remove",
+                "remote_tasks_limit",
             }:
                 self._worker_action(row_id, value)
             elif row_id == "menu_bar_provider":
@@ -4116,6 +4159,8 @@ def run(switcher, codex=None) -> int:
                 self._login_session.cancel()
             if self._claude_login is not None:
                 self._claude_login.cancel()
+            if getattr(self, "_guided_setup", None) is not None:
+                self._guided_setup.quit()
             self._stop_chatgpt_auto_monitor(clear_pending=True)
             self._stop_engine()
             # Open at login was turned off from this job: unload it on the way

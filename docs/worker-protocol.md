@@ -1284,7 +1284,9 @@ and ends with at most one `Next:` command.
 Each step is headed `Step N of 4 · <name>`; on a terminal the headers are
 bold unless `NO_COLOR` is set or stdout is not a terminal. The menu bar's
 window shows the same steps as pages, naming the Settings → Remote control
-that fixes a gap instead of a command. Without a terminal, `pair` asks nothing
+that fixes a gap instead of a command, and has one more before the summary,
+which gets the accounts ready and runs the live check (see
+[Live tasks](menubar.md#live-tasks)). Without a terminal, `pair` asks nothing
 and prints each step's command. While a URL is configured and the worker is
 disabled or not running, human `worker status` adds "Next: paired with
 <origin> but the worker is off; run `openswap worker enable`" (`--json` is
@@ -1603,6 +1605,9 @@ openswap worker live-check            # 4 short real jobs, evidence file, then o
 openswap worker pause --off           # reopen admission
 ```
 
+In the menu bar app, Settings → Remote → **Live tasks** does the same without
+a terminal ([Live tasks](menubar.md#live-tasks)).
+
 `openswap worker live status` shows the mode, `openswap worker live disable`
 turns it off again, and `openswap worker live enable --evidence FILE` enables
 it from a passing evidence file without re-running the check.
@@ -1720,6 +1725,9 @@ openswap worker claude prepare                 # sign that account in to its Ope
 openswap worker live-check --provider claude   # short real jobs, evidence file, then offers to enable
 openswap worker pause --off
 ```
+
+In the menu bar app, Settings → Remote → **Live tasks** does all of this
+without a terminal ([Live tasks](menubar.md#live-tasks)).
 
 `openswap worker claude status` re-verifies the binary and lists which Claude
 accounts have a prepared profile; `openswap worker live status --provider
@@ -1902,7 +1910,8 @@ instead of a tool list OpenSwap picks
   request. An account's own automatic mode still decides: Claude's `auto`,
   Codex's `auto_review` reviewer.
 - **Per-Mac limit, set only on the Mac.** `openswap worker permissions
-  follow|no-shell|read-only` (also `openswap worker setup --advanced`). The
+  follow|no-shell|read-only` (also `openswap worker setup --advanced`, and
+  **Task limit** in Settings → Remote). The
   default, `follow`, adds nothing. `no-shell`: Claude gets no shell tool
   (`--disallowedTools Bash,PowerShell,Monitor,REPL,BashOutput,KillShell`) and
   no hooks; Codex no shell tool. `read-only`: Claude keeps only Read, Grep,

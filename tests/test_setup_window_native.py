@@ -130,3 +130,28 @@ def test_a_list_that_starts_scrolling_shows_the_added_folder_and_a_new_step_star
     wizard.render(window_page(2, "check_folders", ([(f"~/r{i}", "") for i in range(40)], [False] * 40),
                               {"checked": [False] * 40, "added": []}, []))
     assert wizard.window().contentView().choices_scroll.contentView().bounds().origin.y == 0
+
+
+def test_a_long_email_in_the_checklist_stays_on_its_own_line():
+    page = window_page(3, "offer", ({
+        "title": "Get Claude Code ready", "skip": {"title": "Not Now", "action": "no"}, "primary": {"title": "Run Check", "action": "yes"},
+        "rows": [{"kind": "summary", "items": [
+            ("a.much.longer.address@company-example.com", "signs in once, in your browser", None),
+            ("Safety check", "runs last", None)]}]},), {}, [])
+    _wizard, surface, _actions = _drawn(page)
+    fields = {str(f.stringValue()): f.frame() for f in surface.subviews() if isinstance(f, AppKit.NSTextField)}
+    email, value = fields["a.much.longer.address@company-example.com"], fields["signs in once, in your browser"]
+    assert email.size.height <= 24 and email.origin.x + email.size.width < value.origin.x
+
+
+def test_the_check_shows_its_progress_and_can_be_stopped_or_closed():
+    page = window_page(3, "offer", ({
+        "title": "Checking Claude Code", "skip": None, "primary": {"title": "Close", "action": "hide"},
+        "leading": {"title": "Stop Check", "action": "stop"},
+        "rows": [{"kind": "progress", "label": "Step 3 of 10", "value": 2, "total": 10}]},), {}, [])
+    _wizard, surface, actions = _drawn(page)
+    (bar,) = [v for v in surface.subviews() if isinstance(v, AppKit.NSProgressIndicator)]
+    assert (bar.doubleValue(), bar.maxValue(), bar.isIndeterminate()) == (2, 10, False)
+    for button in [b for b in _buttons(surface) if b.title() in ("Stop Check", "Close")]:
+        button.performClick_(None)
+    assert sorted(actions) == ["hide", "stop"]

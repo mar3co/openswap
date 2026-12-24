@@ -83,3 +83,21 @@ def test_a_long_remote_page_scrolls_within_the_screen():
         assert panel._controller.view().frame().size.height <= 460
     finally:
         panel.close()
+
+
+def test_live_tasks_and_the_task_limit_are_drawn():
+    view = {"supported": True, "accounts": 1, "ready": True, "claude_version": "2.1.285", "claude_update": "2.1.300",
+            "checking": False}
+    panel = make_panel(live_setup=view, permission_override="no-shell")
+    try:
+        root = panel._controller.view()
+        labels = _labels(root)
+        for text in ("Live tasks", "Task limit"):
+            field = labels[text]
+            assert field.cell().cellSizeForBounds_(AppKit.NSMakeRect(0, 0, 10000, 100)).width <= (
+                field.frame().size.width + 0.5), text
+        assert any("on · Claude Code 2.1.285" in text for text in labels)
+        assert any(text.startswith("Claude Code was updated to 2.1.300.") for text in labels)
+        assert any(isinstance(v, AppKit.NSButton) and str(v.title()) == "Check Again…" for v in descendants(root))
+    finally:
+        panel.close()

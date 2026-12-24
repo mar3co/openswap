@@ -39,7 +39,8 @@ def setup_app(root, window, **attrs):
 
     from openswap import menubar
 
-    app = extract_class(menubar.__file__, "MenuBarApp", SETUP_METHODS, {"threading": threading})()
+    app = extract_class(menubar.__file__, "MenuBarApp", SETUP_METHODS,
+                        {"threading": threading, "NotificationCopy": menubar.NotificationCopy})()
     app.switcher = SimpleNamespace(backup_dir=root)
     app._worker_operation = None
     app._worker_status_cache = {}

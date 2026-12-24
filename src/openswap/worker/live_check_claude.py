@@ -666,11 +666,14 @@ class ClaudeLiveCheck(LiveCheck):
         gate.passed = (detail["stopped_while_running"] and outcome.stopped
                        and detail["coalition_members_left"] == 0 and detail["label_loaded"] is False)
 
+    extra_steps = 1  # the session round trip
+
     def _run_gates(self, *, install=None, login=None) -> dict:
         evidence = super()._run_gates(install=install, login=login)
         gate = {"passed": False, "ran": evidence["passed"]}
         if evidence["passed"]:
-            self.out("… session round trip")
+            steps = len(self._steps(None, self._profile, "")) + self.extra_steps
+            self._step(steps, steps, "session round trip")
             try:
                 gate.update(self._gate_session(evidence["account"]["identity"]))
             except Exception as error:  # its failure alone leaves tasks on

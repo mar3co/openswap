@@ -11,6 +11,14 @@ release workflow copies that section into the GitHub release, and
 opensoft.me/swap/changelog shows this file.
 -->
 
+## Unreleased
+
+### New
+
+- You can get Claude Code or Codex ready for remote tasks without the terminal. Set Up… in Settings › Remote has a new step that uses the accounts already in OpenSwap, opens the browser only for one that still needs a sign-in for tasks, asks what tasks may do without your OK, and runs the safety check with its progress. You can close the window while the check runs; a notification tells you the result.
+- Settings › Remote shows whether live tasks are on, with a button to turn them on. After Claude Code updates itself, it says so and offers Check Again. Tasks keep using the version that passed until the new one does.
+- Settings › Remote has a Task limit: each account's own settings, no shell commands, or read only.
+
 ## 0.4.10 (2026-12-24)
 
 ### Fixed
