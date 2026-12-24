@@ -474,6 +474,14 @@ class TestMenuBarUpdateNotice:
         app._apply_update_found()
         assert app._dirty is False and len(app.notified) == 1
 
+    def test_the_notice_names_the_button_when_the_app_can_update_itself(self, app, monkeypatch):
+        from openswap import self_update
+
+        monkeypatch.setattr(self_update, "plan", lambda: self_update.UpdatePlan("homebrew", "HINT"))
+        app._update_found = "0.3.0"
+        app._apply_update_found()
+        assert [n.body for n in app.notified] == ["Choose More… › Update available to install it."]
+
     def test_an_already_announced_release_shows_the_item_without_a_notice(self, app):
         app.claims["0.3.0"] = False
         app._update_found = "0.3.0"

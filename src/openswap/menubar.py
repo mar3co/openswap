@@ -218,6 +218,10 @@ def run(switcher, codex=None) -> int:
             self._dirty = False
             self._update_found = None  # written by the release-check thread
             self._update_shown = None
+            # Update now: the version being installed while a worker runs it,
+            # and that worker's (text, error) once done, drained on the sync tick.
+            self._self_update_running = None
+            self._self_update_result = None
             self._snapshot_at = 0.0
             self._reset_events_at = float("-inf")
             self._reset_events_conditions: dict[str, str | None] = {}
@@ -399,6 +403,7 @@ def run(switcher, codex=None) -> int:
             self.update_timer = rumps.Timer(self.on_update_tick, 900)
             self.update_timer.start()
             self.on_update_tick(None)
+            self._announce_self_update()
             self.refresh_async()  # first display fetch
             threading.Thread(target=self._recover_live_setup, daemon=True).start()
             from openswap.widget_snapshot import wake_widget_host
@@ -640,25 +645,126 @@ def run(switcher, codex=None) -> int:
                 return
             self._update_shown = found
             self._dirty = True
+            from openswap import self_update
             from openswap.update_check import claim_notification, upgrade_hint
 
             if found is not None and claim_notification(found):
-                self._notify(NotificationCopy(title=f"OpenSwap {found} is available", body=upgrade_hint()))
+                self._notify(NotificationCopy(
+                    title=f"OpenSwap {found} is available",
+                    body="Choose More… › Update available to install it." if self_update.plan().automatic
+                    else upgrade_hint(),
+                ))
 
         def on_update(self, _sender):
-            from openswap import __version__
-            from openswap.update_check import RELEASES_URL, upgrade_hint
+            """More… › Update available: offer Update now where this install
+            can do it (Homebrew's app, or a signed Finder install), else say
+            how to update by hand. The third button opens the release notes."""
+            from openswap import __version__, self_update
+            from openswap.update_check import RELEASES_URL
+            from openswap.worker import live_setup
 
             found = self._update_shown
-            if found is None:
+            if found is None or self._self_update_running is not None:
                 return
-            if self._alert(
-                title=f"OpenSwap {found} is available",
-                message=f"You have {__version__}. {upgrade_hint()}",
-                ok="Release Notes", cancel="Close",
-            ) == 1:
+            chosen = self_update.plan()
+            if chosen.automatic and (getattr(self, "_guided_setup", None) is not None
+                                     or live_setup.running(self.switcher.backup_dir)):
+                # The update replaces the app that a sign-in or a live check runs from.
+                self._alert(title=f"OpenSwap {found} is available",
+                            message="Remote tasks are being set up or checked. Update when that's done.")
+                return
+            if chosen.automatic:
+                answer = self._alert(
+                    title=f"OpenSwap {found} is available",
+                    message=f"You have {__version__}. {self_update.description(chosen)}",
+                    ok="Update Now", cancel="Not Now", other="Release Notes",
+                )
+                if answer == 1:
+                    self._start_self_update(found, chosen)
+                    return
+            else:
+                answer = self._alert(
+                    title=f"OpenSwap {found} is available",
+                    message=f"You have {__version__}. {chosen.hint}",
+                    ok="Release Notes", cancel="Close",
+                )
+                answer = -1 if answer == 1 else answer
+            if answer == -1:
                 import webbrowser
                 webbrowser.open(RELEASES_URL)
+
+        def _start_self_update(self, version, chosen):
+            """Run the update off the main thread; the menu shows it running."""
+            from openswap import self_update
+
+            self._self_update_running = version
+            self._dirty = True
+            self.rebuild_menu()
+            self_update.mark_pending(version)
+            threading.Thread(
+                target=self._self_update_worker, args=(version, chosen.method),
+                name="openswap-self-update", daemon=True,
+            ).start()
+
+        def _self_update_worker(self, version, method):
+            from openswap import self_update
+
+            try:
+                if method == "homebrew":
+                    text = self_update.run_homebrew_upgrade(version)
+                else:
+                    target = self_update.install_download(version)
+                    text = f"OpenSwap {version} is in {target.parent}."
+                result = (text, None)
+            except ClaudeSwitchError as e:
+                result = (None, str(e))
+            except Exception as e:  # a bug must not leave the item stuck on Updating…
+                self.switcher._logger.error("self-update failed", exc_info=True)
+                result = (None, f"{type(e).__name__}: {e}")
+            with self._event_lock:
+                self._self_update_result = result
+
+        def _drain_self_update(self):
+            """Main thread: a finished update restarts this app on the new
+            copy (the cask's postflight may already have, in which case this
+            process is gone before getting here); a failure is an alert, and
+            the Update available item comes back."""
+            from openswap import bundle
+            from openswap.update_check import RELEASES_URL
+
+            with self._event_lock:
+                pending = self._self_update_result
+                self._self_update_result = None
+            if pending is None:
+                return
+            version, self._self_update_running = self._self_update_running, None
+            text, error = pending
+            self._dirty = True
+            self.rebuild_menu()
+            if error:
+                self._show_error(f"OpenSwap {version} was not installed. {error}\nYou can download it from {RELEASES_URL}")
+                return
+            self.switcher._logger.info("%s Restarting on it.", text)
+            app = bundle.app_path()
+            if app is not None:
+                try:
+                    bundle.relaunch_after_exit(app, os.getpid())
+                except OSError as e:
+                    self._show_error(f"{text} Quit and reopen OpenSwap to run it ({e}).")
+                    return
+            self.on_quit(None)
+
+        def _announce_self_update(self):
+            """On start: say so once when this is the version an Update now installed."""
+            from openswap import __version__, self_update
+
+            try:
+                installed = self_update.claim_installed(__version__)
+            except Exception:
+                self.switcher._logger.debug("self-update marker read failed", exc_info=True)
+                return
+            if installed is not None:
+                self._notify(NotificationCopy(title=f"OpenSwap {installed} installed", body="OpenSwap is running the new version."))
 
         def on_sync_tick(self, _timer):
             if self._refresh_pending and not self._refreshing:
@@ -666,6 +772,7 @@ def run(switcher, codex=None) -> int:
                 self.refresh_async()
             self._poll_login()
             self._drain_desktop_result()
+            self._drain_self_update()
             if getattr(self, "_claude_desktop_profiles", None) is not None:
                 self._claude_desktop_profiles.poll()
             if self._claude_desktop_update_pending:
@@ -1043,6 +1150,13 @@ def run(switcher, codex=None) -> int:
             except Exception:
                 self.switcher._logger.warning("could not finish an interrupted live check", exc_info=True)
 
+        def _updating(self):
+            """Whether Update Now is replacing the app; if so, says that setup waits for it."""
+            if self._self_update_running is None:
+                return False
+            self._alert(title="OpenSwap is updating", message="Set up remote tasks once OpenSwap has restarted.")
+            return True
+
         def _run_guided_setup(self, *, live=False):
             """Settings › Remote › Set Up…: the steps of `openswap worker pair`, in the setup window.
 
@@ -1055,7 +1169,7 @@ def run(switcher, codex=None) -> int:
             CLI. The steps run on a worker thread (pairing, launchctl, locks);
             ``on_sync_tick`` shows each question on the UI thread as it is asked.
             """
-            if self._setup_running() or self._worker_busy():
+            if self._setup_running() or self._worker_busy() or self._updating():
                 return
             from openswap.worker import guided_setup
 
@@ -1093,7 +1207,7 @@ def run(switcher, codex=None) -> int:
             A new pairing then says "Paired with <workspace>" and runs the guided
             setup; a reconnect only says so.
             """
-            if self._setup_running() or self._worker_busy():
+            if self._setup_running() or self._worker_busy() or self._updating():
                 return
             from openswap.worker import connect, guided_setup
 
@@ -1123,7 +1237,7 @@ def run(switcher, codex=None) -> int:
 
         def _connect_other_server(self):
             """Use another server…: the only way to Connect to a backend other than OpenTag."""
-            if self._setup_running() or self._worker_busy():
+            if self._setup_running() or self._worker_busy() or self._updating():
                 return
             response = self._prompt(
                 title="Use another server",
@@ -2920,6 +3034,9 @@ def run(switcher, codex=None) -> int:
             fallback = self._panel is None
             self.menu = [
                 *([
+                    rumps.MenuItem(f"Updating to OpenSwap {self._self_update_running}…", callback=None),
+                    None,
+                ] if self._self_update_running else [
                     rumps.MenuItem(f"Update available: OpenSwap {self._update_shown}…", callback=self.on_update),
                     None,
                 ] if self._update_shown else []),
