@@ -43,6 +43,16 @@ def host(monkeypatch):
     monkeypatch.setattr(live_steps, "POLL_SECONDS", 0.001)
 
 
+@pytest.fixture(autouse=True)
+def stop_signals():
+    """A finished check ignores stop signals. In the app its process then ends; here the next tests' children would too."""
+    restore = signal.signal
+    saved = {signum: signal.getsignal(signum) for signum in (signal.SIGINT, signal.SIGTERM)}
+    yield
+    for signum, handler in saved.items():
+        restore(signum, handler)
+
+
 @pytest.fixture
 def home(tmp_path):
     folder = tmp_path / "home"
