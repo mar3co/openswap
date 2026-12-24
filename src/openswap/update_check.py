@@ -190,6 +190,45 @@ def upgrade_hint() -> str:
     return "Run `openswap upgrade` to update."
 
 
+def update_notice_body() -> str:
+    """The notification's line: the app's own button when it can update, else :func:`upgrade_hint`."""
+    return "Update it in OpenSwap's Settings › General." if can_update_from_app() else upgrade_hint()
+
+
+def can_update_from_app() -> bool:
+    """Whether the app can upgrade itself: Homebrew installed it and its ``brew`` is there."""
+    from openswap.uninstall import homebrew_brew
+
+    return homebrew_brew() is not None
+
+
+def update_log_path(home: Path | None = None) -> Path:
+    return (home if home is not None else Path.home()) / "Library" / "Logs" / "com.opensoft.openswap.update.log"
+
+
+def start_update(*, popen=subprocess.Popen, home: Path | None = None):
+    """Run Homebrew's upgrade detached from the menu bar app; returns its process.
+
+    ``brew update`` first: brew refreshes its taps at most once a day by
+    itself, so a new release could otherwise read as "already installed". The
+    child is in its own session, because the cask restarts the login item
+    (this app) at the end. Raises OSError when it can't start.
+    """
+    from openswap.bundle import detached_env
+    from openswap.uninstall import homebrew_brew
+
+    brew = homebrew_brew()
+    if brew is None:
+        raise FileNotFoundError("brew")
+    log = update_log_path(home)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    env = {**detached_env(), "PATH": f"{brew.parent}:/usr/bin:/bin:/usr/sbin:/sbin"}
+    with open(log, "w", encoding="utf-8") as out:
+        return popen(["/bin/sh", "-c", '"$0" update && exec "$0" upgrade --cask openswap', str(brew)],
+                     stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                     cwd=str(home if home is not None else Path.home()), env=env, start_new_session=True)
+
+
 def check_for_update(current_version: str) -> str | None:
     """A one-line notice when a newer release exists. Never raises.
 

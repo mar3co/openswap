@@ -62,6 +62,15 @@ def research_home(tmp_path, monkeypatch):
     return folder
 
 
+@pytest.fixture(autouse=True)
+def no_live_step(monkeypatch):
+    """The window's live task step (``tests/test_live_setup.py``) never runs here: it signs in and runs a check."""
+    from openswap.worker import live_setup, live_steps
+
+    monkeypatch.setattr(live_steps, "run", lambda *_a, **_k: None)
+    monkeypatch.setattr(live_setup, "read", lambda *_a, **_k: live_setup.LiveSetup(supported=True))
+
+
 @pytest.fixture
 def enable_calls(monkeypatch):
     """Stub `worker enable`'s function: no launchctl, no settings change."""
@@ -1476,7 +1485,7 @@ def test_menu_setup_pairs_from_the_pasted_command_then_runs_the_steps_in_the_win
     assert _titles(app) == ["Start the worker", "Choose the account for tasks", "Choose folders for tasks",
                             "Choose folders for tasks", "Almost done"]
     worker, account, folders, results, done = shown
-    assert worker["progress"] == (1, 4) and done["progress"] == (4, 4)
+    assert worker["progress"] == (1, 5) and done["progress"] == (5, 5)
     assert worker["primary"]["title"] == "Start worker" and worker["skip"]["title"] == "Skip"
     assert worker["leading"]["title"] == guided_setup.CLOSE_SETUP
     assert worker["rows"][0]["text"] == "✓ Paired this Mac (worker)."

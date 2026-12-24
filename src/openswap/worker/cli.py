@@ -1886,6 +1886,11 @@ def main(argv: list[str] | None = None, *, backup_root: Path | None = None) -> i
         from openswap.worker.live_check import main as live_check_main
         root = Path(backup_root) if backup_root is not None else get_backup_root()
         return live_check_main(arguments, root, migrate=_migrate_legacy_before_worker_state_change)
+    if arguments[:1] == ["live-setup"]:
+        # The menu bar app's own (see live_setup): the check it starts, in a process that outlives it.
+        from openswap.worker.live_setup import main as live_setup_main
+        root = Path(backup_root) if backup_root is not None else get_backup_root()
+        return live_setup_main(arguments[1:], root)
     if arguments[:1] in (["codex"], ["live"], ["claude"]):
         from openswap.worker.live_cli import main as live_main
         root = Path(backup_root) if backup_root is not None else get_backup_root()

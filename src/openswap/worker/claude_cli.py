@@ -88,7 +88,8 @@ class PinnedClaude:
         return {"version": self.version, "binary_sha256": self.binary_sha256}
 
 
-def _pin_record(backup_root: Path) -> dict:
+def pin_record(backup_root: Path) -> dict:
+    """The pin file as saved, unchecked (every launch still verifies the binary); {} if unreadable."""
     try:
         raw = json.loads(pin_path(backup_root).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -98,7 +99,7 @@ def _pin_record(backup_root: Path) -> dict:
 
 def pinned_version(backup_root: Path) -> str | None:
     """The pinned version string, from the pin file only (no hashing); None if unreadable."""
-    version = _pin_record(backup_root).get("version")
+    version = pin_record(backup_root).get("version")
     return version if isinstance(version, str) and _VERSION_RE.fullmatch(version) else None
 
 
@@ -106,7 +107,7 @@ def pinned_sha256(backup_root: Path) -> str | None:
     """The pinned binary's recorded SHA-256, from the pin file only (no hashing); None if unreadable.
 
     Every launch still re-hashes the binary (:func:`verify`)."""
-    digest = _pin_record(backup_root).get("binary_sha256")
+    digest = pin_record(backup_root).get("binary_sha256")
     return digest if isinstance(digest, str) and _HEX64.fullmatch(digest) else None
 
 
@@ -233,12 +234,29 @@ def pin(backup_root: Path, *, binary: Path | None = None, run=subprocess.run, wh
     target.parent.mkdir(mode=0o700, exist_ok=True)
     document = {"binary": str(binary), "source": str(source), "version": version, "binary_sha256": digest,
                 "pinned_at": datetime.now(timezone.utc).isoformat()}
+    _write_pin(target, json.dumps(document))
+    return PinnedClaude(binary, version, digest)
+
+
+def _write_pin(target: Path, text: str) -> None:
     fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=".pin.")
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(document, handle)
+        handle.write(text)
     os.chmod(tmp, 0o600)
     os.replace(tmp, target)
-    return PinnedClaude(binary, version, digest)
+
+
+def pin_text(backup_root: Path) -> str | None:
+    """The pin file's text, to put back with :func:`restore_pin`; None when nothing is pinned."""
+    try:
+        return pin_path(backup_root).read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+
+
+def restore_pin(backup_root: Path, text: str) -> None:
+    """Put an earlier pin back (its private copy is still there; a launch verifies it as always)."""
+    _write_pin(pin_path(backup_root), text)
 
 
 def verify(backup_root: Path, *, run=subprocess.run, supported: bool | None = None,

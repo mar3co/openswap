@@ -160,6 +160,7 @@ METHODS = {
     "_apply_login_item",
     "_login_item_worker",
     "_drain_login_item_result",
+    "_reload_settings",
     "show_popover",
     "_on_setting",
 }
@@ -224,6 +225,7 @@ def app(monkeypatch, tmp_path):
     instance._login_item_from_welcome = False  # phase 2: only Settings' toggle here
     instance._login_item_result = None
     instance._login_item_last = {}
+    instance._update_shown = instance._update_process = None
     instance._show_popover_pending = False
     instance._panel = _Panel(shown=True)
     instance.quits = 0
@@ -256,7 +258,7 @@ def test_the_switch_reads_the_plist_every_time_the_page_is_built(app, monkeypatc
     state = app._login_item_state()
     assert state == {
         "enabled": True, "temporary": False, "busy": False,
-        "start_failed": False, "as_login_item": False,
+        "start_failed": False, "as_login_item": False, "update": None, "updating": False,
     }
 
 

@@ -25,7 +25,9 @@ from openswap.worker.setup_window import WindowPrompts, done_page, window_page
 from tests.menubar_harness import SetupWindow, extract_class, settle_setup, setup_app
 from tests.test_worker_accounts import ALICE, root  # noqa: F401 (fixture)
 from tests.test_worker_pairing_status import keychain  # noqa: F401 (fixture)
-from tests.test_worker_guided_setup import URL, _builtin, _code, _repo, enable_calls, research_home  # noqa: F401 (fixtures)
+from tests.test_worker_guided_setup import (  # noqa: F401 (fixtures)
+    URL, _builtin, _code, _repo, enable_calls, no_live_step, research_home,
+)
 
 
 def _drive(root, answers, *, chosen=(), steps=guided_setup.run):
@@ -82,7 +84,7 @@ def test_the_worker_page_offers_start_skip_and_close_setup():
     assert page["title"] == "Start the worker" and page["body"] == setup_window.WORKER_BODY
     assert page["primary"] == {"title": "Start worker", "action": "yes", "enabled": True}
     assert page["skip"] == {"title": "Skip", "action": "skip"}
-    assert page["leading"] == {"title": "Close Setup", "action": "close"} and page["progress"] == (1, 4)
+    assert page["leading"] == {"title": "Close Setup", "action": "close"} and page["progress"] == (1, 5)
 
 
 def test_any_other_question_is_a_yes_no_page():
@@ -131,13 +133,13 @@ def test_the_folder_page_lists_rows_then_added_folders_and_add_folder(research_h
     (_state(worker="stopped"), setup_window.ALMOST, ("on but not running", False),
      ["Turn Local worker off and on in Settings → Remote to restart it."]),
     (_state(paused=True, execution="disabled"), setup_window.ALMOST, ("paused", False),
-     ["Turn off Pause new tasks in Settings → Remote to resume."]),
+     ["Turn off Pause new tasks in Settings → Remote to resume.", setup_window.LIVE_OFF]),
     (_state(execution="disabled"), setup_window.ALMOST, ("running", True), [setup_window.LIVE_OFF]),
 ])
 def test_the_done_page_checklist_names_settings_controls(state, title, worker, lines):
     page = done_page(state)
     items = page["rows"][0]["items"]
-    assert page["title"] == title and page["primary"]["action"] == "done" and page["progress"] == (4, 4)
+    assert page["title"] == title and page["primary"]["action"] == "done" and page["progress"] == (5, 5)
     assert items[0] == ("Worker", *worker)
     assert [label for label, *_rest in items] == ["Worker", "Account", "Folders", "Live tasks"]
     assert _notes(page) == lines
@@ -160,8 +162,8 @@ def test_a_lost_pairing_shows_on_the_worker_row_ahead_of_paused(connection, work
 
 
 def test_a_held_page_at_the_summary_step_has_a_title():
-    page = window_page(3, "hold", (), {}, [guided_setup.SUMMARY_FAILED])
-    assert page["title"] == setup_window.ALMOST and page["progress"] == (4, 4)
+    page = window_page(4, "hold", (), {}, [guided_setup.SUMMARY_FAILED])
+    assert page["title"] == setup_window.ALMOST and page["progress"] == (5, 5)
 
 
 # --- copy: the CLI keeps its commands, the window names Settings controls ------------------------
@@ -824,7 +826,7 @@ def test_active_job_reads_none_with_stop_disabled_until_a_job_runs():
 def _settings_app(root, *methods):
     app = extract_class(menubar.__file__, "MenuBarApp",
                         {"_worker_action", "_worker_action_worker", "_with_account_picker", "_with_folders",
-                         "_drain_worker_result", "_on_setting", "_choose_task_folder", "_reload_remote_settings",
+                         "_with_live_setup", "_drain_worker_result", "_on_setting", "_choose_task_folder", "_reload_remote_settings",
                          "_setup_changing_folders", "_remote_status", *methods},
                         {"threading": threading, "urlsplit": menubar.urlsplit})()
     app.switcher = SimpleNamespace(backup_dir=root)

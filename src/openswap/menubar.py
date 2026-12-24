@@ -217,6 +217,7 @@ def run(switcher, codex=None) -> int:
             }
             self._dirty = False
             self._update_found = None  # written by the release-check thread
+            self._update_process = None  # Homebrew's upgrade, while the app runs it
             self._update_shown = None
             self._snapshot_at = 0.0
             self._reset_events_at = float("-inf")
@@ -639,17 +640,20 @@ def run(switcher, codex=None) -> int:
                 return
             self._update_shown = found
             self._dirty = True
-            from openswap.update_check import claim_notification, upgrade_hint
+            from openswap.update_check import claim_notification, update_notice_body
 
             if found is not None and claim_notification(found):
-                self._notify(NotificationCopy(title=f"OpenSwap {found} is available", body=upgrade_hint()))
+                self._notify(NotificationCopy(title=f"OpenSwap {found} is available", body=update_notice_body()))
 
         def on_update(self, _sender):
             from openswap import __version__
-            from openswap.update_check import RELEASES_URL, upgrade_hint
+            from openswap.update_check import RELEASES_URL, can_update_from_app, upgrade_hint
 
             found = self._update_shown
-            if found is None:
+            if found is None or self._update_process is not None:
+                return
+            if can_update_from_app():
+                self._offer_update(found, __version__)
                 return
             if self._alert(
                 title=f"OpenSwap {found} is available",
@@ -658,6 +662,47 @@ def run(switcher, codex=None) -> int:
             ) == 1:
                 import webbrowser
                 webbrowser.open(RELEASES_URL)
+
+        def _offer_update(self, found, current):
+            """Update Now runs Homebrew's upgrade, which restarts OpenSwap when it is done."""
+            from openswap.update_check import start_update
+            from openswap.worker import live_setup
+
+            if getattr(self, "_guided_setup", None) is not None or live_setup.running(self.switcher.backup_dir):
+                self._alert(title=f"OpenSwap {found} is available",
+                            message="Remote tasks are being set up. Update when that's done.")
+                return
+            if self._alert(
+                title=f"Update to OpenSwap {found}?",
+                message=f"You have {current}. Homebrew downloads the update, then OpenSwap restarts. "
+                        "It takes a minute or two.",
+                ok="Update Now", cancel="Not Now",
+            ) != 1:
+                return
+            try:
+                self._update_process = start_update()
+            except OSError as exc:
+                self._show_error(f"Could not start the update: {exc}")
+                return
+            self._reload_settings()
+
+        def _poll_update(self):
+            """The upgrade restarts a login item before it ends; anything still here when it ends is said."""
+            process = self._update_process
+            if process is None or process.poll() is None:
+                return
+            self._update_process = None
+            self._reload_settings()
+            if process.returncode == 0:
+                self._notify(NotificationCopy(title="OpenSwap was updated",
+                                              body="Quit OpenSwap and open it again to use the new version."))
+                return
+            from openswap.update_check import BREW_UPGRADE_COMMAND, update_log_path
+
+            if self._alert(title="The update didn't finish",
+                           message=f"Homebrew reported a problem. You can also run: {BREW_UPGRADE_COMMAND}",
+                           ok="Show Log", cancel="Close") == 1:
+                subprocess.run(["open", str(update_log_path())], check=False)
 
         def on_sync_tick(self, _timer):
             if self._refresh_pending and not self._refreshing:
@@ -671,6 +716,7 @@ def run(switcher, codex=None) -> int:
                 self._claude_desktop_changed()
             self._drain_worker_result()
             self._drain_guided_setup()
+            self._poll_update()
             self._drain_login_item_result()
             panel = self._panel
             if (
@@ -889,10 +935,23 @@ def run(switcher, codex=None) -> int:
                     policy = load_worker_settings(self.switcher.backup_dir)
                 except Exception:
                     pass
-            snapshot = self._with_folders(self._with_account_picker(snapshot), policy)
+            snapshot = self._with_live_setup(self._with_folders(self._with_account_picker(snapshot), policy))
             with self._worker_result_lock:
                 if generation == self._worker_generation:
                     self._worker_result = (generation, snapshot, policy, None)
+
+        def _with_live_setup(self, snapshot):
+            """Attach what Settings › Remote shows about live tasks and the task limit."""
+            from openswap.worker import live_setup
+            from openswap.worker.cli import permission_override
+
+            root = self.switcher.backup_dir
+            try:
+                snapshot["live_setup"] = live_setup.settings_view(root)
+                snapshot["permission_override"] = permission_override(root)
+            except Exception:
+                self.switcher._logger.debug("live task status read failed", exc_info=True)
+            return snapshot
 
         def _with_folders(self, snapshot, policy):
             """Attach the saved folders for Settings › Remote: ``(ID, name, ~ paths, short use)``, never more."""
@@ -995,7 +1054,7 @@ def run(switcher, codex=None) -> int:
             except OSError:
                 return "unknown"
 
-        def _setup_prompts(self, title):
+        def _setup_prompts(self, title, *, alone=False):
             """The setup's front end: pairing in dialogs, every later step in the setup window."""
             from openswap.worker import guided_setup
             from openswap.worker.setup_window import WindowPrompts
@@ -1006,7 +1065,7 @@ def run(switcher, codex=None) -> int:
                 self._remote_setup_window = make_setup_wizard(self._on_remote_setup_action,
                                                               "Set Up Remote Tasks")
             dialogs = guided_setup.DialogPrompts(self._alert, self._prompt, title, wait=self._wait_dialog)
-            return WindowPrompts(dialogs, self._remote_setup_window, self._choose_task_folder)
+            return WindowPrompts(dialogs, self._remote_setup_window, self._choose_task_folder, alone=alone)
 
         def _on_remote_setup_action(self, action):
             ui = getattr(self, "_guided_setup", None)
@@ -1020,8 +1079,11 @@ def run(switcher, codex=None) -> int:
             return self._choose_folder(title="Add folder",
                                        message="Choose a git repo, or a folder of repos, for tasks to work in.")
 
-        def _run_guided_setup(self):
+        def _run_guided_setup(self, *, live=False):
             """Settings › Remote › Set Up…: the steps of `openswap worker pair`, in the setup window.
+
+            ``live`` (Live tasks' button): only the step that checks this Mac
+            and turns live tasks on.
 
             Pair from the pasted pairing command (a dialog) when this Mac is not
             paired, then start the worker, confirm the account, choose the
@@ -1034,7 +1096,7 @@ def run(switcher, codex=None) -> int:
             from openswap.worker import guided_setup
 
             root = self.switcher.backup_dir
-            ui = self._setup_prompts("Set up Remote tasks")
+            ui = self._setup_prompts("Live tasks" if live else "Set up Remote tasks", alone=live)
             self._guided_setup = ui
 
             def steps():
@@ -1042,7 +1104,9 @@ def run(switcher, codex=None) -> int:
 
                 try:
                     paired = load_worker_settings(root).control_service_url is not None
-                    if paired or guided_setup.pair_interactively(root, ui):
+                    if live:
+                        guided_setup.run(root, ui, guided_setup.LIVE_STEPS)
+                    elif paired or guided_setup.pair_interactively(root, ui):
                         guided_setup.run(root, ui)
                 except guided_setup.SetupClosed:
                     pass
@@ -1139,6 +1203,9 @@ def run(switcher, codex=None) -> int:
             if ui.finished:
                 self._guided_setup = None
                 self._remote_setup_window.close()
+                if ui.notice is not None:
+                    title, body = ui.notice
+                    self._notify(NotificationCopy(title=title, body=body))
                 self._worker_view_active()
 
         def _worker_action(self, row_id, value):
@@ -1153,6 +1220,7 @@ def run(switcher, codex=None) -> int:
                 "remote_tasks_folder_add": "worker_folder_update",
                 "remote_tasks_folder_remove": "worker_folder_update",
                 "remote_tasks_unpair": "worker_unpair",
+                "remote_tasks_limit": "worker_limit_update",
             }.get(row_id)
             if self._worker_operation is None:
                 return
@@ -1231,6 +1299,14 @@ def run(switcher, codex=None) -> int:
                 elif row_id == "remote_tasks_web_choice":
                     action = "account"
                     diagnostic = self._toggle_web_choice(root, value)
+                elif row_id == "remote_tasks_limit":
+                    from openswap.worker.cli import set_permission_override
+
+                    action = "limit"
+                    try:
+                        set_permission_override(root, value)
+                    except Exception:
+                        diagnostic = "limit_not_saved"
                 elif row_id == "remote_tasks_folder_add":
                     from openswap.worker.guided_setup import add_folder
 
@@ -1262,7 +1338,7 @@ def run(switcher, codex=None) -> int:
                     policy = load_worker_settings(self.switcher.backup_dir)
                 except Exception:
                     pass
-            snapshot = self._with_folders(self._with_account_picker(snapshot), policy)
+            snapshot = self._with_live_setup(self._with_folders(self._with_account_picker(snapshot), policy))
             if row_id in ("remote_tasks_folder_add", "remote_tasks_folder_remove"):
                 # Changed, but unreadable now: no list, not even the last one.
                 snapshot.setdefault("folders", None)
@@ -2462,6 +2538,10 @@ def run(switcher, codex=None) -> int:
                 return
             if row_id == "remote_tasks_setup":
                 self._run_guided_setup()
+            elif row_id == "remote_tasks_live":
+                self._run_guided_setup(live=True)
+            elif row_id == "openswap_update":
+                self.on_update(None)
             elif row_id in ("remote_tasks_connect", "remote_tasks_reconnect"):
                 self._run_connect()
             elif row_id == "remote_tasks_connect_other":
@@ -2488,6 +2568,7 @@ def run(switcher, codex=None) -> int:
             elif row_id in {
                 "remote_tasks_enabled", "remote_tasks_paused", "remote_tasks_stop",
                 "remote_tasks_account", "remote_tasks_web_choice", "remote_tasks_folder_remove",
+                "remote_tasks_limit",
             }:
                 self._worker_action(row_id, value)
             elif row_id == "menu_bar_provider":
@@ -2562,6 +2643,8 @@ def run(switcher, codex=None) -> int:
                 "busy": self._login_item_busy,
                 "start_failed": launch_agent.last_start_failure(self.switcher.backup_dir) is not None,
                 "as_login_item": launch_agent.runs_as_login_item(),
+                "update": self._update_shown,
+                "updating": self._update_process is not None,
             }
 
         def _toggle_login_item(self):
@@ -2636,6 +2719,10 @@ def run(switcher, codex=None) -> int:
                 # error) or warning (a failed start: no outcome, no error)
                 # would go unseen.
                 self._show_error(result.get("error") or OPEN_AT_LOGIN_FAILED_ALERT)
+            self._reload_settings()
+
+        def _reload_settings(self):
+            """Draw the open Settings page again, whichever section it shows."""
             panel = self._panel
             if (
                 panel is not None
