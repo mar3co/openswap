@@ -192,8 +192,11 @@ def run(switcher, codex=None) -> int:
         save_state,
         update_destinations,
         with_delivery_result,
+        with_opentag,
+        worker_event,
     )
-    from openswap.reset_events_delivery import deliver_async
+    from openswap.reset_events_delivery import deliver_async, hand_to_worker_async
+    from openswap.worker.ipc import socket_path
 
     settings_path = menubar_settings_path(switcher.backup_dir)
     log_path = switcher.backup_dir / "openswap.log"
@@ -2681,6 +2684,8 @@ def run(switcher, codex=None) -> int:
                 self.on_toggle_kickoff(None)
             elif row_id == "reset_events_mac":
                 self._toggle_reset_events_mac()
+            elif row_id == "reset_events_opentag":
+                self._toggle_reset_events_opentag()
             elif row_id == "organization_suggestions_reset":
                 self._set_hidden_organization_suggestions([])
             elif row_id == "claude_status_line":
@@ -4457,6 +4462,12 @@ def run(switcher, codex=None) -> int:
                 try:
                     if dest.kind == "mac":
                         self._notify(notification_copy_for_reset_event(event, now))
+                    elif dest.kind == "opentag":
+                        handoff = worker_event(event, now)
+                        if handoff is not None:
+                            hand_to_worker_async(
+                                dest, handoff, socket_path(root), on_result=self._record_reset_event_delivery
+                            )
                     else:
                         body = json.dumps(payload(event, mac=self._mac_name, now=now)).encode()
                         deliver_async(dest, body, on_result=self._record_reset_event_delivery)
@@ -4490,7 +4501,7 @@ def run(switcher, codex=None) -> int:
         def _record_reset_event_delivery(self, dest_id: str, error: str):
             # Runs on the delivery thread: file writes only, the UI follows via _dirty.
             if error:
-                self.switcher._logger.warning("reset event webhook %s failed: %s", dest_id, error)
+                self.switcher._logger.warning("reset event delivery to %s failed: %s", dest_id, error)
             now = time.time()
             changed = False
 
@@ -4503,7 +4514,7 @@ def run(switcher, codex=None) -> int:
             try:
                 update_destinations(self.switcher.backup_dir, record)
             except (ClaudeSwitchError, OSError, ValueError) as e:
-                self.switcher._logger.warning("could not record webhook %s result: %s", dest_id, e)
+                self.switcher._logger.warning("could not record the delivery to %s: %s", dest_id, e)
                 return
             if changed:
                 self._dirty = True
@@ -4516,6 +4527,16 @@ def run(switcher, codex=None) -> int:
                 )
             except (ClaudeSwitchError, OSError, ValueError) as e:
                 self._show_error(f"Couldn't change Mac notifications: {e}")
+
+        def _toggle_reset_events_opentag(self) -> None:
+            try:
+                update_destinations(
+                    self.switcher.backup_dir,
+                    lambda ds: [replace(d, enabled=not d.enabled, last_error="") if d.kind == "opentag" else d
+                                for d in with_opentag(ds)],
+                )
+            except (ClaudeSwitchError, OSError, ValueError) as e:
+                self._show_error(f"Couldn't change Send to OpenTag: {e}")
 
         def _resolve_mac_name(self):
             from openswap.worker.connect import computer_name

@@ -11,6 +11,7 @@ import re
 import unicodedata
 from urllib.parse import urlsplit
 
+from openswap.reset_events import EVENT_TYPES, WINDOWS
 from openswap.worker.models import (
     MAX_JOB_RUNTIME_SECONDS, ORIGIN_KINDS, SESSION_MODE, JobSubmission, JobState, Origin, SafeEvent, SafeEventKind,
 )
@@ -340,7 +341,8 @@ def execution_mode(value: object) -> str:
 MAX_FEATURES = 20
 _FEATURE = re.compile(r"[a-z0-9_-]{1,64}")
 # The features this release defines. A backend answers with the subset it accepts.
-FEATURES = frozenset({"origin", "key_rotation", "attention", "attention_origin", "hosted_sessions", "slack_replies"})
+FEATURES = frozenset({"origin", "key_rotation", "attention", "attention_origin", "hosted_sessions", "slack_replies",
+                      "reset_events"})
 # Optional key rotation extension: a worker rotates once this little of its key's
 # life is left, and after a promotion the old key is still accepted this long.
 ROTATE_BEFORE_SECONDS = 7 * 86400
@@ -362,6 +364,39 @@ def capability_features(value: object) -> tuple[str, ...]:
     if len(set(value)) != len(value):
         raise ProtocolError("invalid_request")
     return tuple(value)
+
+
+# Optional reset events extension: an account's usage window is about to reset, say.
+MAX_RESET_EVENTS = 20
+RESET_EVENT_FIELDS = frozenset({
+    "id", "type", "provider", "account_ref", "window", "resets_at", "used_pct", "measured_at", "observed_at"})
+_RESET_EVENT_ID = re.compile(r"evt_[0-9a-f]{24}")
+
+
+def reset_event(value: object) -> dict:
+    """A closed reset event object; the account only by its advertised reference."""
+    data = fields(value, set(RESET_EVENT_FIELDS))
+    if not isinstance(data["id"], str) or not _RESET_EVENT_ID.fullmatch(data["id"]):
+        raise ProtocolError("invalid_request")
+    for name, allowed in (("type", EVENT_TYPES), ("provider", ("claude", "codex")), ("window", WINDOWS)):
+        if data[name] not in allowed:
+            raise ProtocolError("invalid_request")
+    text(data["account_ref"])
+    used = data["used_pct"]
+    if type(used) not in (int, float) or not 0 <= used <= 100:
+        raise ProtocolError("invalid_request")
+    timestamp(data["resets_at"])
+    timestamp(data["observed_at"])
+    if data["measured_at"] is not None:
+        timestamp(data["measured_at"])
+    return data
+
+
+def reset_event_report(value: object) -> list[dict]:
+    """The ``events`` of a ``reset_events`` request: 1-20 events."""
+    if not isinstance(value, list) or not 1 <= len(value) <= MAX_RESET_EVENTS:
+        raise ProtocolError("invalid_request")
+    return [reset_event(item) for item in value]
 
 
 def submission_origin(value: object) -> Origin:

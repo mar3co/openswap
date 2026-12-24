@@ -514,15 +514,18 @@ v1 defines `"origin"`, `"key_rotation"` (see
 [Optional key rotation](#optional-key-rotation-v1-extension)), `"attention"`
 (see [Optional session attention](#optional-session-attention-v1-extension)),
 `"attention_origin"` (see [Reply origin](#reply-origin)),
-`"slack_replies"` (see [Replies from Slack](#replies-from-slack)) and
+`"slack_replies"` (see [Replies from Slack](#replies-from-slack)),
 `"hosted_sessions"` (see
-[Optional hosted sessions](#optional-hosted-sessions-v1-extension)). The response's
+[Optional hosted sessions](#optional-hosted-sessions-v1-extension)) and
+`"reset_events"` (see
+[Optional reset events](#optional-reset-events-v1-extension)). The response's
 `features` is the subset of the request the backend accepts. The request
 atomically replaces the worker's whole advertised set. It carries the current
 worker epoch like any other mutation and returns `stale_epoch` from a
 superseded registration. The worker sends it after each new registration, and
 again whenever the set it offers changes while the registration lasts (only
-`"hosted_sessions"` can: it follows the Mac's session check). A new
+`"hosted_sessions"`, which follows the Mac's session check, and
+`"reset_events"`, which follows the owner's switch, can). A new
 registration and a revocation clear the set on the backend. A worker that
 receives 404 `unsupported_version` (or 404 `not_found`, which reference servers
 predating this extension return for an unknown operation) records that the
@@ -1116,6 +1119,60 @@ registration whose `"hosted_sessions"` it acknowledged, only for a session job
 of that worker. It never ends a session because the Mac's keys expired (it
 refuses an expired key at authentication), so its session renews answer
 `stale_epoch` only after a new registration.
+
+## Optional reset events (v1 extension)
+
+Quota left when a Claude or Codex usage window resets is gone. With this
+extension the Mac tells the backend that a window is about to reset, so the
+backend can start work the owner chose ahead of time on that account. What the
+backend does with an event is its own business; a job it starts is an ordinary
+`submit`, and the Mac still checks its folder, account and mode before launch.
+
+A worker advertises `"reset_events"` in `capabilities` only while the owner has
+**Send to OpenTag** on (Settings › Automation › Reset events, or
+`openswap events set opentag --enable`; off by default), and sends
+`capabilities` again when that changes. It uses the operation only after a
+registration whose `capabilities` the backend acknowledged with the feature.
+
+| Operation | Request fields | Success response |
+| --- | --- | --- |
+| `reset_events` | `worker_epoch`, `events` (1–20 objects, below) | `event_count` (integer) |
+
+Each event is a closed object with exactly:
+
+- `id`: `evt_` and 24 lowercase hex digits, the same on every Mac for the same
+  moment;
+- `type`: `window.started`, `window.ending_soon` or `window.reset`
+  ([meanings](menubar.md#reset-events));
+- `provider`: `claude` or `codex`;
+- `account_ref`: the reference the worker advertises for the account in
+  [`accounts`](#optional-per-job-account-choice-v1-extension);
+- `window`: `five_hour` or `seven_day`;
+- `resets_at`: when the window resets;
+- `used_pct`: a number from 0 to 100;
+- `measured_at`: when that usage was fetched, or `null`;
+- `observed_at`: when OpenSwap saw the event.
+
+Unlike a webhook's body, an event names no email, organization or Mac: the
+owner sees the account by the label they gave it. The operation returns
+`invalid_request` for any other shape or from a registration that did not
+advertise the feature, `stale_epoch` from a superseded one, and 409
+`offline_worker` when the worker's last heartbeat is too old, as `submit` does.
+A backend ignores an event whose `account_ref` the registration does not
+advertise. It must accept an event it already has: the worker sends one again
+when an answer is lost.
+
+The menu bar hands each event to the worker over its local socket (the
+`reset_event` command, with the account's local identity, which the worker
+swaps for the reference). The worker drops an event for an account that is not
+allowed for tasks. It sends the others once this registration's `capabilities`,
+`accounts` and `readiness` are acknowledged, so a backend can start a job right
+away, and tries again on each pass until the backend takes it: an
+`ending_soon` until its window resets, the others for 10 minutes. A 400 or 404
+drops them. They are held in memory only, at most 100, and dropped when the
+switch goes off or the worker stops.
+
+The reference service records each event once and starts nothing.
 
 ## Errors, persistence, and operating the reference service
 

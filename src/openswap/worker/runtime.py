@@ -1893,6 +1893,7 @@ def run_worker(
     the settings (pause included) as they were.
     """
     from openswap.worker.ipc import serve, socket_path
+    from openswap.worker.reset_events import ResetEventQueue, opentag_enabled
 
     store = LocalJobStore(backup_root)
     store._ensure_private_dir()
@@ -1919,11 +1920,12 @@ def run_worker(
         sessions = getattr(runtime.adapters.get("claude"), "sessions", None)  # an injected adapter may host none
         if sessions is not None:
             attention.host_sessions(sessions)
+        runtime.reset_events = ResetEventQueue(lambda: opentag_enabled(backup_root))
         ready_event = threading.Event()
         server = threading.Thread(
             target=serve,
             args=(socket_path(backup_root), runtime, stop_event),
-            kwargs={"ready_event": ready_event, "notices": attention},
+            kwargs={"ready_event": ready_event, "notices": attention, "reset_events": runtime.reset_events},
             name="openswap-worker-ipc", daemon=False,
         )
         server.start()

@@ -18,7 +18,8 @@ from openswap.worker.protocol import (
     Artifact, DEVICE_TTL_SECONDS, FEATURES, HEARTBEAT_SECONDS, LEASE_SECONDS, MAX_ARTIFACTS,
     MAX_ATTENTION_REPLIES, MISSED_HEARTBEATS, PREVIOUS_KEY_GRACE_SECONDS, ProtocolError, ROTATION_INTERVAL_SECONDS,
     Submission, TERMINAL, advertised_accounts, attention_acks, attention_reply, attention_report,
-    capability_features, event_from_dict, execution_mode, fields, integer, reply_origin, reported_folders, text,
+    capability_features, event_from_dict, execution_mode, fields, integer, reply_origin, reported_folders,
+    reset_event_report, text,
     stamp as wire_stamp,
 )
 
@@ -95,6 +96,8 @@ class ControlStore:
                     device TEXT PRIMARY KEY, folders TEXT NOT NULL, execution TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS capabilities (
                     device TEXT PRIMARY KEY, epoch INTEGER NOT NULL, features TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS reset_events (
+                    device TEXT NOT NULL, id TEXT NOT NULL, event TEXT NOT NULL, PRIMARY KEY(device,id));
                 CREATE TABLE IF NOT EXISTS attention (
                     device TEXT PRIMARY KEY, notices INTEGER NOT NULL, replies INTEGER NOT NULL,
                     items TEXT NOT NULL);
@@ -185,6 +188,12 @@ class ControlStore:
             row = db.execute("SELECT c.features FROM capabilities c JOIN devices d ON d.id=c.device "
                              "WHERE c.device=? AND c.epoch=d.epoch", (worker_id,)).fetchone()
         return None if row is None else json.loads(row[0])
+
+    def reset_events(self, worker_id: str) -> list[dict]:
+        """The latest reset events the worker sent, oldest first, each once (for the operator and tests)."""
+        with closing(self.connect()) as db:
+            return [json.loads(row[0]) for row in db.execute(
+                "SELECT event FROM reset_events WHERE device=? ORDER BY rowid", (worker_id,))]
 
     def attention(self, worker_id: str) -> dict | None:
         """The worker's latest attention report (open items in sent order, the
@@ -289,6 +298,7 @@ class ControlStore:
             db.execute("DELETE FROM account_choice_epochs WHERE device=?", (worker_id,))
             db.execute("DELETE FROM readiness WHERE device=?", (worker_id,))
             db.execute("DELETE FROM capabilities WHERE device=?", (worker_id,))
+            db.execute("DELETE FROM reset_events WHERE device=?", (worker_id,))
             db.execute("DELETE FROM attention WHERE device=?", (worker_id,))
             db.execute("DELETE FROM attention_closed WHERE device=?", (worker_id,))
             db.execute("DELETE FROM attention_known WHERE device=?", (worker_id,))
@@ -562,6 +572,20 @@ class ControlStore:
             db.execute("INSERT OR REPLACE INTO capabilities VALUES (?,?,?)",
                        (device["id"], device["epoch"], json.dumps(accepted)))
             return {"features": accepted}
+        if op == "reset_events":
+            # Optional reset events extension: this service only records them, each once.
+            data = fields(value, {"worker_epoch", "events"})
+            self._epoch(data, device)
+            events = reset_event_report(data["events"])
+            if not self._advertised(db, device, "reset_events"):
+                raise ProtocolError("invalid_request")
+            if device["seen"] is None or device["seen"] <= now - HEARTBEAT_SECONDS * MISSED_HEARTBEATS:
+                raise ProtocolError("offline_worker", 409)
+            db.executemany("INSERT OR IGNORE INTO reset_events VALUES (?,?,?)",
+                           [(device["id"], event["id"], json.dumps(event)) for event in events])
+            db.execute("DELETE FROM reset_events WHERE device=? AND rowid NOT IN (SELECT rowid FROM reset_events "
+                       "WHERE device=? ORDER BY rowid DESC LIMIT 100)", (device["id"], device["id"]))
+            return {"event_count": len(events)}
         if op == "attention":
             # Optional session attention extension: atomically replace the open items
             # and record each close once, with its reason.

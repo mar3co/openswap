@@ -1219,13 +1219,14 @@ def _events_command(argv: list[str]) -> None:
         load_destinations_checked,
         payload,
         update_destinations,
+        with_opentag,
     )
 
     parser = argparse.ArgumentParser(
         prog="openswap events",
         description=(
-            "Reset events: send a Mac notification or a signed webhook when an "
-            "account's 5-hour or weekly window starts, is about to end, or resets."
+            "Reset events: send a Mac notification or a signed webhook, or tell OpenTag, when "
+            "an account's 5-hour or weekly window starts, is about to end, or resets."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
@@ -1233,6 +1234,7 @@ Examples:
   openswap events                                   # list destinations
   openswap events add-webhook https://example.com/hook --windows seven_day
   openswap events set mac --enable --lead-weekly 120
+  openswap events set opentag --enable              # let OpenTag use quota before it resets
   openswap events test wh_1a2b3c4d                  # send a sample event now
   openswap events remove wh_1a2b3c4d
         """,
@@ -1347,11 +1349,17 @@ Examples:
                 d = replace(d, filter=_apply_filter_args(d.filter, args))
                 return d if args.enabled is None else replace(d, enabled=args.enabled)
 
-            update_destinations(root, lambda ds: [update(d) if d.id == args.id else d for d in existing(ds)])
+            def change(dests):
+                known = with_opentag(dests) if args.id == "opentag" else dests
+                return [update(d) if d.id == args.id else d for d in existing(known)]
+
+            update_destinations(root, change)
             print(f"{accent('Updated')} {args.id}")
         elif action == "remove":
             if args.id == "mac":
                 raise ClaudeSwitchError("The Mac destination can't be removed; use the Mac toggle in Settings")
+            if args.id == "opentag":
+                raise ClaudeSwitchError("OpenTag can't be removed; use openswap events set opentag --disable")
             update_destinations(root, lambda ds: [d for d in existing(ds) if d.id != args.id])
             try:
                 delivery.delete_secret(args.id)
@@ -1366,7 +1374,7 @@ Examples:
                 raise ClaudeSwitchError(problem)
             dest = next(d for d in existing(dests) if d.id == args.id)
             if dest.kind != "webhook":
-                raise ClaudeSwitchError("Only webhooks can be tested; Mac notifications come from the menu bar")
+                raise ClaudeSwitchError("Only webhooks can be tested; the menu bar sends the others")
             try:
                 secret = delivery.get_secret(dest.id)
             except macos_keychain.KEYCHAIN_ERRORS as e:

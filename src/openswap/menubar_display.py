@@ -1332,7 +1332,7 @@ def settings_page_rows(
                 ),
             }
         )
-    automation.extend(reset_events_settings_rows(**(reset_events or {})))
+    automation.extend(reset_events_settings_rows(paired=worker_paired, **(reset_events or {})))
     desktop = []
     if settings.desktop_features_enabled:
         desktop.append({"kind": "popup", "section": SETTINGS_SECTION_DESKTOP,
@@ -1363,7 +1363,7 @@ def settings_page_rows(
 
 def reset_events_settings_rows(
     destinations: list = (), unreadable_config=None, save_error: str = "",
-    pass_error: str = "", state_reset: bool = False, unavailable: str = "",
+    pass_error: str = "", state_reset: bool = False, unavailable: str = "", paired: bool = False,
 ) -> list[dict]:
     """Automation › Reset events, from the destinations in ``reset_events.json``.
 
@@ -1371,7 +1371,8 @@ def reset_events_settings_rows(
     read; ``save_error`` is set while the fired state can't be saved;
     ``pass_error`` while the event pass itself fails; ``state_reset`` after an
     unreadable fired state was moved aside; ``unavailable`` when these
-    settings could not be gathered at all, which replaces the toggle."""
+    settings could not be gathered at all, which replaces the toggles.
+    ``paired``: this Mac is connected to OpenTag, so it can send events there."""
     rows = [
         {"kind": "group", "style": "section", "section": SETTINGS_SECTION_AUTOMATION,
          "id": "group_reset_events", "label": "Reset events"},
@@ -1384,6 +1385,22 @@ def reset_events_settings_rows(
              "label": "Notify on this Mac",
              "value": any(d.kind == "mac" and d.enabled for d in destinations)},
         )
+        opentag = next((d for d in destinations if d.kind == "opentag"), None)
+        opentag_on = opentag is not None and opentag.enabled
+        if paired or opentag_on:
+            rows.append(
+                {"kind": "toggle", "section": SETTINGS_SECTION_AUTOMATION, "id": "reset_events_opentag",
+                 "label": "Send to OpenTag", "value": opentag_on},
+            )
+            hint = "Lets OpenTag start the tasks you saved there before unused quota is lost."
+            if opentag_on and not paired:
+                hint = "This Mac isn't connected to OpenTag. Connect it in Remote."
+            elif opentag_on and opentag.last_error:
+                hint = f"The last event didn't reach OpenTag: {opentag.last_error}"
+            rows.append(
+                {"kind": "group", "style": "hint", "section": SETTINGS_SECTION_AUTOMATION,
+                 "id": "reset_events_opentag_hint", "label": hint, "lines": _hint_lines(hint)},
+            )
         webhooks = [d for d in destinations if d.kind == "webhook"]
         notices = []
         if pass_error:

@@ -919,6 +919,32 @@ def test_settings_page_reset_events_reports_unavailable_settings_instead_of_defa
     )
 
 
+def test_settings_page_offers_opentag_only_on_a_connected_mac():
+    from openswap.reset_events import Destination, with_opentag
+
+    mac = Destination(id="mac", kind="mac", enabled=False)
+
+    def rows(destinations, paired=True):
+        return {row["id"]: row for row in menubar.settings_page_rows(
+            menubar.MenuBarSettings(), strategy="best", threshold=90, worker_paired=paired,
+            reset_events={"destinations": destinations})}
+
+    assert "reset_events_opentag" not in rows([mac], paired=False)
+    off = rows([mac])
+    assert (off["reset_events_opentag"]["label"], off["reset_events_opentag"]["value"]) == ("Send to OpenTag", False)
+    assert "tasks you saved there" in off["reset_events_opentag_hint"]["label"]
+
+    on = replace(with_opentag([mac])[1], enabled=True)
+    assert rows([mac, on])["reset_events_opentag"]["value"] is True
+    failed = rows([mac, replace(on, last_error="the local worker isn't running")])
+    assert failed["reset_events_opentag_hint"]["label"] == (
+        "The last event didn't reach OpenTag: the local worker isn't running")
+    assert "last delivery failed" not in failed["reset_events_webhooks"]["label"]
+    unpaired = rows([mac, on], paired=False)
+    assert unpaired["reset_events_opentag"]["value"] is True
+    assert "isn't connected" in unpaired["reset_events_opentag_hint"]["label"]
+
+
 def _reset_events_app(tmp_path, *, delivered, notified, logged, save_state=None):
     from openswap import reset_events
     from tests.menubar_harness import extract_class
@@ -932,17 +958,19 @@ def _reset_events_app(tmp_path, *, delivered, notified, logged, save_state=None)
         "deliver_async": lambda dest, body, *, on_result: delivered.append(
             (dest.id, json.loads(body), json.loads((tmp_path / "reset_events_state.json").read_text()))
         ),
+        "hand_to_worker_async": lambda dest, event, _socket, *, on_result: delivered.append((dest.id, event)),
+        "socket_path": lambda root: root / "control.sock",
         **{name: getattr(reset_events, name) for name in (
             "CONFIG_FILENAME", "CORRUPT_STATE_FILENAME", "STATE_FILENAME", "FiredState", "detect",
             "load_destinations_checked", "load_state_checked", "payload",
             "readings_from_snapshot", "save_state", "update_destinations",
-            "with_delivery_result",
+            "with_delivery_result", "with_opentag", "worker_event",
         )},
     }
     if save_state is not None:
         scope["save_state"] = save_state
     names = {"_maybe_reset_events", "_fire_reset_events", "_record_reset_event_delivery",
-             "_toggle_reset_events_mac", "_note_reset_events_condition", "_reset_events_settings"}
+             "_toggle_reset_events_mac", "_toggle_reset_events_opentag", "_note_reset_events_condition", "_reset_events_settings"}
     app = extract_class(menubar.__file__, "MenuBarApp", names, scope)()
     app.switcher = SimpleNamespace(
         backup_dir=tmp_path,
@@ -990,6 +1018,30 @@ def test_reset_events_pass_saves_state_before_delivering_and_fires_once(tmp_path
     app._reset_events_at = float("-inf")
     app._maybe_reset_events()
     assert len(notified) == 1 and len(delivered) == 1
+    assert logged == []
+
+
+def test_reset_events_pass_hands_ending_soon_to_the_worker_once_opentag_is_on(tmp_path):
+    from openswap.reset_events import load_destinations
+    from openswap.worker.leases import stable_account_identity
+
+    delivered, logged = [], []
+    app = _reset_events_app(tmp_path, delivered=delivered, notified=[], logged=logged)
+    app.snapshot = _ending_soon_snapshot()
+    app._maybe_reset_events()
+    assert delivered == []
+
+    app._toggle_reset_events_opentag()
+    assert [(d.id, d.enabled) for d in load_destinations(tmp_path)] == [("mac", False), ("opentag", True)]
+    app._reset_events_at = float("-inf")
+    app._maybe_reset_events()
+    [(dest_id, event)] = delivered
+    assert (dest_id, event["type"], event["used_pct"]) == ("opentag", "window.ending_soon", 40.0)
+    assert event["identity"] == stable_account_identity("claude", "a@example.com", "org-1")
+    assert not any(private in json.dumps(event) for private in ("a@example.com", "Acme", "org-1", "Test Mac"))
+
+    app._toggle_reset_events_opentag()
+    assert load_destinations(tmp_path)[1].enabled is False
     assert logged == []
 
 

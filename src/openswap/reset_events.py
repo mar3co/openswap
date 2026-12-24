@@ -23,7 +23,9 @@ from openswap.usage_store import STALE_OK_S
 
 EVENT_TYPES = ("window.started", "window.ending_soon", "window.reset")
 WINDOWS = ("five_hour", "seven_day")
-KINDS = ("mac", "webhook")
+KINDS = ("mac", "webhook", "opentag")
+# Kinds with one destination, whose id is the kind.
+SINGLE_KINDS = ("mac", "opentag")
 
 CONFIG_FILENAME = "reset_events.json"
 STATE_FILENAME = "reset_events_state.json"
@@ -73,6 +75,17 @@ class DestinationsUnreadable(ValueError):
 
 def _default_destinations() -> list[Destination]:
     return [Destination(id="mac", kind="mac", enabled=False, filter=Filter())]
+
+
+def with_opentag(dests: list[Destination]) -> list[Destination]:
+    """``dests`` with the OpenTag destination, added (off) when missing. It sends
+    every ``ending_soon``: each task saved in OpenTag has its own minimum left."""
+    if any(d.kind == "opentag" for d in dests):
+        return dests
+    return [*dests, Destination(
+        id="opentag", kind="opentag", enabled=False,
+        filter=Filter(events=("window.ending_soon",), min_left_pct=0.0),
+    )]
 
 
 def _read_object(path: Path) -> tuple[dict | None, str | None]:
@@ -134,8 +147,9 @@ def _destination_from_json(raw) -> Destination:
         raise ValueError(f"bad id {dest_id!r}")
     if kind not in KINDS:
         raise ValueError(f"unknown kind {kind!r}")
-    if (dest_id == "mac") != (kind == "mac"):
-        raise ValueError(f"the mac destination must have id 'mac' (got id {dest_id!r}, kind {kind!r})")
+    for single in SINGLE_KINDS:
+        if (dest_id == single) != (kind == single):
+            raise ValueError(f"the {single} destination must have id '{single}' (got id {dest_id!r}, kind {kind!r})")
     if not isinstance(enabled, bool):
         raise ValueError(f"bad enabled {enabled!r}")
     if not all(isinstance(v, str) for v in (url, last_error, last_failure)):
@@ -490,6 +504,31 @@ def payload(event: ResetEvent, *, mac: str, now: float, test: bool = False) -> d
     if test:
         body["test"] = True
     return body
+
+
+def worker_event(event: ResetEvent, now: float) -> dict | None:
+    """The event as the menu bar hands it to the local worker for OpenTag, or
+    None for an account a task cannot name. It carries the account's opaque
+    local identity; the worker swaps that for the reference OpenTag knows, so
+    no email or organization leaves this Mac."""
+    from openswap.worker.leases import LeaseStateError, stable_account_identity
+
+    r = event.reading
+    try:
+        identity = stable_account_identity(r.provider, *((r.org_uuid,) if r.provider == "codex" else (r.email, r.org_uuid)))
+    except LeaseStateError:
+        return None
+    return {
+        "id": event.id,
+        "type": event.type,
+        "provider": r.provider,
+        "identity": identity,
+        "window": event.window,
+        "resets_at": event.resets_at_iso,
+        "used_pct": min(100.0, max(0.0, event.used_pct)),
+        "measured_at": None if r.fetched_at is None else _iso_z(int(r.fetched_at)),
+        "observed_at": _iso_z(int(now)),
+    }
 
 
 def signature_header(secret: str, body: bytes, t: int) -> str:

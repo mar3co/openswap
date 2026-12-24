@@ -163,6 +163,20 @@ def test_remove_mac_refused(temp_home, capsys):
     assert [d.id for d in load_destinations(root)] == ["mac"]
 
 
+def test_opentag_is_turned_on_and_off_but_not_removed(temp_home, capsys):
+    root = paths.get_backup_root()
+    code, _, _ = _run(["set", "opentag", "--enable"], capsys)
+    assert code == 0
+    opentag = load_destinations(root)[1]
+    assert (opentag.id, opentag.enabled, opentag.filter.events) == ("opentag", True, ("window.ending_soon",))
+    code, _, err = _run(["remove", "opentag"], capsys)
+    assert code == 1 and "--disable" in err
+    code, _, err = _run(["test", "opentag"], capsys)
+    assert code == 1 and "Only webhooks" in err
+    code, _, _ = _run(["set", "opentag", "--disable"], capsys)
+    assert code == 0 and load_destinations(root)[1].enabled is False
+
+
 def test_set_updates_mac_filter(temp_home, capsys):
     root = _seed()
 

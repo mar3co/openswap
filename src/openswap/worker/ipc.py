@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 if TYPE_CHECKING:
     from openswap.worker.attention import AttentionStore
     from openswap.worker.models import ControlResult, WorkerSnapshot
+    from openswap.worker.reset_events import ResetEventQueue
 
 IPC_VERSION = 1
 # A session notice carries up to a few thousand characters of detail.
@@ -125,6 +126,7 @@ def _dispatch(
     notices: AttentionStore | None = None,
     control_lock: threading.Lock | None = None,
     connection: socket.socket | None = None,
+    reset_events: ResetEventQueue | None = None,
 ) -> tuple[object | None, str | None]:
     if not isinstance(request, dict) or request.get("version") != IPC_VERSION:
         return None, "unsupported_request"
@@ -139,6 +141,14 @@ def _dispatch(
         except NoticeError:
             return None, "invalid_notice"
         notices.notice(notice, launched=_stop_launch(notice, connection))
+        return {}, None
+    if command == "reset_event" and set(request) == {"version", "command", "event"} and reset_events is not None:
+        from openswap.worker.protocol import ProtocolError
+
+        try:
+            reset_events.add(request["event"])
+        except ProtocolError:
+            return None, "invalid_event"
         return {}, None
     if command not in ("status", "stop", "pause"):
         return None, "unsupported_request"
@@ -196,6 +206,7 @@ def _handle_connection(
     stop_event: Event | None = None,
     release=None,
     control_only: bool = False,
+    reset_events: ResetEventQueue | None = None,
 ) -> None:
     connection.settimeout(IO_TIMEOUT_SECONDS)
     try:
@@ -216,7 +227,7 @@ def _handle_connection(
                 return
             else:
                 try:
-                    result, error = _dispatch(request, control, notices, control_lock, connection)
+                    result, error = _dispatch(request, control, notices, control_lock, connection, reset_events)
                     response = _encode_response(result, error)
                 except Exception:
                     # Do not send callback exception strings or runtime details to
@@ -292,11 +303,13 @@ def serve(
     *,
     ready_event: Event | None = None,
     notices: AttentionStore | None = None,
+    reset_events: ResetEventQueue | None = None,
 ) -> None:
     """Serve bounded requests, each connection on its own thread, until ``stop_event`` is set.
 
     ``notices`` receives session notices (``openswap attention``); without it
-    a notice is an unsupported request. Returns once every connection thread
+    a notice is an unsupported request. ``reset_events`` likewise takes the menu
+    bar's reset events. Returns once every connection thread
     has finished, so no control call runs after it.
     """
     path = Path(socket_path)
@@ -332,7 +345,7 @@ def serve(
             try:
                 with connection:
                     _handle_connection(connection, control, notices, control_lock, stop_event, release,
-                                       control_only=pool is reserve)
+                                       control_only=pool is reserve, reset_events=reset_events)
             finally:
                 release()
 

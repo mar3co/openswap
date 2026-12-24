@@ -2,7 +2,9 @@
 
 Status: ACCEPTED 2026-11-07 with every call in Decisions. S1 (event engine, Mac
 notification, webhooks, CLI) built and review-settled 2026-11-08 in
-mar3co/openswap#187; S2 and O1 not started (tracking: mar3co/openswap#186). Extends kickoff (the 5-hour start timer) and
+mar3co/openswap#187; S2 (the OpenTag destination and worker extension) and O1's
+first part (saved tasks that start on `ending_soon`) built 2026-12-24, push to
+the phone not started (tracking: mar3co/openswap#186). Extends kickoff (the 5-hour start timer) and
 reuses plan 017's worker protocol, plan 022's pairing and plan 025's local
 handoff from other OpenSwap processes to the worker.
 
@@ -218,6 +220,18 @@ Calls made in design (owner may override):
 - Deterministic event `id` across Macs, with OpenTag deduping per owner.
 - Per-model weekly limits are payload context, not events.
 - OpenTag delivery has the same no-queue rule as webhooks.
+
+Changes made when building S2 and O1 (2026-12-24):
+
+- OpenTag starts **tasks the owner saved for one of their Macs**, not hosted
+  routines: a routine runs on the workspace's model credits, so it would leave
+  the account's quota unused. A saved task belongs to one Mac, so two Macs that
+  share an account never start it twice, and no per-owner dedupe is needed.
+- The event sent to OpenTag names the account by its advertised reference. The
+  payload above, with its email and organization, stays with webhooks.
+- The worker holds an `ending_soon` until its window resets, rather than
+  dropping it after a short retry: until then it is still worth acting on, and
+  OpenTag never starts a task for a window that has reset.
 
 ## Left to the builder
 
