@@ -659,7 +659,7 @@ def test_ipc_startup_failure_clears_the_worker_health_record(tmp_path, monkeypat
         runtimes.append(runtime)
         return runtime
 
-    def failing_serve(path, runtime, stop_event, *, ready_event, notices=None):
+    def failing_serve(path, runtime, stop_event, *, ready_event, notices=None, reset_events=None):
         return None  # could not bind the control socket; never signals ready
 
     monkeypatch.setattr(ipc, "serve", failing_serve)
@@ -1245,7 +1245,7 @@ def test_manual_worker_exits_when_policy_is_disabled(
         runtime_ready.set()
         return runtime
 
-    def fake_serve(_path, _control, stop_event, *, ready_event=None, notices=None):
+    def fake_serve(_path, _control, stop_event, *, ready_event=None, notices=None, reset_events=None):
         if ready_event is not None:
             ready_event.set()
         stop_event.wait(30)
@@ -1491,7 +1491,7 @@ def test_a_worker_whose_journal_or_lease_cannot_be_read_as_settled_is_not_quiet(
     assert not runtime.quiet()
 
 
-def _serve_until_stopped(_path, _control, stop_event, *, ready_event=None, notices=None):
+def _serve_until_stopped(_path, _control, stop_event, *, ready_event=None, notices=None, reset_events=None):
     if ready_event is not None:
         ready_event.set()
     stop_event.wait(30)

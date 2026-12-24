@@ -11,6 +11,12 @@ release workflow copies that section into the GitHub release, and
 opensoft.me/swap/changelog shows this file.
 -->
 
+## Unreleased
+
+### New
+
+- OpenTag can use Claude and Codex quota before it resets. Save tasks on OpenTag's Your Macs page, then turn on Settings › Automation › Reset events › Send to OpenTag. When an account you allow for tasks is about to reset with quota left, OpenTag starts them on it.
+
 ## 0.4.11 (2026-12-24)
 
 ### New

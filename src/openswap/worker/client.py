@@ -16,7 +16,7 @@ from openswap.worker.ipc import (
 
 
 class WorkerClient:
-    """Issue only status, stop and admission-pause requests to the worker."""
+    """Issue only status, stop and admission-pause requests to the worker, and hand it reset events."""
 
     def __init__(self, socket_path: Path):
         self.socket_path = Path(socket_path)
@@ -45,6 +45,10 @@ class WorkerClient:
         if not isinstance(result, dict):
             raise IpcError("invalid_control_response")
         return result
+
+    def reset_event(self, event: dict) -> None:
+        """Hand over one reset event (``openswap.reset_events.worker_event``) for OpenTag."""
+        self._request({"version": IPC_VERSION, "command": "reset_event", "event": event})
 
     def _request(self, request: dict) -> dict:
         try:

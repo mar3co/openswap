@@ -1,4 +1,5 @@
-"""Webhook delivery for reset events: signed POSTs on a background thread.
+"""Delivery of reset events on a background thread: signed webhook POSTs, and
+the handoff to the local worker, which sends them to OpenTag.
 
 Each destination's signing secret lives in the Keychain, keyed by its id.
 A delivery makes three attempts, then gives up and reports the last error;
@@ -16,6 +17,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from openswap import macos_keychain
@@ -124,25 +126,56 @@ def deliver_async(
     sleep=time.sleep,
     opener=_open_without_redirects,
 ) -> threading.Thread:
+    return _start(dest, lambda: _deliver(dest, body, sleep, opener), on_result)
+
+
+def hand_to_worker_async(
+    dest: Destination,
+    event: dict,
+    socket_path: Path,
+    *,
+    on_result: Callable[[str, str], None],
+    sleep=time.sleep,
+) -> threading.Thread:
+    """Hand ``event`` (``reset_events.worker_event``) to the local worker, tried as
+    often as a webhook. The worker answers once it holds the event and sends it on."""
+    return _start(dest, lambda: _hand_to_worker(event, socket_path, sleep), on_result)
+
+
+def _start(dest: Destination, deliver: Callable[[], str], on_result) -> threading.Thread:
     thread = threading.Thread(
-        target=_run,
-        args=(dest, body, on_result, sleep, opener),
-        name=f"reset-webhook-{dest.id}",
-        daemon=True,
+        target=_run, args=(dest, deliver, on_result), name=f"reset-event-{dest.id}", daemon=True,
     )
     thread.start()
     return thread
 
 
-def _run(dest, body, on_result, sleep, opener) -> None:
+def _run(dest, deliver, on_result) -> None:
     try:
-        error = _deliver(dest, body, sleep, opener)
+        error = deliver()
     except Exception as e:
         error = f"{type(e).__name__}: {e}"
     try:
         on_result(dest.id, error)
     except Exception:
         _logger.warning("Reset event delivery callback failed for %s", dest.id, exc_info=True)
+
+
+def _hand_to_worker(event, socket_path, sleep) -> str:
+    from openswap.worker.client import WorkerClient
+    from openswap.worker.ipc import IpcError
+
+    error = ""
+    for delay in (0, *RETRY_DELAYS_S):
+        if delay:
+            sleep(delay)
+        try:
+            WorkerClient(socket_path).reset_event(event)
+        except IpcError as e:
+            error = "the local worker isn't running" if str(e) == "worker_unavailable" else f"the local worker refused it: {e}"
+        else:
+            return ""
+    return error
 
 
 def _deliver(dest, body, sleep, opener) -> str:

@@ -25,7 +25,7 @@ from openswap.worker.journal import AdmissionError, JournalError
 from openswap.worker.live import sessions_available
 from openswap.worker.models import SESSION_MODE, JobState, RemoteAuthorization, SafeEventKind
 from openswap.worker.protocol import (
-    AdvertisedAccount, Artifact, Claim, HEARTBEAT_SECONDS, MAX_ARTIFACT, MAX_BODY, MAX_REPORTED_FOLDERS,
+    AdvertisedAccount, Artifact, Claim, HEARTBEAT_SECONDS, MAX_ARTIFACT, MAX_BODY, MAX_REPORTED_FOLDERS, MAX_RESET_EVENTS,
     MISSED_HEARTBEATS, ProtocolError, ROTATE_BEFORE_SECONDS,
     ReportedFolder, TERMINAL, capability_features, fields, integer, text, timestamp, validate_url,
 )
@@ -48,6 +48,8 @@ WIRE_DIAGNOSTICS = {"workspace_refused": "provider_unavailable", "origin_refused
 # host sessions (live.sessions_available), the one feature that can change.
 WORKER_FEATURES = ("origin", "key_rotation", "attention", "attention_origin", "slack_replies")
 SESSION_FEATURE = "hosted_sessions"
+# ...and this one only while the owner sends reset events to OpenTag.
+RESET_EVENTS_FEATURE = "reset_events"
 # After a failed rotation (lost response, refused, Keychain failure) the next
 # attempt waits this long; the old key keeps working meanwhile.
 ROTATION_BACKOFF_SECONDS = 3600.0
@@ -378,6 +380,15 @@ def run_attention(runtime, stop_event: threading.Event, current) -> None:
         store.codex.close()
 
 
+def _wire_reset_event(event: dict, account_ref: str) -> dict:
+    """A held event as the service gets it. The menu bar's id is a digest of the account's email
+    and organization, so the id sent is derived from the reference instead: a service can't use
+    it to confirm an email or to link two references to one account."""
+    raw = f"{account_ref}|{event['window']}|{event['resets_at']}|{event['type']}"
+    body = {name: value for name, value in event.items() if name != "identity"}
+    return {**body, "id": "evt_" + hashlib.sha256(raw.encode()).hexdigest()[:24], "account_ref": account_ref}
+
+
 class RemoteClient:
     """Heartbeats on one thread; admission and durable upload replay on another.
 
@@ -459,6 +470,9 @@ class RemoteClient:
         # ...and the one whose "hosted_sessions" it accepted at least once: a session claimed under
         # it comes again when its poll response was lost, even after the gate turned off.
         self._session_claims_epoch = self._hosted_sessions_epoch
+        # ...and the one whose "reset_events" it accepted: only then does it get reset events.
+        self._reset_events_epoch = (recorded[0] if recorded is not None and RESET_EVENTS_FEATURE in recorded[1]
+                                    else None)
         self._tell_origin()
         self._message_epoch = None
         self._message_read = None
@@ -611,7 +625,9 @@ class RemoteClient:
         """
         try:
             epoch = self.worker_epoch
-            features = WORKER_FEATURES + ((SESSION_FEATURE,) if sessions_available(self.runtime.backup_root) else ())
+            reset_events = getattr(self.runtime, "reset_events", None)
+            features = (WORKER_FEATURES + ((SESSION_FEATURE,) if sessions_available(self.runtime.backup_root) else ())
+                        + ((RESET_EVENTS_FEATURE,) if reset_events is not None and reset_events.enabled() else ()))
             if (epoch is None or epoch == self._capabilities_unsupported_epoch
                     or self._capabilities_sent == (epoch, features)):
                 return
@@ -622,6 +638,7 @@ class RemoteClient:
                 self._report_lock.release()
             if self._capabilities_sent is not None and self._capabilities_sent[0] == epoch:
                 self._capabilities_sent = (epoch, None)
+            self._reset_events_epoch = None
             try:
                 response = self.transport.request(
                     "capabilities", {"worker_epoch": epoch, "features": list(features)})
@@ -646,6 +663,7 @@ class RemoteClient:
             self._attention_origin_epoch = epoch if "attention_origin" in accepted else None
             self._slack_replies_epoch = epoch if "slack_replies" in accepted else None
             self._hosted_sessions_epoch = epoch if SESSION_FEATURE in accepted else None
+            self._reset_events_epoch = epoch if RESET_EVENTS_FEATURE in accepted else None
             if SESSION_FEATURE in accepted:
                 self._session_claims_epoch = epoch
             self._capabilities_sent = (epoch, features)
@@ -874,6 +892,41 @@ class RemoteClient:
             except ProtocolError:
                 return
             self._readiness_sent = (epoch, fingerprint)
+        except Exception:
+            return
+
+    def sync_reset_events(self, policy=None) -> None:
+        """Send the reset events the menu bar handed over, once this registration's "reset_events",
+        accounts and readiness are acknowledged: the service starts the owner's tasks from them.
+
+        Never raises. An event goes again on each pass until the service takes it or it is
+        too late to matter; one for an account the owner has not allowed for tasks never goes.
+        """
+        try:
+            queue, epoch = getattr(self.runtime, "reset_events", None), self.worker_epoch
+            if queue is None or epoch is None or not (events := queue.pending(self._server_now())):
+                return
+            if (self._reset_events_epoch != epoch
+                    or any(sent is None or sent[0] != epoch for sent in (self._accounts_sent, self._readiness_sent))):
+                return
+            policy = policy or load_worker_settings(self.runtime.backup_root)
+            refs = {entry.identity: entry.account_ref for entry in policy.account_allowlist}
+            queue.drop([event for event in events if event["identity"] not in refs])
+            batch = [event for event in events if event["identity"] in refs][:MAX_RESET_EVENTS]
+            if not batch:
+                return
+            body = [_wire_reset_event(event, refs[event["identity"]]) for event in batch]
+            try:
+                response = self.transport.request("reset_events", {"worker_epoch": epoch, "events": body})
+            except ProtocolError as exc:
+                if exc.code in {"revoked", "unauthorized", "device_expired"}:
+                    self._connectivity(exc)
+                elif exc.status in (400, 404):
+                    logger.warning("The service refused %d reset event(s): %s", len(batch), exc.code)
+                    queue.drop(batch)
+                return
+            if integer(fields(response, {"event_count"})["event_count"]) == len(batch):
+                queue.drop(batch)
         except Exception:
             return
 
@@ -1187,6 +1240,7 @@ class RemoteClient:
                 online = self.state == "online"
             if online and not self.stop_event.is_set():
                 self.sync_readiness(policy)
+                self.sync_reset_events(policy)
                 # Optional key rotation, last for the same reason: bounded by one
                 # request and a Keychain write, and never raises.
                 self.rotate_key_if_due()
