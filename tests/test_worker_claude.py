@@ -11,6 +11,8 @@ import io
 import json
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -294,6 +296,8 @@ def test_argv_follows_the_profiles_own_settings_and_denies_every_prompt(tmp_path
     assert env["CLAUDE_CONFIG_DIR"] == str(claude_exec.profile_for(root, IDENTITY))
     assert "ANTHROPIC_API_KEY" not in env and env["DISABLE_AUTOUPDATER"] == "1"
     assert env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"  # no notes for a later task to load
+    # The `security` it finds first is the stand-in, in place before the launch.
+    assert shutil.which("security", path=env["PATH"]) == str(claude_exec.no_keychain_dir() / "security")
     sb = (Path(launch["run_dir"]) / "claude.sb").read_text()
     assert "(deny file-write*)" in sb and "(allow default)" in sb
     assert str(workspace(root).output_root.resolve()) in sb
@@ -499,8 +503,13 @@ def _sandboxed(sb, script):
 def test_the_seatbelt_profile_takes_the_keychain_and_the_profiles_configuration_away_for_real(tmp_path):
     out = tmp_path / "out"  # the job folder
     sb, profile, home = _job_profile(tmp_path)
+    claude_exec.ensure_no_keychain_tool()
+    stand_in = claude_exec.no_keychain_dir() / "security"
     codes = _sandboxed(sb, "; ".join([
         "/usr/bin/security find-generic-password -s openswap-test-missing >/dev/null 2>&1; echo security $?",
+        f"PATH='{claude_exec.claude_path()}' security find-generic-password -s openswap-test-missing "
+        f">/dev/null 2>&1; echo stand_in $?",
+        f"chmod 700 '{stand_in}' 2>/dev/null && printf x >> '{stand_in}'; echo stand_in_changed $?",
         f"head -c 1 {home}/Library/Keychains/login.keychain-db >/dev/null 2>&1; echo keychain_file $?",
         f"printf x >> {profile}/settings.json 2>/dev/null; echo settings $?",
         f"printf x > {profile}/new.json 2>/dev/null && mv {profile}/new.json {profile}/settings.json "
@@ -535,9 +544,11 @@ def test_the_seatbelt_profile_takes_the_keychain_and_the_profiles_configuration_
     assert codes["projects_moved"] != "0"
     assert codes["profile_moved"] != "0" and codes["profile_removed"] != "0" and profile.is_dir()
     assert not (profile / "projects" / "-next").exists() and not os.path.lexists(profile / "projects" / "-linked")
-    # The `security` tool cannot start at all (126), so Claude Code's Keychain
-    # write fails fast and it keeps the sign-in in its credentials file.
+    # The real `security` tool cannot start at all (126). Claude Code asks the stand-in instead.
     assert codes["security"] == "126"
+    # The stand-in answers inside the same sandbox, and nothing there can change it.
+    assert codes["stand_in"] == "44" and codes["stand_in_changed"] != "0"
+    assert (claude_exec.no_keychain_dir() / "security").read_text() == claude_exec.NO_KEYCHAIN_TOOL
     assert codes["keychain_file"] == "1"
     assert codes["settings"] != "0" and codes["settings_replaced"] != "0" and codes["memory"] != "0"
     assert codes["skill"] != "0" and codes["remote_policy"] != "0"
@@ -1310,9 +1321,49 @@ def test_prepare_signs_in_with_claudes_own_login_under_the_claude_lease(tmp_path
     profile = claude_exec.profile_for(root, IDENTITY)
     assert argv == ["/fake/claude", "auth", "login", "--claudeai", "--email", EMAIL]
     assert env["CLAUDE_CONFIG_DIR"] == str(profile) and "ANTHROPIC_API_KEY" not in env
+    assert shutil.which("security", path=env["PATH"]) == str(claude_exec.no_keychain_dir() / "security")
     assert lease is not None and lease.state == "active" and lease.account_identity == IDENTITY
     assert AccountLeaseStore(root, "claude").read_current().state == "released"
     assert not (profile / "settings.json").exists()  # no settings unless the owner asks
+
+
+def _stand_in(*args, stdin=""):
+    result = subprocess.run([str(claude_exec.no_keychain_dir() / "security"), *args], input=stdin,
+                            capture_output=True, text=True, timeout=20)
+    assert "sekret" not in result.stdout + result.stderr
+    return result.returncode
+
+
+def test_the_stand_in_for_the_keychain_holds_nothing_and_takes_nothing():
+    # What makes Claude Code use its credentials file: 44 (no such item) for a read, so the Keychain
+    # counts as empty, and a plain failure for a write. 36 would mean locked, and it would save nothing.
+    claude_exec.ensure_no_keychain_tool()
+    item = ("-a", "me", "-s", "Claude Code-credentials")
+    assert _stand_in("find-generic-password", *item, "-w") == 44
+    assert _stand_in("delete-generic-password", *item) == 44
+    assert _stand_in("-i", stdin='add-generic-password -U -a "me" -s "Claude Code-credentials" -X "sekret"\n') == 1
+    assert _stand_in("add-generic-password", "-U", *item, "-X", "sekret") == 1
+    assert _stand_in("show-keychain-info") == 1
+
+
+def test_the_stand_in_is_private_and_put_right_when_changed(tmp_path):
+    claude_exec.ensure_no_keychain_tool()
+    tool = claude_exec.no_keychain_dir() / "security"
+    assert stat.S_IMODE(tool.stat().st_mode) == 0o500 and stat.S_IMODE(tool.parent.stat().st_mode) == 0o700
+    first = tool.stat().st_ino
+    claude_exec.ensure_no_keychain_tool()
+    assert tool.stat().st_ino == first  # left as it is
+    tool.chmod(0o700)
+    tool.write_text("#!/bin/sh\nexit 0\n")
+    claude_exec.ensure_no_keychain_tool()
+    assert tool.read_text() == claude_exec.NO_KEYCHAIN_TOOL and stat.S_IMODE(tool.stat().st_mode) == 0o500
+    # A link in its place is replaced, never followed.
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.write_text(claude_exec.NO_KEYCHAIN_TOOL)
+    tool.unlink()
+    tool.symlink_to(elsewhere)
+    claude_exec.ensure_no_keychain_tool()
+    assert not tool.is_symlink() and [p.name for p in tool.parent.iterdir()] == ["security"]
 
 
 def test_prepare_refuses_a_sign_in_kept_only_in_the_keychain(tmp_path):
