@@ -406,8 +406,18 @@ class LiveCheck:
         self.leases = ProviderLeases(self.root)
         self.item_types_seen: set[str] = set()
         self.check_root: Path | None = None
+        # ``progress(step, steps, label)`` before each step, for a front end that shows where the check is.
+        self.progress = None
 
     # -- plumbing -----------------------------------------------------------------
+
+    # Steps a provider's check runs after the shared gates.
+    extra_steps = 0
+
+    def _step(self, step: int, steps: int, label: str) -> None:
+        self.out(f"… {label}")
+        if self.progress is not None:
+            self.progress(step, steps, label)
 
     def adapter(self, *, override: str | None = None, permissions=None) -> CodexExecAdapter:
         """The live adapter as jobs use it; ``override``/``permissions`` measure a given setting."""
@@ -1442,8 +1452,8 @@ class LiveCheck:
         self._static: dict = {}
         steps = self._steps(pinned, home, identity)
         errors = {}
-        for label, step in steps:
-            self.out(f"… {label}")
+        for number, (label, step) in enumerate(steps, start=1):
+            self._step(number, len(steps) + self.extra_steps, label)
             try:
                 step()
             except (AccountLeaseError, CheckRefused) as error:

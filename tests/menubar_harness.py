@@ -26,7 +26,7 @@ def extract_class(source_path, class_name, names, scope):
 
 
 # What the Remote tasks setup needs lifted from ``MenuBarApp`` (pairing dialogs, then the setup window).
-SETUP_METHODS = {"_run_guided_setup", "_run_connect", "_connect_other_server", "_on_setting",
+SETUP_METHODS = {"_run_guided_setup", "_run_connect", "_updating", "_connect_other_server", "_on_setting",
                  "_drain_guided_setup", "_setup_running", "_setup_prompts", "_on_remote_setup_action",
                  "_choose_task_folder", "_worker_busy", "_remote_settings_note", "_reload_remote_settings",
                  "_setup_changing_folders"}
@@ -39,9 +39,10 @@ def setup_app(root, window, **attrs):
 
     from openswap import menubar
 
-    app = extract_class(menubar.__file__, "MenuBarApp", SETUP_METHODS, {"threading": threading})()
+    app = extract_class(menubar.__file__, "MenuBarApp", SETUP_METHODS,
+                        {"threading": threading, "NotificationCopy": menubar.NotificationCopy})()
     app.switcher = SimpleNamespace(backup_dir=root)
-    app._worker_operation = None
+    app._worker_operation = app._self_update_running = None
     app._worker_status_cache = {}
     app._panel = None
     app._remote_folders_locked = False

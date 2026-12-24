@@ -360,7 +360,7 @@ def test_the_log_tail_is_its_last_lines_or_empty(tmp_path):
 
 class TestMenuBarUpdateNow:
     @pytest.fixture
-    def app(self, monkeypatch):
+    def app(self, monkeypatch, tmp_path):
         import os
         import threading
 
@@ -396,7 +396,11 @@ class TestMenuBarUpdateNow:
         app._show_error = app.errors.append
         app._notify = app.notified.append
         app.on_quit = lambda sender: setattr(app, "quit", app.quit + 1)
-        app.switcher = SimpleNamespace(_logger=SimpleNamespace(info=lambda *a: None, error=lambda *a, **k: None, debug=lambda *a, **k: None))
+        app.switcher = SimpleNamespace(
+            backup_dir=tmp_path,
+            _logger=SimpleNamespace(info=lambda *a: None, error=lambda *a, **k: None, debug=lambda *a, **k: None),
+        )
+        app._guided_setup = None
         app.started = started
         app.marked = []
         monkeypatch.setattr(self_update, "mark_pending", app.marked.append)
@@ -431,6 +435,33 @@ class TestMenuBarUpdateNow:
         app._self_update_running = "0.5.0"
         app.on_update(None)
         assert app.alerts == []
+
+    @pytest.mark.parametrize("busy", ["setup", "check"])
+    def test_an_update_waits_for_remote_task_setup_and_its_check(self, app, monkeypatch, busy):
+        monkeypatch.setattr(self_update, "plan", lambda: self_update.UpdatePlan("homebrew", "HINT"))
+        if busy == "setup":
+            app._guided_setup = object()
+        else:
+            monkeypatch.setattr("openswap.worker.live_setup.running", lambda root: True)
+        app.on_update(None)
+        assert app.started == [] and app.marked == [] and app._self_update_running is None
+        assert "Update when that's done" in app.alerts[0]["message"]
+
+    def test_remote_task_setup_waits_for_an_update(self):
+        from openswap import menubar
+        from tests.menubar_harness import extract_class
+
+        methods = {"_run_guided_setup", "_run_connect", "_connect_other_server", "_updating"}
+        app = extract_class(menubar.__file__, "MenuBarApp", methods, {})()
+        alerts = []
+        app._alert = lambda **kw: alerts.append(kw["title"])
+        app._setup_running = app._worker_busy = lambda: False
+        app._self_update_running = "0.5.0"
+        app._run_guided_setup()
+        app._run_guided_setup(live=True)
+        app._run_connect()
+        app._connect_other_server()
+        assert alerts == ["OpenSwap is updating"] * 4
 
     def test_the_worker_installs_by_method_and_leaves_a_result(self, app, monkeypatch):
         monkeypatch.setattr(self_update, "run_homebrew_upgrade", lambda v: f"brew {v}")

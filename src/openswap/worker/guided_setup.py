@@ -155,6 +155,8 @@ SETTINGS_NEXT = {
     ACCOUNT_NEXT: "Pick one under Account in Settings → Remote.",
     FOLDER_NEXT: "Add one under Folders in Settings → Remote.",
 }
+# The window's own step (the terminal's steps end by naming the live check's commands).
+LIVE_NEXT = f"{printer.MARK_BAD} Couldn't turn on live tasks. Try again from Live tasks in Settings → Remote."
 
 
 def _gui(ui) -> bool:
@@ -162,7 +164,7 @@ def _gui(ui) -> bool:
 
 
 def _next(ui, text: str) -> str:
-    return SETTINGS_NEXT[text] if _gui(ui) else text
+    return SETTINGS_NEXT.get(text, text) if _gui(ui) else text
 
 
 # The live check refuses while the worker takes tasks: a running, unpaused worker pauses first.
@@ -324,6 +326,7 @@ _CONTROL_FAILED = {
     "resume": "Couldn't resume new tasks",
     "stop": "Couldn't stop the task",
     "unpair": "Couldn't unpair this Mac",
+    "limit": "Couldn't change the task limit",
 }
 # Reasons the CLI's tables don't have, or word for the terminal.
 _CONTROL_REASONS = {
@@ -348,7 +351,7 @@ def control_message(code: str, action: str | None = None) -> str:
     """Why a Settings → Remote control did not do what was asked.
 
     ``action`` is the control used: enable, disable, pause, resume, stop,
-    account or unpair; the same code can mean different things for different controls.
+    account, unpair or limit; the same code can mean different things for different controls.
     """
     cli = _cli()
     if (action, code) == ("unpair", "key_left"):
@@ -1168,6 +1171,10 @@ class Readiness:
     # The per-Mac limit on remote sessions ("follow", the default: each
     # account's own Claude or Codex settings; "no-shell"; "read-only").
     permission_override: str = "follow"
+    # Whether this Mac can run tasks at all, and whether an account they may
+    # use still needs its live check (which stops every task).
+    supported: bool = True
+    unchecked: bool = False
 
     @property
     def missing(self) -> tuple[str, ...]:
@@ -1267,7 +1274,16 @@ def readiness(root: Path) -> Readiness:
             account = f"{_provider_name(choices.pinned)} {choices.pinned.label()}"
     except Exception:
         pass
+    try:
+        from openswap.worker import live_setup
+
+        live = live_setup.read(root)
+        supported, unchecked = live.supported, live.unchecked
+    except Exception:
+        supported, unchecked = True, False
     return Readiness(
+        supported=supported,
+        unchecked=unchecked,
         paired_url=policy.control_service_url,
         worker=worker,
         account=account,
@@ -1392,12 +1408,23 @@ STEPS = (
     ("choose_folders", "Step 3 of 4 · Folders", FOLDER_NEXT),
     ("summary", "Step 4 of 4 · Summary", None),
 )
+# The setup window also turns live tasks on, just before the summary (its headers only name the step).
+WINDOW_STEPS = (*STEPS[:-1], ("live_tasks", "Live tasks", LIVE_NEXT), STEPS[-1])
+# Settings › Remote › Live tasks: that step alone, then the summary.
+LIVE_STEPS = WINDOW_STEPS[-2:]
 SUMMARY_FAILED = f"{printer.MARK_BAD} Couldn't check what is set up. See Status in Settings → Remote."
 
 
-def run(root: Path, ui: Prompts) -> None:
+def live_tasks(root: Path, ui) -> None:
+    """Get the picked accounts ready for tasks and run the live check (the setup window only)."""
+    from openswap.worker import live_steps
+
+    live_steps.run(root, ui, again=ui.alone)
+
+
+def run(root: Path, ui: Prompts, steps=None) -> None:
     """Every step after pairing; a failing step prints its manual command and the rest still run."""
-    for name, title, fallback in STEPS:
+    for name, title, fallback in steps or (WINDOW_STEPS if _gui(ui) else STEPS):
         _section(ui, title)
         try:
             globals()[name](Path(root), ui)

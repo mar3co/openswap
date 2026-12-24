@@ -182,8 +182,9 @@ class SessionHub:
         with self._lock:
             return self._sessions.get(job_id)
 
-    def open(self, job_id: str, stdin_path: Path, *, cwd: str = "", monotonic=time.monotonic) -> HostedSession:
-        session = HostedSession(self, job_id, Path(stdin_path), cwd=cwd, monotonic=monotonic)
+    def open(self, job_id: str, stdin_path: Path, *, cwd: str = "", origin: str | None = None,
+             monotonic=time.monotonic) -> HostedSession:
+        session = HostedSession(self, job_id, Path(stdin_path), cwd=cwd, origin=origin, monotonic=monotonic)
         with self._lock:
             self._sessions[job_id] = session
         return session
@@ -208,9 +209,11 @@ class SessionHub:
 class HostedSession:
     """One session's control channel: the writer of its stdin and the state its frames report."""
 
-    def __init__(self, hub: SessionHub, job_id: str, stdin_path: Path, *, cwd: str = "", monotonic=time.monotonic):
+    def __init__(self, hub: SessionHub, job_id: str, stdin_path: Path, *, cwd: str = "", origin: str | None = None,
+                 monotonic=time.monotonic):
         self.job_id = job_id
         self.cwd = cwd
+        self.origin = origin  # the submission origin's kind: who started it, "slack" or "assistant"
         self._hub = hub
         self._path = stdin_path
         self._monotonic = monotonic

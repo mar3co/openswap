@@ -693,3 +693,65 @@ def test_the_service_keeps_an_assistants_reply_from_a_registration_without_the_e
     service.request("capabilities", {"worker_epoch": epoch, "features": ["attention", "attention_origin"]}, key)
     [owed] = service.request("heartbeat", {"worker_epoch": epoch}, key)["attention_replies"]
     assert owed["id"] == reply_id and owed["origin"] == {"kind": "assistant", "label": "ChatGPT"}
+
+
+# --- the Slack switch ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("notices, slack, takes", [(True, True, True), (True, False, False), (False, True, False)])
+def test_a_reply_from_slack_needs_its_own_switch(notices, slack, takes):
+    switches = AttentionSettings(notices=notices, details=True, replies=not slack, assistant_replies=not slack,
+                                 slack_replies=slack)
+    assert takes_reply(switches, None, True) is takes
+
+
+def test_the_slack_switch_is_written_only_once_used_and_installs_no_hooks(tmp_path):
+    write_attention_settings(tmp_path, notices=True)
+    assert "slackReplies" not in attention_section(tmp_path)
+    write_attention_settings(tmp_path, slack_replies=True)
+    switches = load_attention_settings(tmp_path)
+    assert switches.slack_replies and not switches.any_replies
+    write_attention_settings(tmp_path, slack_replies=False)
+    assert attention_section(tmp_path)["slackReplies"] is False
+
+
+@pytest.mark.parametrize("origins, slack, text, taken", [
+    (True, True, "a" * 4000, True), (True, True, "a" * 4001, False), (True, False, "a", False),
+], ids=["whole", "too long", "not agreed"])
+def test_a_reply_from_slack_is_well_formed_only_where_agreed(origins, slack, text, taken):
+    raw = {"id": "r1", "item_id": "i1", "action": "message", "expires_at": "2030-01-01T00:00:00Z", "text": text,
+           "origin": {"kind": "slack"}}
+    if taken:
+        assert attention_reply(raw, origin=origins, slack=slack) == raw
+    else:
+        with pytest.raises(ProtocolError):
+            attention_reply(raw, origin=origins, slack=slack)
+
+
+def test_a_session_at_the_mac_never_takes_a_reply_from_slack(env):
+    env.switches = AttentionSettings(notices=True, details=True, replies=True, assistant_replies=True,
+                                     slack_replies=True)
+    env.store.origin_acknowledged = env.store.slack_acknowledged = True
+    featured(env)
+    item = env.prompt()
+    env.accepted()
+    env.store.queue_replies([{"id": "r1", "item_id": item.id, "action": "allow",
+                              "expires_at": stamp(env.clock.now + 600), "origin": {"kind": "slack"}}],
+                            origin=True, slack=True)
+    env.store.apply_replies(env.clock.now)
+    assert env.store.take_acks() == [{"id": "r1", "outcome": "refused"}] and env.link.sent == []
+
+
+@pytest.mark.parametrize("features, told", [
+    (["attention", "attention_origin", "slack_replies"], True), (["attention", "attention_origin"], False),
+    (["attention", "slack_replies"], False)])
+def test_the_client_uses_the_slack_switch_only_once_the_service_took_it(env, online, tmp_path, features, told):
+    client, service, worker, transport = online
+    write_attention_settings(tmp_path / "local", slack_replies=True)
+    request = transport.request
+    transport.request = lambda op, data: request(op, {**data, "features": features}) if op == "capabilities" \
+        else request(op, data)
+    client.worker_epoch = None
+    client.tick()
+    client.sync_capabilities()
+    assert client.slack_replies_accepted() is told and env.store.slack_acknowledged is told

@@ -301,7 +301,7 @@ def _reconciled(transport):
 
 def test_registration_advertises_origin_once(origin_setup):
     remote, _, _, store, _, paired, transport, _ = origin_setup
-    features = ["origin", "key_rotation", "attention", "attention_origin"]
+    features = ["origin", "key_rotation", "attention", "attention_origin", "slack_replies"]
     assert _sent(transport) == [{"worker_epoch": remote.worker_epoch, "features": features}]
     assert store.capabilities(paired["worker_id"]) == features
     assert remote.origin_accepted()

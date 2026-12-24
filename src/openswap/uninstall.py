@@ -987,10 +987,6 @@ def start_from_app(zap: bool, *, home: Path | None = None) -> list[str]:
     command = app_command(zap)
     log = app_log_path(home)
     log.parent.mkdir(parents=True, exist_ok=True)
-    env = {key: value for key, value in os.environ.items() if key != "XPC_SERVICE_NAME"}
-    if bundle.is_frozen():
-        # A fresh bootloader, not one that reuses this process's PyInstaller state.
-        env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
     with open(log, "a", encoding="utf-8") as out:
         out.write(f"\n{datetime.now().isoformat(timespec='seconds')} {' '.join(command)}\n")
         out.flush()
@@ -1000,7 +996,7 @@ def start_from_app(zap: bool, *, home: Path | None = None) -> list[str]:
             stdout=out,
             stderr=subprocess.STDOUT,
             cwd=home,
-            env=env,
+            env=bundle.detached_env(),
             start_new_session=True,
         )
     return command

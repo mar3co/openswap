@@ -513,7 +513,8 @@ letters, digits, `_` and `-`. A backend ignores a feature it does not know;
 v1 defines `"origin"`, `"key_rotation"` (see
 [Optional key rotation](#optional-key-rotation-v1-extension)), `"attention"`
 (see [Optional session attention](#optional-session-attention-v1-extension)),
-`"attention_origin"` (see [Reply origin](#reply-origin)) and
+`"attention_origin"` (see [Reply origin](#reply-origin)),
+`"slack_replies"` (see [Replies from Slack](#replies-from-slack)) and
 `"hosted_sessions"` (see
 [Optional hosted sessions](#optional-hosted-sessions-v1-extension)). The response's
 `features` is the subset of the request the backend accepts. The request
@@ -695,7 +696,8 @@ once per item ID). A revocation clears it.
 (set only there, never from the backend). With notices off the worker sends
 `items: []` and `replies_enabled: false`. With replies off every item's
 `actions` is empty (with [Reply origin](#reply-origin): with both reply
-switches off). These are promises of the reference worker; a backend
+switches off; with [Replies from Slack](#replies-from-slack), an item of a
+session started there keeps them while that switch is on). These are promises of the reference worker; a backend
 need not refuse a request that breaks them.
 
 `items` holds 0–50 entries, the newest open items, each a closed object with
@@ -866,8 +868,9 @@ registrations' heartbeat responses are unchanged.
 - `answers`, exactly for `answer`: 1–4 closed `{question, option}` objects,
   0-based positions in the item's `detail.questions` and that question's
   `options`, one per question. Never titles.
-- `text`, exactly for `message`: 1–1,000 characters; newline, carriage return
-  and tab allowed, no other control character.
+- `text`, exactly for `message`: 1–1,000 characters (1–4,000 [from
+  Slack](#replies-from-slack)); newline, carriage return and tab allowed, no
+  other control character.
 
 A reply names an item, never a prompt's own identifier: each item stands for
 one prompt and its ID is never reused, and the Mac keeps the mapping to the
@@ -918,7 +921,8 @@ assistant's reply only to such a registration.
   Mac; `false` with notices off. An item's `actions` lists what the item
   takes while either reply switch is on (one exception: [Replies from
   assistants](#replies-from-assistants)); the two switches say which source
-  may send them, and with both off `actions` is empty. A backend shows the
+  may send them, and with both off `actions` is empty (but see [Replies from
+  Slack](#replies-from-slack)). A backend shows the
   actions to the owner's device only with `replies_enabled`, and to an
   assistant only with `assistant_replies_enabled`.
 - **Replies.** Each `attention_replies` entry gains `origin`, a closed object:
@@ -954,6 +958,43 @@ one reply per item. It accepts `"attention_origin"`, stores the assistants'
 switch, puts `origin` on every reply to a registration that acknowledged it,
 and withholds assistant replies from any other; it does not withdraw replies
 (the Mac's own gate refuses them).
+
+### Replies from Slack
+
+The owner can start a [hosted session](#optional-hosted-sessions-v1-extension)
+from Slack (its submission's `origin` is `slack`) and answer it there, under a
+third switch of its own on the Mac. A worker advertises `"slack_replies"` with
+`"attention_origin"`, and uses everything below only after a registration
+whose `capabilities` the backend acknowledged with both.
+
+- **Report.** The `attention` request gains `slack_replies_enabled` (boolean),
+  the Mac's **Replies from Slack** switch, set only on the Mac; `false` with
+  notices off. A backend starts a session from Slack, and takes
+  a reply there, only with it.
+- **Replies.** `origin` may also be `{"kind": "slack"}`: the owner's own reply,
+  sent in Slack. The Mac applies it only while **Replies from Slack** (and
+  notices) are on and only to an item of a hosted session whose submission's
+  `origin` was `slack`; otherwise `refused` (`item_closed` once that session
+  ended). An item of such a session has its `actions` while that switch is on,
+  whatever the other two say. Its `message` holds up to 4,000 characters, and reaches Claude Code
+  after the note `Reply from the owner in Slack:`. Without the acknowledgement
+  that origin is malformed (`refused`).
+- **Prompts.** A prompt of a session started from Slack opens an item while
+  **Replies from Slack** is on, instead of **Replies from assistants**. Once
+  open, the owner's phone or watch, or an assistant, may answer it too, each
+  under its own switch.
+- **Without the acknowledgement** a session started from Slack needs both
+  **Replies from Slack** and **Replies from assistants** for its prompts, and a
+  reply to it with origin `app` needs **Replies from Slack** as well as the
+  owner's own switch, since it may have been sent in Slack. So that switch
+  being off always means nothing sent in Slack is applied.
+- **Close reason.** `answered_from_watch`, as for any reply of the owner's own.
+
+It installs no hooks: a session the owner started at the Mac never takes a
+reply from Slack. The reference service accepts `"slack_replies"`, stores the
+switch, and withholds such replies from a registration that did not
+acknowledge it; `attention-reply --slack` queues one, only for a session job
+whose `origin` is `slack`.
 
 ## Optional hosted sessions (v1 extension)
 
@@ -1040,7 +1081,8 @@ registration whose `capabilities` the backend acknowledged with it.
   `deny`, and `allow` (a permission) or `answer` (a question) only while
   details are on and the item shows the whole call or every question exactly.
   A prompt opens an item only while the Mac's notices, details and assistant
-  replies are on and a report will carry the item, now or once the backend is
+  replies (for a session started from Slack, [Replies from
+  Slack](#replies-from-slack)) are on and a report will carry the item, now or once the backend is
   reachable again: the pairing is not revoked or expired, its registration
   holds the backend's acknowledgements of `"attention"`, `"attention_origin"`
   and `"hosted_sessions"` (and has not sent `capabilities` since without an
@@ -1242,7 +1284,9 @@ and ends with at most one `Next:` command.
 Each step is headed `Step N of 4 · <name>`; on a terminal the headers are
 bold unless `NO_COLOR` is set or stdout is not a terminal. The menu bar's
 window shows the same steps as pages, naming the Settings → Remote control
-that fixes a gap instead of a command. Without a terminal, `pair` asks nothing
+that fixes a gap instead of a command, and has one more before the summary,
+which gets the accounts ready and runs the live check (see
+[Live tasks](menubar.md#live-tasks)). Without a terminal, `pair` asks nothing
 and prints each step's command. While a URL is configured and the worker is
 disabled or not running, human `worker status` adds "Next: paired with
 <origin> but the worker is off; run `openswap worker enable`" (`--json` is
@@ -1561,6 +1605,9 @@ openswap worker live-check            # 4 short real jobs, evidence file, then o
 openswap worker pause --off           # reopen admission
 ```
 
+In the menu bar app, Settings → Remote → **Live tasks** does the same without
+a terminal ([Live tasks](menubar.md#live-tasks)).
+
 `openswap worker live status` shows the mode, `openswap worker live disable`
 turns it off again, and `openswap worker live enable --evidence FILE` enables
 it from a passing evidence file without re-running the check.
@@ -1679,6 +1726,9 @@ openswap worker live-check --provider claude   # short real jobs, evidence file,
 openswap worker pause --off
 ```
 
+In the menu bar app, Settings → Remote → **Live tasks** does all of this
+without a terminal ([Live tasks](menubar.md#live-tasks)).
+
 `openswap worker claude status` re-verifies the binary and lists which Claude
 accounts have a prepared profile; `openswap worker live status --provider
 claude` (and `enable`/`disable`) manage the opt-in.
@@ -1706,7 +1756,11 @@ its sign-in is only in the Keychain (which jobs cannot reach, below),
 the Claude account lease, under a Seatbelt profile that only takes the
 Keychain away; Claude Code then keeps the sign-in in the profile's own
 credentials file (`.credentials.json`, its plaintext store when the Keychain
-is unreachable). OpenSwap never reads, copies or seeds a credential for
+takes nothing). For that, the sign-in and jobs find a stand-in for `security`
+first on their `PATH` (`claude-cli/no-keychain/security` in the folder above,
+read-only to jobs), which says that the Keychain is empty and can't be written:
+Claude Code takes a `security` that cannot start for a Keychain it failed to
+read, and then neither saves a sign-in nor renews an expired one. OpenSwap never reads, copies or seeds a credential for
 this, and your default Claude login (`~/.claude`, `~/.claude.json` and its
 Keychain item) is never changed. A sign-in to a different account is signed
 straight back out. A profile already signed in there is left as it is. Only
@@ -1742,7 +1796,8 @@ where each project's auto-memory lives, entries included; nor may the profile
 folder itself be moved aside or replaced by a prepared copy; jobs also run with
 auto-memory off). It makes the default login, `~/.codex` and the rest of the
 backup root (other accounts, worker state) unreadable and unwritable, and
-takes the Keychain away: `/usr/bin/security` cannot start, the Keychain's
+takes the Keychain away: `/usr/bin/security` cannot start (the stand-in above
+answers Claude Code), the Keychain's
 services cannot be looked up and `~/Library/Keychains` cannot be read, so no
 command the session runs can reach another account's sign-in, the default
 login or the worker's device key. Nothing it starts can leave the sandbox or
@@ -1855,7 +1910,8 @@ instead of a tool list OpenSwap picks
   request. An account's own automatic mode still decides: Claude's `auto`,
   Codex's `auto_review` reviewer.
 - **Per-Mac limit, set only on the Mac.** `openswap worker permissions
-  follow|no-shell|read-only` (also `openswap worker setup --advanced`). The
+  follow|no-shell|read-only` (also `openswap worker setup --advanced`, and
+  **Task limit** in Settings → Remote). The
   default, `follow`, adds nothing. `no-shell`: Claude gets no shell tool
   (`--disallowedTools Bash,PowerShell,Monitor,REPL,BashOutput,KillShell`) and
   no hooks; Codex no shell tool. `read-only`: Claude keeps only Read, Grep,
@@ -2407,6 +2463,12 @@ options, the
 channel turn carrying the message's own token, or the woken turn's prompt
 carrying a wake hook's note and text (above). Otherwise the item closes
 with its usual reason and the reply stays `sent`.
+
+#### The Replies from Slack switch
+
+A fifth switch, **Replies from Slack** (off by default, set on this Mac only),
+lets the owner answer from Slack the hosted sessions they started there: see
+[Replies from Slack](#replies-from-slack).
 
 #### Replies from assistants
 

@@ -36,7 +36,9 @@ recovery and retention this class reuses:
   other than this profile and the job folder; and no Keychain at all (no
   ``security`` command, no Keychain service), so a shell command cannot read
   another account's sign-in, the default login or the worker's own keys. Claude
-  Code then keeps this account's sign-in in the profile's credentials file.
+  Code finds a ``security`` that answers for an empty Keychain instead
+  (:func:`ensure_no_keychain_tool`), so it keeps this account's sign-in in the
+  profile's credentials file.
   Deny rules keep Claude's file tools off that file in every mode, but a
   shell command in the task can read it (macOS refuses to start Claude Code's
   own bash sandbox inside this one); ``no-shell`` prevents that.
@@ -54,6 +56,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import tempfile
 from pathlib import Path
 
 from openswap.worker import claude_cli
@@ -67,7 +70,7 @@ from openswap.worker.codex_exec import (
     classify_failure,
     publish_result,
 )
-from openswap.worker.containment import STDIN_FILE, write_private
+from openswap.worker.containment import STDIN_FILE, ContainmentError, ensure_private_dir, write_private
 from openswap.worker.leases import LeaseStateError, stable_account_identity
 from openswap.worker.live import execution_mode, sessions_available
 from openswap.worker.models import SESSION_MODE, JobState, ResolvedWorkspace, SafeEventKind
@@ -95,6 +98,20 @@ KEYCHAIN_SERVICES = (
     "com.apple.security.keychain-circle", "com.apple.securityd.systemkeychain",
 )
 SECURITY_TOOL = "/usr/bin/security"
+# What Claude Code finds as ``security`` on its PATH (see ``ensure_no_keychain_tool``).
+# 44 is the real tool's "no such item". ``-i`` takes its command, sign-in included, on stdin.
+NO_KEYCHAIN_TOOL = """#!/bin/sh
+# OpenSwap: remote tasks have no Keychain, so this one holds nothing and takes nothing.
+# Claude Code then uses the account's own credentials file.
+[ "$1" = "-i" ] && /bin/cat >/dev/null
+case "$1" in
+find-*|delete-*)
+  echo "security: The specified item could not be found in the keychain." >&2
+  exit 44 ;;
+esac
+echo "security: there is no Keychain here." >&2
+exit 1
+"""
 LAUNCHCTL = "/bin/launchctl"
 MANAGED_CLAUDE_PATHS = (
     "/Library/Application Support/ClaudeCode/managed-settings.json",
@@ -257,7 +274,8 @@ def seatbelt_profile(*, output_root: Path, profile: Path, run_tmp: Path, home: P
     - No Keychain: the ``security`` tool cannot start and the Keychain's
       services cannot be reached, so neither Claude Code nor a shell command
       it runs can read any Keychain item (other accounts' sign-ins, the
-      default login, the worker's device key). Claude Code falls back to the
+      default login, the worker's device key). Claude Code finds a stand-in
+      that holds nothing (:func:`ensure_no_keychain_tool`), so it uses the
       profile's own credentials file.
     - No way out: LaunchServices, Apple Events, launchd job creation, local
       Unix sockets (other than name resolution's), loopback connections and
@@ -328,6 +346,7 @@ def seatbelt_profile(*, output_root: Path, profile: Path, run_tmp: Path, home: P
 def keychain_free_profile() -> str:
     """A Seatbelt profile that only takes the Keychain away (``openswap worker claude prepare``).
 
+    With the stand-in for ``security`` (:func:`ensure_no_keychain_tool`),
     Claude Code's own sign-in then stores the account's credentials in the
     profile's credentials file, where jobs (which cannot reach the Keychain)
     find them. OpenSwap itself never touches them.
@@ -342,6 +361,53 @@ def keychain_free_profile() -> str:
     ])
 
 
+def no_keychain_dir() -> Path:
+    """The folder that holds the stand-in: beside the pinned binary, so jobs can run it but not write it."""
+    return claude_cli.pinned_copies_dir() / "no-keychain"
+
+
+def ensure_no_keychain_tool() -> None:
+    """Put the ``security`` that stands in for the Keychain in place, before a sign-in or a launch.
+
+    The sandbox stops the real tool from starting and hides the Keychain's
+    services, and that stays the boundary. But newer Claude Code (seen on
+    2.1.286 and 2.1.352) takes a ``security`` it cannot start for a Keychain
+    it could not read, not for an empty one: it then saves no sign-in
+    anywhere, so as not to lose one, and never renews an expired one. Told
+    that nothing is there and that nothing can be added, it uses the
+    profile's credentials file, its own fallback.
+    """
+    folder = no_keychain_dir()
+    folder.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    ensure_private_dir(folder.parent)
+    ensure_private_dir(folder)
+    tool, data = folder / "security", NO_KEYCHAIN_TOOL.encode("utf-8")
+    try:
+        info = tool.lstat()
+        if (stat.S_ISREG(info.st_mode) and (os.name == "nt" or stat.S_IMODE(info.st_mode) == 0o500)
+                and tool.read_bytes() == data):
+            return
+    except OSError:
+        pass
+    fd, tmp = tempfile.mkstemp(dir=str(folder), prefix=".security.")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.chmod(tmp, 0o500)
+        os.replace(tmp, tool)  # atomic: another job may be starting
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def claude_path() -> str:
+    """The PATH Claude Code runs with, for a sign-in and for jobs: the stand-in, then the system's."""
+    return f"{no_keychain_dir()}:/usr/bin:/bin:/usr/sbin:/sbin"
+
+
 def claude_env(home: Path, profile: Path, run_dir: Path) -> dict[str, str]:
     """The job's whole environment: an allowlist, never the worker's own."""
     try:
@@ -351,7 +417,7 @@ def claude_env(home: Path, profile: Path, run_dir: Path) -> dict[str, str]:
     except (ImportError, KeyError, AttributeError):
         user = "user"
     return {
-        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+        "PATH": claude_path(),
         # The real home: Claude Code finds the profile's Keychain item through it.
         "HOME": str(home),
         "CLAUDE_CONFIG_DIR": str(profile),
@@ -525,7 +591,8 @@ class ClaudeCodeAdapter(CodexExecAdapter):
             )
             sb = run_dir / SANDBOX_PROFILE_FILE
             write_private(sb, text.encode("utf-8"))
-        except (OSError, ValueError):
+            ensure_no_keychain_tool()
+        except (OSError, ValueError, ContainmentError):
             raise ProviderLaunchRefused("provider_unavailable") from None
         env = {**claude_env(self._home, profile, run_dir), **dict(workspace.env),
                **(STATE_EVENTS_ENV if session else {})}
@@ -537,6 +604,7 @@ class ClaudeCodeAdapter(CodexExecAdapter):
         if job.mode == SESSION_MODE:
             state = self._run_for(run)
             state.session = self.sessions.open(job.job_id, state.run_dir / STDIN_FILE, cwd=str(workspace.cwd),
+                                               origin=job.origin.kind if job.origin is not None else None,
                                                monotonic=self._monotonic)
             # Claude Code starts once its stdin has a writer: this one, outside the live lock.
             state.session.begin(build_prompt(job.task, workspace))

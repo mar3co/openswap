@@ -84,6 +84,19 @@ def appex() -> Path | None:
     return None if app is None else app / "Contents" / "PlugIns" / APPEX_NAME
 
 
+def detached_env() -> dict[str, str]:
+    """The environment for a child the menu bar starts in its own session to outlive it.
+
+    No ``XPC_SERVICE_NAME``: the child is not the login item, whatever
+    started the extra.
+    """
+    env = {key: value for key, value in os.environ.items() if key != "XPC_SERVICE_NAME"}
+    if is_frozen():
+        # A fresh bootloader, not one that reuses this process's PyInstaller state.
+        env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
+
+
 def installed_by_homebrew(home: Path | None = None) -> bool:
     """Whether this app sits in a cask ``appdir`` with an openswap Caskroom.
 

@@ -226,7 +226,7 @@ def _remote_tasks_status_copy(
     if not isinstance(operation, str) or operation not in {
         "worker_enable_or_disable", "worker_admission_update", "worker_stop_requested",
         "worker_account_update", "worker_folder_update", "worker_unpair", "worker_control_busy",
-        "worker_status_checking",
+        "worker_limit_update", "worker_status_checking",
     }:
         operation = None
     notice = snapshot.get("diagnostic_notice")
@@ -289,6 +289,11 @@ def remote_job_words(snapshot: dict) -> str:
     return _JOB_WORDS.get(active.get("state"), "a task")
 
 
+def _checking_live(snapshot: dict) -> bool:
+    live = snapshot.get("live_setup")
+    return isinstance(live, dict) and live.get("checking") is True
+
+
 def remote_status_line(snapshot: dict, *, enabled: bool, paused: bool,
                        now: datetime | None = None) -> tuple[str, str]:
     """Settings › Remote's one status line: ``(tone, text)``, tone a palette key (ok, warn, crit, muted).
@@ -311,6 +316,9 @@ def remote_status_line(snapshot: dict, *, enabled: bool, paused: bool,
         return "crit", "Not running"
     if process != "running":
         return "warn", "Status unavailable"
+    if _checking_live(snapshot):
+        # The check pauses the worker itself, so "paused" would read as the owner's own pause.
+        return "muted", "Running the live task check…"
     suffix = " · paused" if paused else ""
     if connectivity == "revoked":
         return "crit", "Running · removed in OpenTag"
@@ -677,6 +685,59 @@ def remote_pairing_rows(paired: bool, worker_status: dict) -> list[dict]:
     return rows
 
 
+def live_tasks_rows(worker_status: dict) -> list[dict]:
+    """Settings › Remote › Live tasks: whether tasks can run, and the button that checks them.
+
+    ``worker_status["live_setup"]`` is ``live_setup.settings_view()``; no
+    rows until it was read.
+    """
+    live = worker_status.get("live_setup")
+    if not isinstance(live, dict):
+        return []
+    version = _bounded_text(live.get("claude_version"), 24)
+    update = live.get("claude_update")
+    ready = live.get("ready") is True
+    disabled = worker_status.get("operation") is not None
+    if live.get("supported") is not True:
+        detail, title, disabled = "needs Apple silicon", "Turn On…", True
+    elif live.get("checking") is True:
+        detail, title = "checking…", "Show…"
+    elif not live.get("accounts"):
+        detail, title, disabled = "pick an account first", "Turn On…", True
+    elif ready:
+        detail, title = "on" + (f" · Claude Code {version}" if version else ""), "Check Again…"
+    else:
+        detail, title = "off", "Turn On…"
+    rows = [{
+        "kind": "button", "section": SETTINGS_SECTION_REMOTE, "id": "remote_tasks_live", "label": "Live tasks",
+        "detail": detail, "full_label": f"Live tasks: {detail}", "title": title, "value": None, "disabled": disabled,
+    }]
+    if ready and isinstance(update, str) and live.get("checking") is not True:
+        new = f"updated to {_bounded_text(update, 24)}" if update else "updated"
+        rows.append(_remote_hint("remote_tasks_live_update", (
+            f"Claude Code was {new}. Tasks keep using {version or 'the earlier version'} until you check again.")))
+    return rows
+
+
+def _task_limit_row(worker_status: dict) -> list[dict]:
+    """The per-Mac limit on every task (``openswap worker permissions``); none until it was read."""
+    value = worker_status.get("permission_override")
+    if value not in TASK_LIMITS:
+        return []
+    return [{
+        "kind": "popup", "section": SETTINGS_SECTION_REMOTE, "id": "remote_tasks_limit", "label": "Task limit",
+        "options": list(TASK_LIMITS.items()), "value": value, "wide": True,
+        "disabled": worker_status.get("operation") is not None,
+    }]
+
+
+# ``permissions.OVERRIDES`` in the popup's words.
+TASK_LIMITS = {
+    "follow": "Each account's own settings",
+    "no-shell": "No shell commands",
+    "read-only": "Read only",
+}
+
 REMOTE_NO_FOLDERS = "No folders yet. Tasks need at least one."
 REMOTE_FOLDERS_UNREADABLE = "The folder list can't be read right now."
 REMOTE_SETUP_CHANGING_FOLDERS = "Setup is changing folders; finish or close that step first."
@@ -779,6 +840,8 @@ CODEX_HOOKS_STATUS = {
 }
 REMOTE_ASSISTANT_REPLIES = ("An assistant you connected in OpenTag, such as ChatGPT or Claude, can answer prompts "
                             "and questions in this Mac's sessions.")
+REMOTE_SLACK_REPLIES = ("In Claude Code sessions you start from Slack, you can send messages and answer prompts there, "
+                        "including allowing commands.")
 REMOTE_REPLIES_WHERE = ("Replies reach Claude Desktop and terminal sessions started after you turn this on, "
                         "not VS Code yet. ")
 REMOTE_REPLIES_HOW = REMOTE_REPLIES_WHERE + "Start Claude with {launcher} so typed replies arrive as your own message."
@@ -791,7 +854,7 @@ def remote_attention_rows(worker_status: dict, *, enabled: bool) -> list[dict]:
     paired Mac, and on an unpaired one while notices are on so they can be turned off).
 
     ``worker_status["attention"]`` holds ``notices``, ``away``, ``details``,
-    ``replies`` and ``assistant_replies`` as read from settings, and ``readable``, False when they could
+    ``replies``, ``assistant_replies`` and ``slack_replies`` as read from settings, and ``readable``, False when they could
     not be read; plus ``codex``, Codex's state for OpenSwap's hooks (None
     without Codex), ``launcher``, the ``openswap claude`` command line,
     ``missing``, programs the session hooks run that are gone, ``others``,
@@ -821,6 +884,11 @@ def remote_attention_rows(worker_status: dict, *, enabled: bool) -> list[dict]:
     ]
     if notices:
         rows.append(_remote_hint("remote_attention_assistant_replies_help", REMOTE_ASSISTANT_REPLIES))
+    rows.append({"kind": "toggle", "section": SETTINGS_SECTION_REMOTE, "id": "remote_attention_slack_replies",
+                 "label": "Replies from Slack", "value": switches.get("slack_replies") is True,
+                 "disabled": not notices})
+    if notices:
+        rows.append(_remote_hint("remote_attention_slack_replies_help", REMOTE_SLACK_REPLIES))
     if notices and away:
         rows.append(_remote_hint("remote_attention_away_note", REMOTE_ATTENTION_AWAY))
     if notices and not enabled:
@@ -1058,8 +1126,10 @@ def settings_page_rows(
             "id": "remote_tasks_paused",
             "label": "Pause new tasks",
             "value": bool(worker_paused),
-            "disabled": not worker_enabled,
+            # The live check pauses the worker and resumes it itself.
+            "disabled": not worker_enabled or _checking_live(status),
         },
+        *(live_tasks_rows(status) if worker_paired else []),
         {
             # The guided steps of `openswap worker pair`/`setup`, in the setup window.
             "kind": "button",
@@ -1073,6 +1143,7 @@ def settings_page_rows(
         _section_row("group_remote_account", "Account"),
         _remote_tasks_account_row(status.get("account_picker")),
         _remote_tasks_web_choice_row(status.get("account_picker")),
+        *(_task_limit_row(status) if worker_paired else []),
         *(remote_folder_rows(status) if worker_paired else []),
         # Also while unpaired with notices on, so they can still be turned off.
         *(remote_attention_rows(status, enabled=worker_enabled)

@@ -47,14 +47,14 @@ from openswap.worker.claude_session import (
 )
 from openswap.worker.codex_exec import CodexExecAdapter
 from openswap.worker.containment import ContainmentError, JobHandle, StopProof
-from openswap.worker.models import SESSION_MODE, JobState, JobSubmission, SafeEvent, SafeEventKind
+from openswap.worker.models import SESSION_MODE, JobState, JobSubmission, Origin, SafeEvent, SafeEventKind
 from openswap.worker.protocol import DETAIL_CAPS, Claim, ProtocolError, Submission
 from openswap.worker.refserver import ControlStore
 from openswap.worker.runtime import WorkerRuntime
 from tests.test_attention_replies import stamp
 from tests.test_worker_claude import (  # noqa: F401 (autouse fixtures)
     CODEX_IDENTITY, IDENTITY, SHA, _claude_evidence, _simulated_check, apple_silicon, job_record, pinned,
-    setup_root, this_mac, workspace,
+    private_copies, setup_root, this_mac, workspace,
 )
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="hosted sessions run on macOS (FIFOs)")
@@ -515,14 +515,14 @@ def test_sessions_run_only_with_the_session_gate_and_only_on_claude(tmp_path, la
 # -- the session clock, alone ----------------------------------------------------------------
 
 
-def _hosted(tmp_path, *listeners, hub=None, job="job"):
+def _hosted(tmp_path, *listeners, hub=None, job="job", origin=None):
     os.mkfifo(tmp_path / "stdin", 0o600)
     reader = os.open(tmp_path / "stdin", os.O_RDONLY | os.O_NONBLOCK)
     now = [0.0]
     hub = SessionHub() if hub is None else hub
     for listener in listeners:
         hub.subscribe(listener)
-    session = hub.open(job, tmp_path / "stdin", cwd=str(tmp_path / "app"), monotonic=lambda: now[0])
+    session = hub.open(job, tmp_path / "stdin", cwd=str(tmp_path / "app"), origin=origin, monotonic=lambda: now[0])
     assert session.begin("task")
     session.handle({"type": "control_response", "response": {"subtype": "success",
                                                               "request_id": session._init_id}})
@@ -765,30 +765,36 @@ LS = {"command": "ls"}
 CREDENTIAL = {"command": "curl -H 'Authorization: Bearer abc'"}
 
 
+SLACK = object()
+
+
 class Steered:
     """A hosted session (on its FIFO alone) whose events an attention store takes, under the
     switches in the settings file; its remote job's ID is "remote-" and its local one."""
 
-    def __init__(self, tmp_path, *, away=False):
+    def __init__(self, tmp_path, *, away=False, origin=None, slack=False):
         self.root = tmp_path / "root"
+        self.slack = slack  # the service took "slack_replies"
         write_attention_settings(self.root, notices=True, details=True, replies=True, away=away,
                                  assistant_replies=True)
         self.store = AttentionStore(self.root, clock=lambda: NOW, switches=lambda: load_attention_settings(self.root),
                                     idle_seconds=lambda: 0.0, owns_console=lambda: True)  # the owner is at this Mac
         self.store.origin_acknowledged = True
+        self.store.slack_acknowledged = slack
         self.reported = True  # a report will carry the session's items
         self.store.reports_session = lambda job_id: self.reported
         self.hub = SessionHub()
         self.store.host_sessions(self.hub)
-        self.session, self.now, self.reader = _hosted(tmp_path, hub=self.hub)
+        self.session, self.now, self.reader = _hosted(tmp_path, hub=self.hub, origin=origin)
         _state(self.session, "running")
         _written(self.reader)
 
     def report(self, job_ids=lambda job: "remote-" + job):
         switches = load_attention_settings(self.root)
         return self.store.report(notices=switches.notices, details=switches.details, replies=switches.replies,
-                                 assistant_replies=switches.assistant_replies, folder_label=lambda cwd: None,
-                                 job_ids=job_ids)[0]
+                                 assistant_replies=switches.assistant_replies,
+                                 slack_replies=switches.slack_replies if self.slack else None,
+                                 folder_label=lambda cwd: None, job_ids=job_ids)[0]
 
     def actions(self):
         return [item["actions"] for item in self.report()["items"]]
@@ -802,16 +808,17 @@ class Steered:
         return self.store._items[-1]
 
     def reply(self, item, action, sender=None, offer=True, acted=False, **extra):
-        """The outcome of a reply to ``item`` from the owner's app (``sender`` None) or an
-        assistant, the service having taken the report as it stands now (unless not ``offer``);
+        """The outcome of a reply to ``item`` from the owner's app (``sender`` None), the owner
+        in Slack (``SLACK``) or an assistant, the service having taken the report as it stands now (unless not ``offer``);
         with ``acted``, once Claude Code reported the result of the call the prompt asked for."""
         if offer:
             self.store.acknowledge([], self.report()["items"])
-        origin = {"kind": "app"} if sender is None else {"kind": "assistant", "label": sender}
+        origin = ({"kind": "app"} if sender is None else {"kind": "slack"} if sender is SLACK
+                  else {"kind": "assistant", "label": sender})
         self.last = reply_id = secrets.token_hex(4)
         self.store.queue_replies([{"id": reply_id, "item_id": item if isinstance(item, (list, dict)) else item.id,
                                    "action": action, "expires_at": stamp(NOW + 600), "origin": origin, **extra}],
-                                 origin=True)
+                                 origin=True, slack=self.slack)
         self.store.apply_replies(NOW)
         if acted:
             _result(self.session, item.tool_key)
@@ -1095,6 +1102,161 @@ def test_a_hosted_session_is_never_one_of_the_owners_own(steered):
     assert again._items == [] and [c["reason"] for c in again._closed] == ["session_ended", "session_ended"]
 
 
+# -- sessions started from Slack --------------------------------------------------------------
+
+
+def _slack_session(tmp_path, *, origin="slack", acknowledged=True, **switches):
+    """A session the owner started from Slack, with only the Slack switch on unless told."""
+    steered = Steered(tmp_path, origin=origin, slack=acknowledged)
+    write_attention_settings(steered.root, **{"replies": False, "assistant_replies": False, "slack_replies": True,
+                                              **switches})
+    return steered
+
+
+def test_a_slack_session_needs_only_the_slack_switch(tmp_path):
+    steered = _slack_session(tmp_path)
+    _ask(steered.session, "r1")
+    _ask(steered.session, "q1", "AskUserQuestion")
+    call, question = steered.store._items
+    report = steered.report()
+    assert [i["actions"] for i in report["items"]] == [["allow", "deny"], ["answer", "deny"]]
+    assert (report["replies_enabled"], report["assistant_replies_enabled"], report["slack_replies_enabled"]) == (
+        False, False, True)
+    assert steered.reply(call, "allow", SLACK, acted=True) == "applied"
+    assert steered.reply(question, "answer", SLACK, acted=True, answers=[{"question": 0, "option": 1}]) == "applied"
+    assert steered.closes() == ["answered_from_watch", "answered_from_watch"]
+    _written(steered.reader)
+    text = "a" * 4000
+    assert steered.reply(steered.turn(), "message", SLACK, text=text) == "applied"
+    assert _written(steered.reader)[0]["message"]["content"] == "Reply from the owner in Slack:\n" + text
+    steered.close()
+
+
+@pytest.mark.parametrize("origin, kind", [(Origin("slack", "Slack"), "slack"), (None, None)])
+def test_a_session_knows_where_its_job_came_from(tmp_path, launcher, monkeypatch, origin, kind):
+    monkeypatch.setattr(sys.modules[__name__], "session_job",
+                        lambda task: replace(job_record(), task=task, mode=SESSION_MODE, origin=origin))
+    session = Session(tmp_path, launcher)
+    assert session.hosted.origin == kind
+    session.adapter.interrupt(session.run)
+
+
+def test_a_message_from_slack_has_its_own_limit_and_no_other_reply_does(tmp_path):
+    steered = _slack_session(tmp_path, replies=True, assistant_replies=True)
+    item = steered.turn()
+    assert steered.reply(item, "message", SLACK, text="a" * 4001) == "refused"
+    assert steered.reply(item, "message", text="a" * 1001) == "refused"
+    assert steered.reply(item, "message", "ChatGPT", text="a" * 1001) == "refused"
+    assert steered.reply(item, "message", SLACK, text="a" * 1001) == "applied"
+    steered.close()
+
+
+@pytest.mark.parametrize("switches", [{"slack_replies": False, "assistant_replies": True, "replies": True},
+                                      {"notices": False}, {"details": False}], ids=["slack", "notices", "details"])
+def test_a_slack_sessions_prompt_is_denied_at_once_without_its_switches(tmp_path, switches):
+    steered = _slack_session(tmp_path, **switches)
+    _ask(steered.session, "r1")
+    assert steered.store._items == []
+    assert _written(steered.reader)[0]["response"]["response"]["behavior"] == "deny"
+    steered.close()
+
+
+def test_slack_turned_off_refuses_only_slacks_replies(tmp_path):
+    steered = _slack_session(tmp_path, replies=True)
+    _ask(steered.session, "r1")
+    [item] = steered.store._items
+    write_attention_settings(steered.root, slack_replies=False)
+    assert steered.reply(item, "allow", SLACK) == "refused"
+    assert steered.reply(item, "allow", "ChatGPT") == "refused"
+    assert steered.reply(item, "allow", acted=True) == "applied"
+    steered.close()
+
+
+@pytest.mark.parametrize("origin", [None, "assistant"])
+def test_a_session_not_started_from_slack_takes_no_reply_from_slack(tmp_path, origin):
+    steered = _slack_session(tmp_path, origin=origin, assistant_replies=True)
+    _ask(steered.session, "r1")
+    [item] = steered.store._items
+    assert steered.reply(item, "allow", SLACK) == "refused"
+    write_attention_settings(steered.root, assistant_replies=False)
+    assert steered.actions() == [[]]  # Slack's switch offers nothing here
+    _ask(steered.session, "r2")
+    assert steered.store._items == [item]
+    steered.close()
+
+
+def test_a_slack_reply_after_its_session_ended_is_item_closed(tmp_path):
+    steered = _slack_session(tmp_path)
+    item = steered.turn()
+    steered.store.acknowledge([], steered.report()["items"])
+    steered.session.end()
+    assert steered.reply(item, "message", SLACK, offer=False, text="More") == "item_closed"
+    steered.close()
+
+
+def test_before_the_service_takes_slack_replies_a_slack_session_needs_the_assistants_switch_too(tmp_path):
+    steered = _slack_session(tmp_path, acknowledged=False, replies=True, assistant_replies=True)
+    _ask(steered.session, "r1")
+    [item] = steered.store._items
+    assert "slack_replies_enabled" not in steered.report()
+    assert steered.reply(item, "allow", SLACK) == "refused"  # malformed: that origin was not agreed on
+    assert steered.reply(item, "allow", acted=True) == "applied"  # the owner's own, as their app's
+    write_attention_settings(steered.root, assistant_replies=False)
+    _ask(steered.session, "r2")
+    assert steered.store._items == []
+    steered.close()
+
+
+def test_slack_off_holds_even_before_the_service_takes_slack_replies(tmp_path):
+    steered = _slack_session(tmp_path, acknowledged=False, replies=True, assistant_replies=True)
+    _ask(steered.session, "r1")
+    [item] = steered.store._items
+    write_attention_settings(steered.root, slack_replies=False)
+    assert steered.reply(item, "allow") == "refused"  # comes as the app's, but may have been sent in Slack
+    assert steered.reply(item, "allow", "ChatGPT", acted=True) == "applied"
+    _ask(steered.session, "r2")
+    assert steered.store._items == []  # denied at once
+    steered.close()
+
+
+def test_slack_off_leaves_the_phones_replies_to_other_sessions(tmp_path):
+    steered = _slack_session(tmp_path, origin="assistant", acknowledged=False, replies=True, assistant_replies=True,
+                             slack_replies=False)
+    _ask(steered.session, "r1")
+    [item] = steered.store._items
+    assert steered.reply(item, "allow", acted=True) == "applied"
+    steered.close()
+
+
+def test_the_service_queues_a_slack_reply_only_for_a_slack_session_and_its_switch(tmp_path):
+    service = _Service(tmp_path)
+    features = ("origin", "attention", "attention_origin", "hosted_sessions", "slack_replies")
+    service.advertise(*features)
+    jobs = {kind: service.submit(kind, origin=Origin(kind, kind.title())) for kind in ("slack", "assistant")}
+    item = {"kind": "idle", "provider": "claude", "session_label": "Claude Code · 1a2b", "folder_id": "f",
+            "folder_label": "app", "created_at": stamp(service.now[0]), "actions": ["message"]}
+
+    def report(slack):
+        service("attention", {"worker_epoch": service.epoch, "notices_enabled": True, "replies_enabled": False,
+                              "assistant_replies_enabled": False, "slack_replies_enabled": slack, "closed": [],
+                              "items": [{**item, "id": kind, "job_id": job} for kind, job in jobs.items()]})
+
+    def send(kind):
+        return service.store.attention_reply(service.worker_id, kind, "message", text_value="a" * 4000, slack=True)
+
+    report(False)
+    with pytest.raises(ProtocolError, match="replies_off"):
+        send("slack")
+    report(True)
+    with pytest.raises(ProtocolError, match="action_not_offered"):
+        send("assistant")
+    reply_id = send("slack")
+    [owed] = service("heartbeat", {"worker_epoch": service.epoch})["attention_replies"]
+    assert (owed["id"], owed["origin"]) == (reply_id, {"kind": "slack"})
+    service.advertise(*features[:-1])
+    assert service("heartbeat", {"worker_epoch": service.epoch})["attention_replies"] == []
+
+
 # -- protocol, reference server and worker client --------------------------------------------
 
 
@@ -1142,10 +1304,10 @@ class _Service:
     def advertise(self, *features):
         return self("capabilities", {"worker_epoch": self.epoch, "features": list(features)})
 
-    def submit(self, idem, mode=SESSION_MODE):
+    def submit(self, idem, mode=SESSION_MODE, origin=None):
         job = JobSubmission(idem, "codex", "Look", "research", "research",
                             datetime.fromtimestamp(self.now[0] + 3600, timezone.utc), 600)
-        return self("submit", Submission(self.worker_id, job, mode=mode).to_dict())["job_id"]
+        return self("submit", Submission(self.worker_id, job, mode=mode, origin=origin).to_dict())["job_id"]
 
     def renew(self, claim):
         return self("renew", {"worker_epoch": self.epoch, "job_id": claim["job_id"], "epoch": claim["epoch"]})
@@ -1235,7 +1397,7 @@ def test_the_worker_offers_hosted_sessions_only_with_the_session_gate(tmp_path, 
     available = [False]
     monkeypatch.setattr(remote_module, "sessions_available", lambda root: available[0])
     remote, runtime, _, store, ticks, paired, transport, _ = _setup(tmp_path)
-    base = ["origin", "key_rotation", "attention", "attention_origin"]
+    base = ["origin", "key_rotation", "attention", "attention_origin", "slack_replies"]
     assert [d["features"] for d in _sent(transport)] == [base]
     assert not remote.hosted_sessions_accepted()
     available[0] = True

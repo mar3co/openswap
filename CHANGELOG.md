@@ -13,9 +13,24 @@ opensoft.me/swap/changelog shows this file.
 
 ## Unreleased
 
-### Added
+### New
 
-- Update OpenSwap from the menu bar: when a newer release is out, More… › Update available offers **Update Now**. With the Homebrew cask it runs `brew update` and `brew upgrade --cask openswap` for you (their output goes to `self-update.log` in OpenSwap's data folder); for a copy installed from the DMG it downloads the release for your Mac, checks it against the published checksum and the publisher signature of the copy you run, and puts it in place. Either way OpenSwap restarts on the new version and says so once. A source install still updates with `openswap upgrade`, and a copy still on its disk image, or one not signed by a team, is pointed at the releases page as before.
+- You can get Claude Code or Codex ready for remote tasks without the terminal. Set Up… in Settings › Remote has a new step that uses the accounts already in OpenSwap, opens the browser only for one that still needs a sign-in for tasks, asks what tasks may do without your OK, and runs the safety check with its progress. You can close the window while the check runs; a notification tells you the result.
+- Settings › Remote shows whether live tasks are on, with a button to turn them on. After Claude Code updates itself, it says so and offers Check Again. Tasks keep using the version that passed until the new one does.
+- Settings › Remote has a Task limit: each account's own settings, no shell commands, or read only.
+- You can update OpenSwap from the menu bar. When a new version is out, More… › Update available has an Update Now button. It works whether you installed OpenSwap with Homebrew or from the DMG, and OpenSwap restarts on the new version. An update waits while remote tasks are being set up or checked.
+
+## 0.4.10 (2026-12-24)
+
+### Fixed
+
+- Remote tasks can use your Claude accounts again. With a recent Claude Code, `openswap worker claude prepare` ended with "Couldn't save your login" after you signed in, and an account that was already signed in stopped working once its login ran out. Tasks still can't reach your Keychain.
+
+## 0.4.9 (2026-12-23)
+
+### New
+
+- Settings › Remote has a new switch, Replies from Slack, off until you turn it on. With OpenTag, it lets you answer prompts and questions from Slack in the Claude Code sessions you start there, including allowing commands. Messages you send that way can be up to 4,000 characters.
 
 ### Fixed
 
