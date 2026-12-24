@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+import os
 import threading
 
 import pytest
@@ -30,6 +31,7 @@ from tests.test_worker_remote import FakeAdapter, StoreTransport
 URL = "http://127.0.0.1:8765"
 NOW = datetime(2027, 1, 3, 11, 30, tzinfo=timezone.utc)
 REF = "acct_" + "a" * 32
+posix_ipc = pytest.mark.skipif(os.name != "posix", reason="worker IPC is POSIX-only")
 
 
 def local(now=NOW, *, email="a@example.com", window="five_hour", ends_in=1800, **changes):
@@ -140,6 +142,7 @@ def _serve(root, **kwargs):
     return path, lambda: (stop.set(), thread.join(5))
 
 
+@posix_ipc
 def test_the_menu_bar_hands_an_event_over_the_worker_socket(tmp_path):
     queue = ResetEventQueue(lambda: True)
     path, stop = _serve(tmp_path, reset_events=queue)
@@ -155,21 +158,25 @@ def test_the_menu_bar_hands_an_event_over_the_worker_socket(tmp_path):
         stop()
 
 
-def test_a_handoff_is_retried_then_says_why(tmp_path):
+def _hand(path):
     results, sleeps = [], []
-    opentag = with_opentag([])[0]
+    hand_to_worker_async(with_opentag([])[0], local(), path, on_result=lambda *r: results.append(r),
+                         sleep=sleeps.append).join(5)
+    return results, sleeps
 
-    def hand(path):
-        hand_to_worker_async(opentag, local(), path, on_result=lambda *r: results.append(r), sleep=sleeps.append).join(5)
 
-    hand(tmp_path / "none.sock")
-    assert results == [("opentag", "the local worker isn't running")] and sleeps == [30, 60]
+def test_a_handoff_is_retried_then_says_no_worker_is_running(tmp_path):
+    assert _hand(tmp_path / "none.sock") == ([("opentag", "the local worker isn't running")], [30, 60])
+
+
+@posix_ipc
+def test_a_handoff_a_worker_refuses_says_why(tmp_path):
     path, stop = _serve(tmp_path)  # a worker without the queue
     try:
-        hand(path)
+        results, _ = _hand(path)
     finally:
         stop()
-    assert results[-1] == ("opentag", "the local worker refused it: unsupported_request")
+    assert results == [("opentag", "the local worker refused it: unsupported_request")]
 
 
 # --- sent to the service --------------------------------------------------------------------
