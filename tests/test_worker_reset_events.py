@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+import hashlib
 import os
 import threading
 
@@ -222,11 +223,16 @@ def test_an_event_reaches_the_service_once_with_the_accounts_reference(setup):
     setup.remote.tick()
     ops = setup.transport.calls
     assert ops.index("capabilities") < ops.index("accounts") < ops.index("readiness") < ops.index("reset_events")
-    identity = event.pop("identity")
-    assert setup.received() == [{**event, "account_ref": setup.ref}]
-    assert identity not in str(setup.sent()) and "example.com" not in str(setup.sent())
+    identity, local_id = event.pop("identity"), event.pop("id")
+    [received] = setup.received()
+    wire_id = received.pop("id")
+    assert received == {**event, "account_ref": setup.ref}
+    assert local_id not in str(setup.sent()) and identity not in str(setup.sent()) and "example.com" not in str(setup.sent())
     setup.remote.tick()
     assert len(setup.sent()) == 1
+    # Derived only from what the event already says.
+    raw = f"{setup.ref}|{event['window']}|{event['resets_at']}|{event['type']}"
+    assert wire_id == "evt_" + hashlib.sha256(raw.encode()).hexdigest()[:24]
 
 
 def test_the_feature_is_advertised_only_while_the_owner_sends_events(setup):

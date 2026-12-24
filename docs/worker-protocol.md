@@ -1140,8 +1140,9 @@ registration whose `capabilities` the backend acknowledged with the feature.
 
 Each event is a closed object with exactly:
 
-- `id`: `evt_` and 24 lowercase hex digits, the same on every Mac for the same
-  moment;
+- `id`: `evt_` and 24 lowercase hex digits, the same each time the event is
+  sent. OpenSwap derives it from the `account_ref`, `window`, `resets_at` and
+  `type`, never from the account, so it tells a backend nothing more;
 - `type`: `window.started`, `window.ending_soon` or `window.reset`
   ([meanings](menubar.md#reset-events));
 - `provider`: `claude` or `codex`;

@@ -227,7 +227,9 @@ Changes made when building S2 and O1 (2026-12-24):
   routines: a routine runs on the workspace's model credits, so it would leave
   the account's quota unused. A saved task belongs to one Mac, so two Macs that
   share an account never start it twice, and no per-owner dedupe is needed.
-- The event sent to OpenTag names the account by its advertised reference. The
+- The event sent to OpenTag names the account by its advertised reference, and
+  its `id` is derived from that, not from the email and organization, so it
+  differs between Macs. The
   payload above, with its email and organization, stays with webhooks.
 - The worker holds an `ending_soon` until its window resets, rather than
   dropping it after a short retry: until then it is still worth acting on, and

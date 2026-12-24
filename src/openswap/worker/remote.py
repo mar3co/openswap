@@ -380,6 +380,15 @@ def run_attention(runtime, stop_event: threading.Event, current) -> None:
         store.codex.close()
 
 
+def _wire_reset_event(event: dict, account_ref: str) -> dict:
+    """A held event as the service gets it. The menu bar's id is a digest of the account's email
+    and organization, so the id sent is derived from the reference instead: a service can't use
+    it to confirm an email or to link two references to one account."""
+    raw = f"{account_ref}|{event['window']}|{event['resets_at']}|{event['type']}"
+    body = {name: value for name, value in event.items() if name != "identity"}
+    return {**body, "id": "evt_" + hashlib.sha256(raw.encode()).hexdigest()[:24], "account_ref": account_ref}
+
+
 class RemoteClient:
     """Heartbeats on one thread; admission and durable upload replay on another.
 
@@ -906,8 +915,7 @@ class RemoteClient:
             batch = [event for event in events if event["identity"] in refs][:MAX_RESET_EVENTS]
             if not batch:
                 return
-            body = [{**{name: value for name, value in event.items() if name != "identity"},
-                     "account_ref": refs[event["identity"]]} for event in batch]
+            body = [_wire_reset_event(event, refs[event["identity"]]) for event in batch]
             try:
                 response = self.transport.request("reset_events", {"worker_epoch": epoch, "events": body})
             except ProtocolError as exc:
