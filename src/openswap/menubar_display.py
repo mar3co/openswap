@@ -1560,8 +1560,7 @@ def this_mac_rows(login_item: dict | None) -> list[dict]:
     off-limits), ``busy`` (a change is running), ``outcome`` (the last
     ``launch_agent.set_login_item`` result), ``error`` (its message when it
     raised), ``start_failed`` (``login_item_status.json`` records a failed
-    start) and ``as_login_item`` (this copy is the launchd job). ``update``
-    is a newer release's version, and ``updating`` that its install runs.
+    start) and ``as_login_item`` (this copy is the launchd job).
 
     While the toggle is on and the last start failed, a copy launchd did not
     start shows a warning with a button to Login Items: the toggle alone
@@ -1587,18 +1586,6 @@ def this_mac_rows(login_item: dict | None) -> list[dict]:
             "disabled": temporary or bool(state.get("busy")),
         },
     ]
-    update = _bounded_text(state.get("update"), 24)
-    if update:
-        updating = state.get("updating") is True
-        rows.insert(1, {
-            "kind": "button",
-            "section": SETTINGS_SECTION_GENERAL,
-            "id": "openswap_update",
-            "label": f"OpenSwap {update} is available",
-            "title": "Updating…" if updating else "Update…",
-            "value": None,
-            "disabled": updating,
-        })
     if enabled and state.get("start_failed") and not state.get("as_login_item"):
         rows.append({
             "kind": "button",

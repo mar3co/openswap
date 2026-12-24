@@ -217,7 +217,6 @@ def run(switcher, codex=None) -> int:
             }
             self._dirty = False
             self._update_found = None  # written by the release-check thread
-            self._update_process = None  # Homebrew's upgrade, while the app runs it
             self._update_shown = None
             self._snapshot_at = 0.0
             self._reset_events_at = float("-inf")
@@ -401,6 +400,7 @@ def run(switcher, codex=None) -> int:
             self.update_timer.start()
             self.on_update_tick(None)
             self.refresh_async()  # first display fetch
+            threading.Thread(target=self._recover_live_setup, daemon=True).start()
             from openswap.widget_snapshot import wake_widget_host
             wake_widget_host()
             remove_legacy_login_command()
@@ -640,20 +640,17 @@ def run(switcher, codex=None) -> int:
                 return
             self._update_shown = found
             self._dirty = True
-            from openswap.update_check import claim_notification, update_notice_body
+            from openswap.update_check import claim_notification, upgrade_hint
 
             if found is not None and claim_notification(found):
-                self._notify(NotificationCopy(title=f"OpenSwap {found} is available", body=update_notice_body()))
+                self._notify(NotificationCopy(title=f"OpenSwap {found} is available", body=upgrade_hint()))
 
         def on_update(self, _sender):
             from openswap import __version__
-            from openswap.update_check import RELEASES_URL, can_update_from_app, upgrade_hint
+            from openswap.update_check import RELEASES_URL, upgrade_hint
 
             found = self._update_shown
-            if found is None or self._update_process is not None:
-                return
-            if can_update_from_app():
-                self._offer_update(found, __version__)
+            if found is None:
                 return
             if self._alert(
                 title=f"OpenSwap {found} is available",
@@ -662,47 +659,6 @@ def run(switcher, codex=None) -> int:
             ) == 1:
                 import webbrowser
                 webbrowser.open(RELEASES_URL)
-
-        def _offer_update(self, found, current):
-            """Update Now runs Homebrew's upgrade, which restarts OpenSwap when it is done."""
-            from openswap.update_check import start_update
-            from openswap.worker import live_setup
-
-            if getattr(self, "_guided_setup", None) is not None or live_setup.running(self.switcher.backup_dir):
-                self._alert(title=f"OpenSwap {found} is available",
-                            message="Remote tasks are being set up. Update when that's done.")
-                return
-            if self._alert(
-                title=f"Update to OpenSwap {found}?",
-                message=f"You have {current}. Homebrew downloads the update, then OpenSwap restarts. "
-                        "It takes a minute or two.",
-                ok="Update Now", cancel="Not Now",
-            ) != 1:
-                return
-            try:
-                self._update_process = start_update()
-            except OSError as exc:
-                self._show_error(f"Could not start the update: {exc}")
-                return
-            self._reload_settings()
-
-        def _poll_update(self):
-            """The upgrade restarts a login item before it ends; anything still here when it ends is said."""
-            process = self._update_process
-            if process is None or process.poll() is None:
-                return
-            self._update_process = None
-            self._reload_settings()
-            if process.returncode == 0:
-                self._notify(NotificationCopy(title="OpenSwap was updated",
-                                              body="Quit OpenSwap and open it again to use the new version."))
-                return
-            from openswap.update_check import BREW_UPGRADE_COMMAND, update_log_path
-
-            if self._alert(title="The update didn't finish",
-                           message=f"Homebrew reported a problem. You can also run: {BREW_UPGRADE_COMMAND}",
-                           ok="Show Log", cancel="Close") == 1:
-                subprocess.run(["open", str(update_log_path())], check=False)
 
         def on_sync_tick(self, _timer):
             if self._refresh_pending and not self._refreshing:
@@ -716,7 +672,6 @@ def run(switcher, codex=None) -> int:
                 self._claude_desktop_changed()
             self._drain_worker_result()
             self._drain_guided_setup()
-            self._poll_update()
             self._drain_login_item_result()
             panel = self._panel
             if (
@@ -1078,6 +1033,15 @@ def run(switcher, codex=None) -> int:
             """The native folder chooser for a folder tasks may work in: a path, or None."""
             return self._choose_folder(title="Add folder",
                                        message="Choose a git repo, or a folder of repos, for tasks to work in.")
+
+        def _recover_live_setup(self):
+            """Finish a live check or a sign-in for tasks that a restart or a crash cut off (worker thread)."""
+            from openswap.worker import live_setup
+
+            try:
+                live_setup.recover(self.switcher.backup_dir)
+            except Exception:
+                self.switcher._logger.warning("could not finish an interrupted live check", exc_info=True)
 
         def _run_guided_setup(self, *, live=False):
             """Settings › Remote › Set Up…: the steps of `openswap worker pair`, in the setup window.
@@ -2540,8 +2504,6 @@ def run(switcher, codex=None) -> int:
                 self._run_guided_setup()
             elif row_id == "remote_tasks_live":
                 self._run_guided_setup(live=True)
-            elif row_id == "openswap_update":
-                self.on_update(None)
             elif row_id in ("remote_tasks_connect", "remote_tasks_reconnect"):
                 self._run_connect()
             elif row_id == "remote_tasks_connect_other":
@@ -2643,8 +2605,6 @@ def run(switcher, codex=None) -> int:
                 "busy": self._login_item_busy,
                 "start_failed": launch_agent.last_start_failure(self.switcher.backup_dir) is not None,
                 "as_login_item": launch_agent.runs_as_login_item(),
-                "update": self._update_shown,
-                "updating": self._update_process is not None,
             }
 
         def _toggle_login_item(self):
@@ -2719,10 +2679,6 @@ def run(switcher, codex=None) -> int:
                 # error) or warning (a failed start: no outcome, no error)
                 # would go unseen.
                 self._show_error(result.get("error") or OPEN_AT_LOGIN_FAILED_ALERT)
-            self._reload_settings()
-
-        def _reload_settings(self):
-            """Draw the open Settings page again, whichever section it shows."""
             panel = self._panel
             if (
                 panel is not None
@@ -4203,6 +4159,8 @@ def run(switcher, codex=None) -> int:
                 self._login_session.cancel()
             if self._claude_login is not None:
                 self._claude_login.cancel()
+            if getattr(self, "_guided_setup", None) is not None:
+                self._guided_setup.quit()
             self._stop_chatgpt_auto_monitor(clear_pending=True)
             self._stop_engine()
             # Open at login was turned off from this job: unload it on the way

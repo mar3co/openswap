@@ -212,7 +212,6 @@ _WELCOME_METHODS = {
     "_apply_login_item",
     "_login_item_worker",
     "_drain_login_item_result",
-    "_reload_settings",
 }
 
 

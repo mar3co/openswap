@@ -10,21 +10,28 @@ import json
 import os
 import signal
 import subprocess
+import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from openswap import menubar, menubar_display, update_check
-from openswap.settings import load_live_execution, load_worker_settings, update_worker_settings
+from openswap import menubar_display
+from openswap.settings import (
+    WorkerWorkspace, configure_worker_local_policy, load_live_execution, load_worker_settings, update_worker_settings,
+)
 from openswap.worker import claude_cli, claude_exec, cli, guided_setup, live, live_cli, live_setup, live_steps, setup_window
 from openswap.worker.live_check import SESSION_GATE, CheckRefused
-from tests.menubar_harness import SetupWindow, extract_class, settle_setup, setup_app
+from tests.menubar_harness import SetupWindow, settle_setup, setup_app
 from tests.test_remote_setup_window import _choices, _drive, _notes, _settings, _settings_app
 from tests.test_worker_claude import (  # noqa: F401 (fixtures)
-    EMAIL, IDENTITY, _claude_evidence, _native_login, apple_silicon, fake_claude, private_copies, setup_root,
+    EMAIL, IDENTITY, Child, SimulatedClaudeMac, _claude_evidence, _native_login, apple_silicon, fake_claude,
+    private_copies, setup_root,
 )
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Claude tasks run only on macOS")
 
 VERSION, NEWER = "2.1.285 (Claude Code)", "2.1.300 (Claude Code)"
 
@@ -241,6 +248,202 @@ def test_an_update_is_noticed_without_running_claude_code(root, installed, monke
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("ran a program"))
     assert live_setup.installed_update(root) == "2.1.300"
     assert live_setup.installed_update(root, find=lambda: None) is None
+
+
+@pytest.mark.parametrize("ref, kind", [(IDENTITY, "ClaudeLiveCheck"), ("codex:" + "a" * 64, "LiveCheck")])
+def test_the_real_check_is_made_for_the_account_it_was_given(root, ref, kind):
+    account = SimpleNamespace(provider=ref.split(":")[0], account_ref=ref)
+    check = live_setup._make_check(root, account, print)
+    assert type(check).__name__ == kind and check.selector == ref and check.progress is None
+
+
+def test_the_real_claude_check_runs_through_the_app_from_start_to_live(tmp_path, installed, pauses, home, monkeypatch):
+    """The whole of ``ClaudeLiveCheck`` with a simulated launchd and Claude Code, not a stand-in for the check."""
+    root = setup_root(tmp_path)
+    configure_worker_local_policy(root, pinned_account_ref=IDENTITY,
+                                  workspaces=(WorkerWorkspace("research", (root / "research").resolve()),))
+    update_worker_settings(root, enabled=True)
+    claude_cli.pin(root)
+    mac, steps = SimulatedClaudeMac(home), []
+
+    def make(backup, account, out):
+        check = live_setup._make_check(backup, account, out)
+        check.containment, check._run, check._home = mac, mac.run, home
+        check._verify = lambda **_kw: claude_cli.verify(backup, check_version=False)
+        check._live_sessions, check._sleep = (lambda _pid: False), (lambda _s: None)
+        check._list_processes = lambda: []
+        check._spawn_child = lambda payload: Child(check, payload)
+        return check
+
+    write = live_setup._write_state
+    monkeypatch.setattr(live_setup, "_write_state", lambda backup, state: steps.append(state.get("step"))
+                        or write(backup, state))
+    result = live_setup.check_accounts(root, [IDENTITY], make_check=make)
+    assert result["outcome"] == "on", result
+    assert _live(root) and live_setup.read(root).ready and pauses == [True, False]
+    seen = [step for step in steps if step]
+    assert seen == list(range(1, max(seen) + 1))
+
+
+def _kill_during(root, monkeypatch, during):
+    """The state a check leaves when its process dies inside ``during`` (a function of ``live_setup``)."""
+    saved = {}
+    original = getattr(live_setup, during)
+
+    def dying(*args):
+        saved.setdefault("state", live_setup.read_state(root))
+        return original(*args)
+
+    monkeypatch.setattr(live_setup, during, dying)
+    return saved
+
+
+def test_a_kill_after_every_account_passed_keeps_the_new_version(root, pauses, installed, monkeypatch):
+    claude_cli.pin(root)
+    _turn_on(root)
+    installed(NEWER)
+    saved = _kill_during(root, monkeypatch, "_clean_up")
+    live_setup.check_accounts(root, [IDENTITY], repin=True, make_check=FakeCheck())
+    assert "previous_pin" not in saved["state"]
+    live_setup._write_state(root, saved["state"])
+    live_setup.recover(root)
+    assert live_setup.read(root).ready and live_setup.read(root).claude_version == "2.1.300"
+
+
+def test_a_failure_while_moving_to_the_new_version_keeps_all_of_the_earlier_one(root, pauses, installed, monkeypatch):
+    claude_cli.pin(root)
+    _turn_on(root)
+    installed(NEWER)
+    turn_on = live_setup._turn_on
+
+    def fails(*args):
+        turn_on(*args)
+        raise live.LiveModeError("host_unverifiable")
+
+    monkeypatch.setattr(live_setup, "_turn_on", fails)
+    result = live_setup.check_accounts(root, [IDENTITY], repin=True, make_check=FakeCheck())
+    assert result == {"outcome": "refused", "code": "host_unverifiable"}
+    assert live_setup.read(root).ready and live_setup.read(root).claude_version == "2.1.285"
+
+
+def test_a_late_clean_up_leaves_what_the_owner_finished_in_the_terminal(root, pauses, installed):
+    claude_cli.pin(root)
+    _turn_on(root)
+    old = claude_cli.pin_text(root)
+    installed(NEWER)
+    claude_cli.pin(root)
+    _turn_on(root)
+    update_worker_settings(root, paused=True)
+    live_setup._write_state(root, {"state": "running", "pid": 1, "paused": True, "previous_pin": old})
+    assert cli.main(["pause"], backup_root=root) == 0
+    live_setup.recover(root)
+    assert live_setup.read(root).ready and live_setup.read(root).claude_version == "2.1.300"
+    assert load_worker_settings(root).paused is True  # paused by the owner since
+
+
+GONE = 2 ** 22 + 7  # above macOS's and Linux's default highest pid
+
+
+def test_a_killed_check_frees_its_account_once_its_task_is_proven_stopped(root, pauses, monkeypatch):
+    from openswap.worker.leases import AccountLeaseStore
+
+    claude_cli.pin(root)
+    store = AccountLeaseStore(root, "claude")
+    store.acquire(job_id="livecheck-" + "a" * 32, account_identity=IDENTITY, worker_pid=GONE, worker_epoch=1, ttl_s=99)
+    live_setup._write_state(root, {"state": "running", "pid": GONE, "paused": False})
+    assert live_setup.recover(root) is True
+    assert store.read_current().state == "released"
+    # One that can't be proven stays taken, and so does a running check's.
+    monkeypatch.setattr("openswap.worker.live_check.LiveCheck._settle_uncertain", lambda *_a: False)
+    store.acquire(job_id="livecheck-" + "b" * 32, account_identity=IDENTITY, worker_pid=GONE, worker_epoch=2, ttl_s=99)
+    live_setup.free_checked_accounts(root)
+    assert store.read_current().state != "released"
+
+
+@pytest.mark.parametrize("child", ["running", "ended", "reused"])
+def test_an_app_killed_during_a_sign_in_frees_its_account(root, child):
+    from openswap.worker.leases import AccountLeaseStore
+
+    store = AccountLeaseStore(root, "claude")
+    store.acquire(job_id="prepare-" + "a" * 32, account_identity=IDENTITY, worker_pid=GONE, worker_epoch=1, ttl_s=99)
+    process = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+    try:
+        with live_setup.sign_in_record(root, "claude") as note:
+            note(process.pid)
+            record = json.loads(live_setup._sign_in_path(root).read_text())
+        assert not live_setup._sign_in_path(root).exists() and record["started"]
+        record["app"] = GONE
+        if child == "reused":
+            record["started"] = "Thu Jan  1 00:00:00 1970"
+        if child == "ended":
+            process.kill()
+            process.wait()
+        else:
+            threading.Thread(target=process.wait, daemon=True).start()
+        live_setup._sign_in_path(root).write_text(json.dumps(record))
+        live_setup.recover(root)
+        assert store.read_current().state == "released" and not live_setup._sign_in_path(root).exists()
+        assert (process.poll() is None) is (child == "reused")
+    finally:
+        process.kill()
+
+
+def test_a_sign_in_that_still_runs_in_this_app_is_left_alone(root):
+    with live_setup.sign_in_record(root, "claude"):
+        live_setup.recover(root)
+        assert live_setup._sign_in_path(root).exists()
+
+
+@pytest.mark.parametrize("error, code", [
+    (cli.ClaudeSwitchError("worker_lifecycle_busy"), "worker_busy"), (cli.IpcError("timeout"), "pause_refused"),
+])
+def test_a_pause_that_fails_says_so(root, monkeypatch, error, code):
+    claude_cli.pin(root)
+    calls = []
+
+    def pause(_root, paused):
+        calls.append(paused)
+        if paused:
+            raise error
+        return {"accepted": True}
+
+    monkeypatch.setattr(cli, "request_pause", pause)
+    result = live_setup.check_accounts(root, [IDENTITY], make_check=FakeCheck())
+    assert result == {"outcome": "refused", "code": code} and not _live(root)
+
+
+def test_a_new_version_is_not_pinned_while_a_terminal_check_runs(root, installed, monkeypatch):
+    claude_cli.pin(root)
+    _turn_on(root)
+    update_worker_settings(root, paused=True)
+    installed(NEWER)
+    monkeypatch.setattr(cli, "_LIFECYCLE_LOCK_TIMEOUT_SECONDS", 0.05)
+    with cli.lifecycle_lock(root):
+        result = live_setup.check_accounts(root, [IDENTITY], repin=True, make_check=FakeCheck())
+    assert result["code"] == "worker_busy" and live_setup.read(root).claude_version == "2.1.285"
+
+
+@pytest.mark.parametrize("path, update", [
+    ("/opt/homebrew/Caskroom/claude-code/2.1.300/claude", "2.1.300"),
+    ("/opt/homebrew/Caskroom/claude-code/2.1.99/claude", None),  # an older second install
+    ("/usr/local/bin/claude", None),  # another install that names no version
+])
+def test_only_a_newer_claude_code_is_an_update(root, path, update):
+    claude_cli.pin(root)
+    assert live_setup.installed_update(root, find=lambda: _Path(path)) == update
+
+
+class _Path(str):
+    def stat(self):
+        return SimpleNamespace(st_size=1)
+
+
+def test_a_second_check_is_followed_not_started(root, monkeypatch):
+    monkeypatch.setattr(live_setup, "running", lambda _root: True)
+    live_setup._write_state(root, {"state": "running", "pid": 1})
+    check = live_setup.CheckRun(root, [IDENTITY], popen=lambda *_a, **_k: pytest.fail("started a second check"))
+    check.start()
+    assert check.poll()["state"] == "running"
 
 
 # --- the setup window's step ----------------------------------------------------------------------
@@ -486,12 +689,61 @@ def test_copying_the_owners_settings_shows_the_actual_rules(home):
 
 def test_canceling_a_sign_in_ends_its_process():
     runner = live_steps.SignInRunner()
-    import threading
-
     threading.Timer(0.2, runner.cancel).start()
     began = time.monotonic()
     result = runner(["/bin/sleep", "30"], env={}, check=False)
     assert result.returncode == 1 and runner.canceled and time.monotonic() - began < 10
+
+
+def test_kickoffs_links_are_taken_out_without_a_sign_in(root, pauses, home):
+    from openswap.session import SHARE_MANIFEST
+
+    claude_cli.pin(root)
+    live_cli.claude_prepare(root, IDENTITY, mode="default")
+    profile = claude_exec.profile_for(root, IDENTITY)
+    (profile / SHARE_MANIFEST).write_text('["CLAUDE.md"]')
+    check = FakeRun(PASSED, turn_on=_turn_on)
+    window = _drive(root, Clicks(), steps=_step(check, home=home, runner=_signs_in(root)))
+    first = window.shown[0]
+    assert first["primary"]["title"] == "Continue" and live_steps.SHARED in _notes(first)
+    assert not claude_exec.profile_shared(profile) and check.made == [((IDENTITY,), False)]
+
+
+def test_quitting_ends_a_sign_in_and_waits_for_its_account():
+    ui = setup_window.WindowPrompts(SimpleNamespace(), SimpleNamespace(), None)
+    stop, order = threading.Event(), []
+
+    def sign_in():
+        with ui.working({"title": "Finish in your browser"}, on_stop=stop.set):
+            stop.wait(10)
+            order.append("let go")
+
+    thread = threading.Thread(target=sign_in)
+    thread.start()
+    while ui._work is None:
+        time.sleep(0.001)
+    ui.quit()
+    order.append("quit")
+    thread.join()
+    assert order == ["let go", "quit"]
+    with ui.working({"title": "Checking"}, on_stop=lambda: order.append("stopped"), background=True):
+        ui.quit()  # a check goes on without the app
+    assert "stopped" not in order
+
+
+def test_a_working_page_is_drawn_again_only_when_it_changed():
+    window = SetupWindow()
+    ui = setup_window.WindowPrompts(SimpleNamespace(), window, None)
+    ui._step = 3
+    state = live_setup.LiveSetup(supported=True)
+    with ui.working(live_steps.progress_page(state, {}), on_stop=None, background=True) as update:
+        ui.serve()
+        update(live_steps.progress_page(state, {}))
+        ui.serve()
+        assert len(window.pages) == 1
+        update(live_steps.progress_page(state, STEP))
+        ui.serve()
+        assert len(window.pages) == 2
 
 
 # --- closing the window while the check runs ------------------------------------------------------
@@ -573,33 +825,6 @@ def test_the_status_line_says_the_check_runs_instead_of_paused():
         "muted", "Running the live task check…")
 
 
-def test_general_offers_the_update_only_when_there_is_one():
-    assert _row(menubar_display.this_mac_rows({}), "openswap_update") is None
-    row = _row(menubar_display.this_mac_rows({"update": "0.4.11"}), "openswap_update")
-    assert row["label"] == "OpenSwap 0.4.11 is available" and row["disabled"] is False
-    assert _row(menubar_display.this_mac_rows({"update": "0.4.11", "updating": True}), "openswap_update")["disabled"]
-
-
-def test_the_update_refreshes_homebrew_first_and_outlives_the_app(tmp_path, monkeypatch):
-    from openswap import uninstall
-
-    brew = tmp_path / "bin" / "brew"
-    brew.parent.mkdir()
-    brew.write_text('#!/bin/sh\necho "$@"\n')
-    brew.chmod(0o755)
-    monkeypatch.setattr(uninstall, "homebrew_brew", lambda: brew)
-    assert update_check.can_update_from_app()
-    assert update_check.update_notice_body() == "Update it in OpenSwap's Settings › General."
-    process = update_check.start_update(home=tmp_path)
-    assert process.wait(timeout=20) == 0
-    assert update_check.update_log_path(tmp_path).read_text().splitlines() == ["update", "upgrade --cask openswap"]
-    monkeypatch.setattr(uninstall, "homebrew_brew", lambda: None)
-    assert not update_check.can_update_from_app()
-    assert update_check.update_notice_body() == update_check.upgrade_hint()
-    with pytest.raises(OSError):
-        update_check.start_update(home=tmp_path)
-
-
 @pytest.mark.parametrize("saves, value, diagnostic", [(True, "read-only", None), (False, "follow", "limit_not_saved")])
 def test_the_task_limit_is_saved_from_settings(root, monkeypatch, saves, value, diagnostic):
     monkeypatch.setattr(cli, "read_status", lambda _root: {"process_state": "stopped"})
@@ -609,68 +834,3 @@ def test_the_task_limit_is_saved_from_settings(root, monkeypatch, saves, value, 
     status = _settings(app, "remote_tasks_limit", "read-only")
     assert cli.permission_override(root) == value
     assert status["diagnostic_notice"] == diagnostic
-
-
-class _Update:
-    """The update's process: ``returncode`` is None while it runs."""
-
-    returncode = None
-
-    def poll(self):
-        return self.returncode
-
-
-@pytest.fixture
-def updating(monkeypatch, tmp_path):
-    """A menu bar app that found 0.4.11; ``app.answers`` are its alerts' buttons, ``app.runs`` its updates."""
-    app = extract_class(menubar.__file__, "MenuBarApp", {"on_update", "_offer_update", "_poll_update",
-                                                         "_reload_settings"},
-                        {"NotificationCopy": menubar.NotificationCopy, "SETTINGS_PAGE": menubar.SETTINGS_PAGE,
-                         "subprocess": SimpleNamespace(run=lambda argv, **_kw: app.opened.append(argv))})()
-    app.switcher = SimpleNamespace(backup_dir=tmp_path)
-    app.answers, app.alerts, app.opened, app.notes, app.reloads, app.runs = [], [], [], [], [], []
-    app._alert = lambda **kw: app.alerts.append(kw["title"]) or (app.answers.pop(0) if app.answers else 0)
-    app._notify, app._show_error = app.notes.append, app.alerts.append
-    app._panel = SimpleNamespace(is_shown=lambda: True, _page=menubar.SETTINGS_PAGE,
-                                 reload=lambda: app.reloads.append(1))
-    app._update_shown, app._update_process, app._guided_setup = "0.4.11", None, None
-    monkeypatch.setattr(update_check, "can_update_from_app", lambda: True)
-    monkeypatch.setattr(update_check, "start_update", lambda: app.runs.append(_Update()) or app.runs[-1])
-    return app
-
-
-def test_update_now_runs_one_update_and_says_how_it_ended(updating):
-    updating.answers = [0]
-    updating.on_update(None)
-    assert updating.runs == [] and updating.alerts == ["Update to OpenSwap 0.4.11?"]
-    updating.answers = [1]
-    updating.on_update(None)
-    updating.on_update(None)  # already running
-    updating._poll_update()
-    assert len(updating.runs) == 1 and len(updating.reloads) == 1 and updating.notes == []
-    updating.runs[0].returncode = 0
-    updating._poll_update()
-    assert updating._update_process is None and len(updating.reloads) == 2
-    assert [note.title for note in updating.notes] == ["OpenSwap was updated"]
-
-
-def test_a_failed_update_offers_its_log(updating):
-    updating.answers = [1, 1]
-    updating.on_update(None)
-    updating.runs[0].returncode = 1
-    updating._poll_update()
-    assert updating.alerts[-1] == "The update didn't finish"
-    assert updating.opened == [["open", str(update_check.update_log_path())]] and updating.notes == []
-
-
-def test_an_update_waits_for_a_running_setup(updating):
-    updating._guided_setup = object()
-    updating.answers = [1]
-    updating.on_update(None)
-    assert updating.runs == [] and updating.alerts == ["OpenSwap 0.4.11 is available"]
-
-
-def test_without_homebrew_the_release_notes_are_offered_as_before(updating, monkeypatch):
-    monkeypatch.setattr(update_check, "can_update_from_app", lambda: False)
-    updating.on_update(None)
-    assert updating.alerts == ["OpenSwap 0.4.11 is available"] and updating.runs == []

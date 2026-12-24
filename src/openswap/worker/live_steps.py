@@ -64,6 +64,8 @@ STEP_WORDS = {
     "session round trip": "starting and answering a session",
 }
 
+SHARED = ("Scheduled kickoff linked your own Claude Code settings into this account, which tasks refuse. OpenSwap "
+          "removes the links first. Your settings stay as they are.")
 _AGAIN = "Try again from Live tasks in Settings → Remote."
 # Refusals in words; the terminal's messages name commands.
 PROBLEMS = {
@@ -92,7 +94,8 @@ PROBLEMS = {
     "claude_default_settings_missing": "Your Claude Code settings have no permission rules to copy.",
     "managed_codex_config": "A managed Codex configuration on this Mac could move sign-ins. Remove it first.",
     "job_active": "A task is running. Try again when it's done.",
-    "lease_held": "A task or a sign-in is using this account. Try again in a few minutes.",
+    "lease_held": ("A task or a sign-in is using this account. Try again when it's done. If nothing is running, "
+                   "restart this Mac, then try again."),
     "worker_running": "The worker didn't pause. Try again.",
     "worker_busy": "Another worker change is in progress. Try again in a moment.",
     "pause_refused": "Couldn't pause new tasks, so the check didn't start. Try again.",
@@ -138,7 +141,7 @@ def offer_page(state: LiveSetup, todo, *, again: bool, asked: bool = False) -> d
     providers = tuple(dict.fromkeys(account.provider for account in todo))
     installed = all(state.problem(provider) is None for provider in providers)
     choose = not (again or asked) and bool(_unchosen(todo))
-    ready = installed and not choose and all(account.signed_in for account in todo)
+    ready = installed and not choose and all(account.signed_in and not account.shared for account in todo)
     items = [_tool_row(state, provider, update=update) for provider in providers]
     items += [(account.name or f"{NAMES[account.provider]} account {account.number}",
                "signed in" if account.signed_in else "signs in once, in your browser",
@@ -152,6 +155,8 @@ def offer_page(state: LiveSetup, todo, *, again: bool, asked: bool = False) -> d
     if not ready:
         lines += [OWN_SIGN_IN.format(name=NAMES[provider]) for provider in providers
                   if any(account.provider == provider and not account.signed_in for account in todo)]
+        if any(account.shared for account in todo):
+            lines.append(SHARED)
     lines.append(CHECK_COST.format(each=" for each account" if len(todo) > 1 else ""))
     return {
         "title": "Check Claude Code again" if update else f"Get {_names(state)} ready",
@@ -277,6 +282,7 @@ class SignInRunner:
         self._lock = threading.Lock()
         self._process = None
         self.canceled = False
+        self.note = lambda _pid: None  # told the sign-in's process (``live_setup.sign_in_record``)
 
     def __call__(self, argv, **kwargs):
         if kwargs.get("capture_output"):  # signing the wrong account out again: short, and never canceled
@@ -288,6 +294,7 @@ class SignInRunner:
             # Its own session: canceling ends the browser helper with it.
             process = self._process = self._popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                                   stderr=subprocess.DEVNULL, start_new_session=True, **kwargs)
+        self.note(process.pid)
         try:
             returncode = process.wait(timeout=self._timeout)
         except subprocess.TimeoutExpired:
@@ -311,13 +318,14 @@ class SignInRunner:
 
 def _sign_in(root: Path, ui, account, choice, runner: SignInRunner) -> None:
     def prepare():
-        if account.provider == "claude":
-            live_cli.claude_prepare(root, account.ref, run=runner, **(choice or {}))
-        elif not account.signed_in:
-            live_cli.login(root, account.ref, run=runner, settings=choice)
+        with live_setup.sign_in_record(root, account.provider) as runner.note:
+            if account.provider == "claude":
+                live_cli.claude_prepare(root, account.ref, run=runner, **(choice or {}))
+            elif not account.signed_in:
+                live_cli.login(root, account.ref, run=runner, settings=choice)
 
     if account.signed_in:
-        prepare()  # its settings only: no browser
+        prepare()  # its settings, or kickoff's links, only: no browser
         return
     with ui.working(_sign_in_page(account), on_stop=runner.cancel):
         prepare()
@@ -337,6 +345,7 @@ def run(root: Path, ui, *, again: bool = False, start=CheckRun, runner=SignInRun
         _follow(root, ui, start(root), live_setup.read(root))
         return
     live_setup.recover(root)
+    live_setup.free_checked_accounts(root)
     state = live_setup.read(root, verify=True)
     if not state.supported or not state.accounts:
         return  # the summary says which
@@ -386,7 +395,7 @@ def _prepare(root: Path, ui, state: LiveSetup, todo, runner, home) -> bool:
     unchosen = _unchosen(todo)
     choices: dict = {}
     for account in todo:
-        if account.signed_in and account not in unchosen:
+        if account.signed_in and account not in unchosen and not account.shared:
             continue
         provider = account.provider
         if not account.chosen and provider not in choices:

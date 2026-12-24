@@ -10,6 +10,7 @@ so. No AppKit here.
 
 from __future__ import annotations
 
+import threading
 from contextlib import contextmanager
 
 from openswap import printer
@@ -253,7 +254,8 @@ class WindowPrompts(ThreadedPrompts):
         ``on_stop`` (UI thread) runs when the owner presses the page's stop
         button, or closes the window on work that can't go on without it.
         """
-        work = {"page": page, "on_stop": on_stop, "background": background, "drawn": None, "stopping": False}
+        work = {"page": page, "on_stop": on_stop, "background": background, "drawn": None, "stopping": False,
+                "ended": threading.Event()}
 
         def update(new: dict) -> None:
             with self._lock:
@@ -266,6 +268,17 @@ class WindowPrompts(ThreadedPrompts):
         finally:
             with self._lock:
                 self._work = None
+            work["ended"].set()
+
+    def quit(self, timeout: float = 5) -> None:
+        """The app quits (UI thread): stop work that can't go on without it, and wait until it let go of its account."""
+        with self._lock:
+            work = self._work
+        if work is None or work["background"] or work["on_stop"] is None:
+            return
+        self._closed = True
+        work["on_stop"]()
+        work["ended"].wait(timeout)
 
     @contextmanager
     def changing_folders(self):
@@ -348,7 +361,7 @@ class WindowPrompts(ThreadedPrompts):
         with self._lock:
             work = self._work
             page = None if work is None else work["page"]
-        if work is None or page is work["drawn"] or self.hidden or self._closed or self._failed:
+        if work is None or page == work["drawn"] or self.hidden or self._closed or self._failed:
             return
         first, work["drawn"] = work["drawn"] is None, page
         self._draw(self._window.show if first else self._window.render, busy=work["stopping"])

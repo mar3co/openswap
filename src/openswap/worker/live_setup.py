@@ -15,7 +15,8 @@ installed now, and puts the earlier pin back unless every account passes, so
 tasks never stop working because a new version failed its check. What it does
 and how it ended is in ``worker/live-setup.json`` (no paths, output or
 sign-ins); :func:`recover` finishes the clean-up after a process that was
-killed.
+killed, and after an app that quit during a sign-in: it also frees the account
+that process or app had taken, once what it ran is proven over.
 """
 
 from __future__ import annotations
@@ -27,12 +28,15 @@ import re
 import signal
 import subprocess
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 from openswap.exceptions import ClaudeSwitchError
-from openswap.settings import load_worker_settings
+from openswap.settings import load_live_execution, load_worker_settings, write_live_execution
 from openswap.worker import claude_cli, codex_cli
+from openswap.worker.ipc import IpcError
 
 COMMAND = "live-setup"
 # How the check ended (``outcome`` in the state file).
@@ -52,6 +56,9 @@ class TaskAccount:
     checked: bool
     # Whether the account has its own permission settings for tasks (False: the provider's defaults).
     chosen: bool = True
+    # Scheduled kickoff linked the owner's own Claude Code settings into the account's folder: tasks
+    # refuse it until ``claude_prepare`` takes them out (no sign-in needed).
+    shared: bool = False
 
 
 @dataclass(frozen=True)
@@ -94,10 +101,11 @@ class LiveSetup:
 
 
 def installed_update(backup_root: Path, *, find=None) -> str | None:
-    """The version of an installed Claude Code that isn't the pinned one ("" when its path names none), or None.
+    """The version of a newer installed Claude Code than the pinned one ("" when its path names none), or None.
 
     Cheap, for a notice: it compares where Claude Code is and its size, and
-    never runs or hashes it. Pinning hashes it.
+    never runs or hashes it. Pinning hashes it. Another install that is older,
+    or whose version its path doesn't say, is no update.
     """
     record = claude_cli.pin_record(backup_root)
     source, binary = record.get("source"), record.get("binary")
@@ -112,7 +120,14 @@ def installed_update(backup_root: Path, *, find=None) -> str | None:
     except OSError:
         return None
     versions = _VERSION_IN_PATH.findall(str(installed))
-    return versions[-1] if versions else ""
+    if not versions:
+        return "" if str(installed) == source else None
+    pinned = _VERSION_IN_PATH.findall(str(record.get("version")))
+    return versions[-1] if not pinned or _numbers(versions[-1]) > _numbers(pinned[0]) else None
+
+
+def _numbers(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
 
 
 def _signed_in(root: Path, ref: str, provider: str) -> bool:
@@ -124,6 +139,15 @@ def _signed_in(root: Path, ref: str, provider: str) -> bool:
     from openswap.worker.codex_exec import home_identity, isolated_home
 
     return home_identity(isolated_home(root, ref)) == ref
+
+
+def _shared(root: Path, ref: str, provider: str) -> bool:
+    if provider != "claude":
+        return False
+    from openswap.worker.claude_exec import profile_for, profile_shared
+
+    profile = profile_for(root, ref)
+    return profile is not None and profile.is_dir() and profile_shared(profile)
 
 
 def _chosen(root: Path, ref: str, provider: str) -> bool:
@@ -147,11 +171,15 @@ def _cli_problem(root: Path, provider: str, *, verify: bool) -> str | None:
     """Why the provider's CLI can't run tasks. Without ``verify`` it only looks for the pin."""
     module = claude_cli if provider == "claude" else codex_cli
     if verify:
-        try:
-            module.verify(root)
-        except (claude_cli.ClaudeCliError, codex_cli.CodexCliError) as error:
-            return error.code
-        return None
+        for attempt in range(2):
+            try:
+                module.verify(root)
+            except (claude_cli.ClaudeCliError, codex_cli.CodexCliError) as error:
+                # A version probe can time out on a busy Mac: once is not a broken pin.
+                if attempt == 0 and error.code == "version_probe_failed":
+                    continue
+                return error.code
+            return None
     if provider == "claude":
         binary = claude_cli.pin_record(root).get("binary")
         return None if isinstance(binary, str) and os.path.isfile(binary) else "not_pinned"
@@ -181,7 +209,7 @@ def read(backup_root: Path, *, verify: bool = False) -> LiveSetup:
     accounts = tuple(TaskAccount(
         ref=slot.account_ref, provider=slot.provider, number=slot.number, name=slot.email or slot.alias or "",
         signed_in=_signed_in(root, slot.account_ref, slot.provider), checked=slot.account_ref in checked[slot.provider],
-        chosen=_chosen(root, slot.account_ref, slot.provider),
+        chosen=_chosen(root, slot.account_ref, slot.provider), shared=_shared(root, slot.account_ref, slot.provider),
     ) for slot in slots)
     version = claude_cli.pinned_version(root) if "claude" in providers else None
     return LiveSetup(
@@ -247,27 +275,51 @@ def running(backup_root: Path) -> bool:
     return not free
 
 
+def _owner_paused_path(root: Path) -> Path:
+    return Path(root) / "worker" / "live-setup.paused"
+
+
+def owner_paused(backup_root: Path) -> None:
+    """The owner paused the worker themself (``openswap worker pause``): a check that paused it too must not resume it."""
+    if read_state(backup_root).get("state") == "running":
+        _owner_paused_path(Path(backup_root)).touch(mode=0o600)
+
+
+def _pin_checked(root: Path) -> bool:
+    """Whether the pinned Claude Code is the one the owner turned live tasks on for."""
+    live = load_live_execution(root, "claude")
+    return live.enabled and live.codex_sha256 == claude_cli.pinned_sha256(root)
+
+
 def _clean_up(root: Path, state: dict) -> bool:
     """Put back the pin and the pause a check changed; whether the worker takes tasks again."""
     from openswap.worker.cli import request_pause
 
-    if isinstance(state.get("previous_pin"), str):
+    # A pin that passed since (the owner finished the check in Terminal) is theirs to keep.
+    if isinstance(state.get("previous_pin"), str) and not _pin_checked(root):
         claude_cli.restore_pin(root, state["previous_pin"])
-    if state.get("paused") is not True:
+    kept = _owner_paused_path(root)
+    if state.get("paused") is not True or kept.exists():
+        kept.unlink(missing_ok=True)
         return True
     for _attempt in range(3):
         try:
             if request_pause(root, False).get("accepted") is True:
                 return True
-        except (ClaudeSwitchError, OSError, RuntimeError, ValueError):
+        except (ClaudeSwitchError, IpcError, OSError, RuntimeError, ValueError):
             pass
         time.sleep(1)
     return not load_worker_settings(root).paused
 
 
 def recover(backup_root: Path) -> bool:
-    """Finish a check whose process was killed: put its pin and pause back. True when there was one."""
+    """Finish what a killed process left: a sign-in's account, and a check's account, pin and pause.
+
+    True when there was a check. The app calls it when it starts and before it
+    shows or starts live tasks.
+    """
     root = Path(backup_root)
+    _free_sign_in(root)
     if read_state(root).get("state") != "running":
         return False
     lock = _lock(root)
@@ -277,11 +329,119 @@ def recover(backup_root: Path) -> bool:
         state = read_state(root)
         if state.get("state") != "running":
             return False
+        free_checked_accounts(root)
         resumed = _clean_up(root, state)
         _write_state(root, {"state": "done", "outcome": STOPPED, "code": "interrupted", "resumed": resumed})
         return True
     finally:
         lock.release()
+
+
+# -- accounts a killed process still holds ---------------------------------------------------
+
+
+def free_checked_accounts(backup_root: Path) -> None:
+    """Free the accounts a killed check left taken, each once its task is proven stopped (else it stays taken)."""
+    from openswap.worker.leases import AccountLeaseStore
+    from openswap.worker.runtime import _pid_exists
+
+    root = Path(backup_root)
+    for provider in ("claude", "codex"):
+        try:
+            lease = AccountLeaseStore(root, provider).read_current()
+            if (lease is None or lease.state == "released" or not lease.job_id.startswith("livecheck-")
+                    or _pid_exists(lease.worker_pid)):
+                continue
+            account = SimpleNamespace(provider=provider, account_ref=lease.account_identity)
+            _make_check(root, account, lambda _line: None)._settle_uncertain(lease.token(), lease.job_id)
+        except Exception:
+            continue  # still taken: the next check says so
+
+
+def _sign_in_path(root: Path) -> Path:
+    return Path(root) / "worker" / "live-sign-in.json"
+
+
+def _started(pid: int) -> str | None:
+    """When the process with this pid started ("" when there is none); None when that can't be read."""
+    try:
+        result = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
+                                timeout=5, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout.strip()
+
+
+@contextmanager
+def sign_in_record(backup_root: Path, provider: str):
+    """Keep what a sign-in runs on disk while it holds the account; yields a function that notes its process.
+
+    The sign-in runs in the app, so an app that is killed leaves the account
+    taken. :func:`recover` frees it from this record.
+    """
+    from openswap.worker.containment import ensure_private_dir, write_private
+
+    path = _sign_in_path(Path(backup_root))
+    record = {"app": os.getpid(), "provider": provider}
+
+    def write() -> None:
+        ensure_private_dir(path.parent)
+        write_private(path, (json.dumps(record, sort_keys=True) + "\n").encode("utf-8"))
+
+    def note(pid: int) -> None:
+        record.update(child=pid, started=_started(pid))
+        try:
+            write()
+        except OSError:
+            pass  # the sign-in goes on; only a crash during it would need this
+
+    write()
+    try:
+        yield note
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def _free_sign_in(root: Path) -> None:
+    """End the sign-in a killed app left running, then free its account."""
+    from openswap.worker.leases import AccountLeaseError, AccountLeaseStore, ReleaseEvidence
+    from openswap.worker.runtime import _pid_exists
+
+    path = _sign_in_path(root)
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        app, provider, child = record["app"], record["provider"], record.get("child")
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    if provider not in ("claude", "codex") or not isinstance(app, int) or _pid_exists(app):
+        return
+    if isinstance(child, int) and child > 1 and not _end_sign_in(child, record.get("started")):
+        return
+    try:
+        store = AccountLeaseStore(root, provider)
+        lease = store.read_current()
+        if (lease is not None and lease.state != "released" and lease.worker_pid == app
+                and lease.job_id.startswith(("prepare-", "login-", "settings-"))):
+            store.release(lease.token(), ReleaseEvidence.CONFIRMED_STOPPED)
+    except AccountLeaseError:
+        return
+    path.unlink(missing_ok=True)
+
+
+def _end_sign_in(child: int, started) -> bool:
+    """Whether the sign-in's process is over, after stopping it when it is still the one that was noted."""
+    for signum in (signal.SIGTERM, signal.SIGKILL):
+        now = _started(child)
+        if now is None or not isinstance(started, str) or not started:
+            return now == ""
+        if now != started:
+            return True  # gone, or its number belongs to another process now
+        try:
+            os.killpg(child, signum)
+        except OSError:
+            pass
+        time.sleep(1)
+    return _started(child) not in (None, started)
 
 
 # -- the check's own process ---------------------------------------------------------------
@@ -300,7 +460,33 @@ def _make_check(root: Path, account, out):
     from openswap.worker.live_check_claude import ClaudeLiveCheck
 
     kind = ClaudeLiveCheck if account.provider == "claude" else LiveCheck
-    return kind(root, selector=account.ref, out=out)
+    return kind(root, selector=account.account_ref, out=out)
+
+
+def _pause(root: Path) -> None:
+    from openswap.worker.cli import request_pause
+    from openswap.worker.live_check import CheckRefused
+
+    try:
+        paused = request_pause(root, True)
+    except ClaudeSwitchError as error:
+        raise CheckRefused("worker_busy" if str(error) == "worker_lifecycle_busy" else "pause_refused", "") from None
+    except (IpcError, OSError, RuntimeError, ValueError):
+        raise CheckRefused("pause_refused", "") from None
+    if paused.get("accepted") is not True:
+        raise CheckRefused("pause_refused", "")
+
+
+def _repin(root: Path) -> None:
+    """Pin the Claude Code installed now. Not while a check in a terminal measures the pinned one (it holds this lock)."""
+    from openswap.worker.cli import lifecycle_lock
+    from openswap.worker.live_check import CheckRefused
+
+    try:
+        with lifecycle_lock(root):
+            claude_cli.pin(root)
+    except ClaudeSwitchError:
+        raise CheckRefused("worker_busy", "") from None
 
 
 def check_accounts(backup_root: Path, refs, *, repin: bool = False, make_check=_make_check) -> dict:
@@ -312,7 +498,6 @@ def check_accounts(backup_root: Path, refs, *, repin: bool = False, make_check=_
     earlier pin returns.
     """
     from openswap.worker.accounts import AccountPinError, resolve_account_selector
-    from openswap.worker.cli import request_pause
     from openswap.worker.containment import ensure_private_dir
     from openswap.worker.leases import AccountLeaseError
     from openswap.worker.live import LiveModeError, enable_live
@@ -327,21 +512,21 @@ def check_accounts(backup_root: Path, refs, *, repin: bool = False, make_check=_
     state = {"state": "running", "pid": os.getpid(), "paused": False}
     result = {"outcome": REFUSED, "code": "check_failed_unexpectedly"}
     try:
+        _owner_paused_path(root).unlink(missing_ok=True)
         _write_state(root, state)
         try:
+            free_checked_accounts(root)
             accounts = [resolve_account_selector(root, ref) for ref in refs]
             policy = load_worker_settings(root)
             if policy.enabled is True and not policy.paused:
                 # Recorded first: a process killed in between still gets its pause undone.
                 state["paused"] = True
                 _write_state(root, state)
-                paused = request_pause(root, True)
-                if paused.get("accepted") is not True:
-                    raise CheckRefused("pause_refused", "")
+                _pause(root)
             if repin:
                 state["previous_pin"] = claude_cli.pin_text(root)
                 _write_state(root, state)
-                claude_cli.pin(root)
+                _repin(root)
             passed, sessions = [], None
             for index, account in enumerate(accounts):
                 check = make_check(root, account, lambda _line: None)
@@ -364,9 +549,8 @@ def check_accounts(backup_root: Path, refs, *, repin: bool = False, make_check=_
                 if not repin:
                     _turn_on(root, passed.pop(), enable_live)
             else:
-                for item in passed:
-                    _turn_on(root, item, enable_live)
-                state.pop("previous_pin", None)
+                if repin:
+                    _move_to_new_pin(root, state, passed, enable_live)
                 result = {"outcome": ON, "sessions": sessions}
         except _Stopped:
             result = {"outcome": STOPPED, "code": "stopped"}
@@ -386,6 +570,26 @@ def check_accounts(backup_root: Path, refs, *, repin: bool = False, make_check=_
             _write_state(root, final)
         finally:
             lock.release()
+
+
+def _move_to_new_pin(root: Path, state: dict, passed, enable_live) -> None:
+    """Every account passed on the new Claude Code: tasks move to it, or keep all of the earlier one."""
+    # Past the point of stopping: the pin and the accounts turned on for it change together.
+    _ignore_stops()
+    earlier = load_live_execution(root, "claude")
+    previous = state.pop("previous_pin", None)
+    _write_state(root, state)
+    try:
+        for item in passed:
+            _turn_on(root, item, enable_live)
+    except Exception:
+        if isinstance(previous, str):
+            from openswap.worker.live import live_lock
+
+            claude_cli.restore_pin(root, previous)
+            with live_lock(root):
+                write_live_execution(root, earlier, "claude")
+        raise
 
 
 def _turn_on(root: Path, item, enable_live) -> None:
@@ -423,8 +627,8 @@ def log_path(home: Path | None = None) -> Path:
 class CheckRun:
     """The check in its own process, followed from the app through the state file.
 
-    Without :meth:`start` it follows the check that already runs (one the app
-    left running when it quit).
+    Without :meth:`start`, or when one runs already, it follows the check that
+    runs (one the app left running when it quit).
     """
 
     def __init__(self, backup_root: Path, refs=(), *, repin: bool = False, popen=subprocess.Popen,
@@ -444,6 +648,8 @@ class CheckRun:
         """Start it detached (its own session), so it outlives the app. Raises OSError when it can't start."""
         from openswap.bundle import detached_env
 
+        if running(self.root):
+            return
         self._log.parent.mkdir(parents=True, exist_ok=True)
         # The last check's end must not read as this one's.
         state_path(self.root).unlink(missing_ok=True)

@@ -2280,6 +2280,10 @@ def main(argv: list[str] | None = None, *, backup_root: Path | None = None) -> i
         paused = not args.off
         try:
             payload = request_pause(root, paused)
+            if paused and payload["accepted"] is True:
+                from openswap.worker.live_setup import owner_paused
+
+                owner_paused(root)
         except (IpcError, ClaudeSwitchError) as exc:
             print(BUSY_MESSAGE if str(exc) == "worker_lifecycle_busy"
                   else "Could not change whether the worker takes tasks.", file=sys.stderr)
