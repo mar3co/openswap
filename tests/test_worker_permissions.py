@@ -35,6 +35,7 @@ from openswap.worker.permissions import (
     write_claude_permissions,
     write_codex_permissions,
 )
+from tests.test_worker_claude import private_copies  # noqa: F401 (autouse fixture)
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="remote tasks run on macOS")
 

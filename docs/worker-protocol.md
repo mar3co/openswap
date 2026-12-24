@@ -1748,7 +1748,11 @@ its sign-in is only in the Keychain (which jobs cannot reach, below),
 the Claude account lease, under a Seatbelt profile that only takes the
 Keychain away; Claude Code then keeps the sign-in in the profile's own
 credentials file (`.credentials.json`, its plaintext store when the Keychain
-is unreachable). OpenSwap never reads, copies or seeds a credential for
+takes nothing). For that, the sign-in and jobs find a stand-in for `security`
+first on their `PATH` (`claude-cli/no-keychain/security` in the folder above,
+read-only to jobs), which says that the Keychain is empty and can't be written:
+Claude Code takes a `security` that cannot start for a Keychain it failed to
+read, and then neither saves a sign-in nor renews an expired one. OpenSwap never reads, copies or seeds a credential for
 this, and your default Claude login (`~/.claude`, `~/.claude.json` and its
 Keychain item) is never changed. A sign-in to a different account is signed
 straight back out. A profile already signed in there is left as it is. Only
@@ -1784,7 +1788,8 @@ where each project's auto-memory lives, entries included; nor may the profile
 folder itself be moved aside or replaced by a prepared copy; jobs also run with
 auto-memory off). It makes the default login, `~/.codex` and the rest of the
 backup root (other accounts, worker state) unreadable and unwritable, and
-takes the Keychain away: `/usr/bin/security` cannot start, the Keychain's
+takes the Keychain away: `/usr/bin/security` cannot start (the stand-in above
+answers Claude Code), the Keychain's
 services cannot be looked up and `~/Library/Keychains` cannot be read, so no
 command the session runs can reach another account's sign-in, the default
 login or the worker's device key. Nothing it starts can leave the sandbox or

@@ -11,6 +11,12 @@ release workflow copies that section into the GitHub release, and
 opensoft.me/swap/changelog shows this file.
 -->
 
+## Unreleased
+
+### Fixed
+
+- Remote tasks can use your Claude accounts again. With a recent Claude Code, `openswap worker claude prepare` ended with "Couldn't save your login" after you signed in, and an account that was already signed in stopped working once its login ran out. Tasks still can't reach your Keychain.
+
 ## 0.4.9 (2026-12-23)
 
 ### New

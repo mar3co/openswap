@@ -419,8 +419,10 @@ def _unshare_profile(profile: Path) -> None:
 
 
 def _claude_login_env(profile: Path) -> dict[str, str]:
+    from openswap.worker.claude_exec import claude_path
+
     env = {
-        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+        "PATH": claude_path(),
         "HOME": str(Path.home()),
         # The exact string jobs export: Claude Code derives the profile's own
         # Keychain item from it, so the default login's item is never used.
@@ -435,13 +437,14 @@ def _claude_login_env(profile: Path) -> dict[str, str]:
 
 def _keychain_free_run(root: Path, run, argv: list[str], **kwargs):
     """Run ``argv`` under a Seatbelt profile with no Keychain (see ``keychain_free_profile``)."""
-    from openswap.worker.claude_exec import keychain_free_profile
+    from openswap.worker.claude_exec import ensure_no_keychain_tool, keychain_free_profile
     from openswap.worker.containment import ensure_private_dir, write_private
 
     worker = root / "worker"
     ensure_private_dir(worker)
     profile = worker / "claude-sign-in.sb"
     write_private(profile, keychain_free_profile().encode("utf-8"))
+    ensure_no_keychain_tool()
     return run(["/usr/bin/sandbox-exec", "-f", str(profile), *argv], **kwargs)
 
 

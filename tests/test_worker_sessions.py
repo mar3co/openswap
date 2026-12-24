@@ -54,7 +54,7 @@ from openswap.worker.runtime import WorkerRuntime
 from tests.test_attention_replies import stamp
 from tests.test_worker_claude import (  # noqa: F401 (autouse fixtures)
     CODEX_IDENTITY, IDENTITY, SHA, _claude_evidence, _simulated_check, apple_silicon, job_record, pinned,
-    setup_root, this_mac, workspace,
+    private_copies, setup_root, this_mac, workspace,
 )
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="hosted sessions run on macOS (FIFOs)")
