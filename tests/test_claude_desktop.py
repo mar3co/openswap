@@ -171,6 +171,24 @@ def test_atomic_write_failure_keeps_registry_and_data(store, monkeypatch):
     assert not list(store.root.glob(".profiles-*"))
 
 
+def test_registry_save_waits_out_a_brief_windows_file_lock(store, monkeypatch):
+    p = store.add("Personal")
+    real, locked = os.replace, PermissionError(13, "Access is denied")
+    locked.winerror = 32
+    calls = []
+
+    def replace(src, dst):
+        calls.append(dst)
+        if len(calls) == 1:
+            raise locked
+        real(src, dst)
+
+    monkeypatch.setattr("openswap.fsutil.sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(cd.os, "replace", replace)
+    store.update(p.id, archived=True)
+    assert len(calls) == 2 and store.list(include_archived=True)[0].archived
+
+
 @pytest.mark.skipif(os.name == "nt", reason="directory fsync")
 def test_registry_save_syncs_its_directory_but_survives_that_sync_failing(store, monkeypatch):
     p = store.add("Personal")
