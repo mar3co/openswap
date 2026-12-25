@@ -24,6 +24,7 @@ from pathlib import Path
 from xml.parsers.expat import ExpatError
 
 from openswap.exceptions import ClaudeSwitchError
+from openswap.fsutil import replace_with_retry
 from openswap.locking import FileLock
 
 APP_PATH = Path("/Applications/Claude.app")
@@ -299,7 +300,7 @@ class DesktopProfiles:
                 stream.write("\n")
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(raw, path)
+            replace_with_retry(raw, path)
         finally:
             Path(raw).unlink(missing_ok=True)
         # The rename is in place either way; the directory sync only hastens durability.
