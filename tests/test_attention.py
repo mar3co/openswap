@@ -4028,3 +4028,11 @@ def test_a_worktree_shows_its_repositorys_name(tmp_path):
     (tree / ".git").write_text("gitdir: ../.git/modules/lib\n")
     assert folder_name(str(tree)) == "quirky-otter-3f"
     assert folder_name("") == ""
+
+
+def test_a_name_far_above_the_latest_turns_is_found(tmp_path):
+    turns = [{"type": "assistant", "message": "x" * 100_000}] * 60  # past TRANSCRIPT_TAIL_BYTES
+    assert attention.claude_title(transcript(tmp_path, AI, *turns), SESSION) == "Fix export button"
+    named = {"type": "custom-title", "customTitle": "Mine", "sessionId": SESSION}
+    assert attention.claude_title(transcript(tmp_path, named, *turns, AI), SESSION) == "Mine"
+    assert attention.claude_title(transcript(tmp_path), SESSION) == ""  # an empty file
