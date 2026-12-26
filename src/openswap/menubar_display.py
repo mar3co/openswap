@@ -1143,6 +1143,7 @@ def settings_page_rows(
         _section_row("group_remote_account", "Account"),
         _remote_tasks_account_row(status.get("account_picker")),
         _remote_tasks_web_choice_row(status.get("account_picker")),
+        *(_assistant_accounts_row(status) if worker_paired else []),
         *(_task_limit_row(status) if worker_paired else []),
         *(remote_folder_rows(status) if worker_paired else []),
         # Also while unpaired with notices on, so they can still be turned off.
@@ -1775,7 +1776,7 @@ def _remote_tasks_web_choice_row(picker) -> dict:
         "kind": "popup",
         "section": SETTINGS_SECTION_REMOTE,
         "id": "remote_tasks_web_choice",
-        "label": "Web choice",
+        "label": "Also allow",
         "wide": True,
     }
     if not isinstance(picker, dict):
@@ -1819,6 +1820,18 @@ def _remote_tasks_web_choice_row(picker) -> dict:
         else:
             options.append((f"disallow:{identity}", f"✓ {name} — removed from roster"))
     return {**row, "options": options, "value": ""}
+
+
+def _assistant_accounts_row(status: dict) -> list[dict]:
+    """OpenTag's switch for this Mac; nothing until it is known, and with one account nothing to choose."""
+    value = status.get("assistant_accounts")
+    picker = status.get("account_picker")
+    allowed = picker.get("allowlist") if isinstance(picker, dict) else None
+    if type(value) is not bool or not (value or len(allowed or []) > 1):
+        return []
+    return [{"kind": "toggle", "section": SETTINGS_SECTION_REMOTE, "id": "remote_tasks_assistant_accounts",
+             "label": "Assistants can choose the account", "value": value,
+             "disabled": status.get("operation") is not None}]
 
 
 def _worker_active_job_id(snapshot: dict) -> str | None:

@@ -283,6 +283,9 @@ def run(switcher, codex=None) -> int:
             self._worker_operation = None
             self._worker_result = None
             self._worker_generation = 0
+            # OpenTag's answer to whether assistants may choose the account: (pairing, bool or None).
+            self._assistant_accounts = None
+            self._assistant_accounts_next_at = 0.0
             self._worker_result_lock = threading.Lock()
             # The Remote tasks setup's window, once opened (``_setup_prompts``).
             self._remote_setup_window = None
@@ -969,6 +972,7 @@ def run(switcher, codex=None) -> int:
                 return
             self._worker_status_inflight = True
             self._worker_last_refresh_at = time.monotonic()
+            self._refresh_assistant_accounts()
             self._worker_generation += 1
             generation = self._worker_generation
             threading.Thread(
@@ -1041,7 +1045,58 @@ def run(switcher, codex=None) -> int:
                 ).to_dict()
             except Exception:
                 snapshot.pop("account_picker", None)
+            known = getattr(self, "_assistant_accounts", None)
+            if known is not None and known[0] == self._pairing_id():
+                snapshot["assistant_accounts"] = known[1]
             return snapshot
+
+        def _pairing_id(self):
+            """Which pairing an answer from OpenTag belongs to; None when it can't be read."""
+            from openswap.settings import load_worker_settings
+
+            try:
+                policy = load_worker_settings(self.switcher.backup_dir)
+            except Exception:
+                return None
+            return (policy.control_service_url, policy.control_service_worker_id)
+
+        def _refresh_assistant_accounts(self):
+            """Ask OpenTag for its switch on a thread of its own: a slow answer never holds the local status."""
+            from openswap.worker.assistant_accounts import REFRESH_SECONDS
+
+            now = time.monotonic()
+            if now < self._assistant_accounts_next_at:
+                return
+            self._assistant_accounts_next_at = now + REFRESH_SECONDS
+            threading.Thread(target=self._read_assistant_accounts, daemon=True).start()
+
+        def _read_assistant_accounts(self):
+            from openswap.worker.assistant_accounts import assistant_accounts
+
+            before, pairing = self._assistant_accounts, self._pairing_id()
+            if pairing is None or pairing[0] is None:
+                return
+            try:
+                value = assistant_accounts(self.switcher.backup_dir)
+            except Exception:
+                return  # the last answer stays; asked again later
+            # A change made here meanwhile is newer than this answer.
+            if self._assistant_accounts is before:
+                self._assistant_accounts = (pairing, value)
+
+        def _toggle_assistant_accounts(self, root):
+            """Flip the switch as last shown; returns a diagnostic."""
+            from openswap.worker.assistant_accounts import assistant_accounts
+
+            pairing, shown = self._pairing_id(), self._worker_status_cache.get("assistant_accounts")
+            if pairing is None or type(shown) is not bool:
+                return "opentag_unreachable"
+            try:
+                value = assistant_accounts(root, not shown)
+            except Exception:
+                return "opentag_unreachable"
+            self._assistant_accounts = (pairing, value)
+            return None
 
         def _setup_running(self):
             """Whether a Remote tasks setup runs already; choosing it again brings its window forward.
@@ -1298,6 +1353,7 @@ def run(switcher, codex=None) -> int:
                 "remote_tasks_stop": "worker_stop_requested",
                 "remote_tasks_account": "worker_account_update",
                 "remote_tasks_web_choice": "worker_account_update",
+                "remote_tasks_assistant_accounts": "worker_account_update",
                 "remote_tasks_folder_add": "worker_folder_update",
                 "remote_tasks_folder_remove": "worker_folder_update",
                 "remote_tasks_unpair": "worker_unpair",
@@ -1380,6 +1436,9 @@ def run(switcher, codex=None) -> int:
                 elif row_id == "remote_tasks_web_choice":
                     action = "account"
                     diagnostic = self._toggle_web_choice(root, value)
+                elif row_id == "remote_tasks_assistant_accounts":
+                    action = "assistant_accounts"
+                    diagnostic = self._toggle_assistant_accounts(root)
                 elif row_id == "remote_tasks_limit":
                     from openswap.worker.cli import set_permission_override
 
@@ -2647,6 +2706,7 @@ def run(switcher, codex=None) -> int:
             elif row_id in {
                 "remote_tasks_enabled", "remote_tasks_paused", "remote_tasks_stop",
                 "remote_tasks_account", "remote_tasks_web_choice", "remote_tasks_folder_remove",
+                "remote_tasks_assistant_accounts",
                 "remote_tasks_limit",
             }:
                 self._worker_action(row_id, value)

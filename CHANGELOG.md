@@ -11,6 +11,16 @@ release workflow copies that section into the GitHub release, and
 opensoft.me/swap/changelog shows this file.
 -->
 
+## Unreleased
+
+### New
+
+- Your assistants in OpenTag can run a task on the account you ask for, such as a client's. Allow the account in Settings › Remote › Also allow, then turn on Assistants can choose the account, which shows once two accounts are allowed.
+
+### Improved
+
+- Settings › Remote › Web choice is now called Also allow.
+
 ## 0.4.13 (2026-12-26)
 
 ### Improved

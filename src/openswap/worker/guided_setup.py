@@ -327,6 +327,7 @@ _CONTROL_FAILED = {
     "stop": "Couldn't stop the task",
     "unpair": "Couldn't unpair this Mac",
     "limit": "Couldn't change the task limit",
+    "assistant_accounts": "Couldn't change what assistants can choose",
 }
 # Reasons the CLI's tables don't have, or word for the terminal.
 _CONTROL_REASONS = {
@@ -339,6 +340,7 @@ _CONTROL_REASONS = {
     ("stop", "active_job_mismatch"): "a different task is running now",
     ("pause", "settings_unavailable"): "the worker couldn't apply it",
     ("resume", "settings_unavailable"): "the worker couldn't apply it",
+    ("assistant_accounts", "opentag_unreachable"): "OpenTag didn't answer; try again in a moment",
     ("unpair", "job_running"): "a task is running; stop it or let it finish first",
     ("unpair", "worker_state_unavailable"): "the worker's state could not be read",
     ("unpair", "pairing_in_progress"): "OpenSwap is busy with another change; try again in a moment",
@@ -351,7 +353,7 @@ def control_message(code: str, action: str | None = None) -> str:
     """Why a Settings → Remote control did not do what was asked.
 
     ``action`` is the control used: enable, disable, pause, resume, stop,
-    account, unpair or limit; the same code can mean different things for different controls.
+    account, assistant_accounts, unpair or limit; the same code can mean different things for different controls.
     """
     cli = _cli()
     if (action, code) == ("unpair", "key_left"):
