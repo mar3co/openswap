@@ -341,6 +341,7 @@ _CONTROL_REASONS = {
     ("pause", "settings_unavailable"): "the worker couldn't apply it",
     ("resume", "settings_unavailable"): "the worker couldn't apply it",
     ("assistant_accounts", "opentag_unreachable"): "OpenTag didn't answer; try again in a moment",
+    ("assistant_accounts", "reconnect_needed"): "this Mac must be reconnected to OpenTag first",
     ("unpair", "job_running"): "a task is running; stop it or let it finish first",
     ("unpair", "worker_state_unavailable"): "the worker's state could not be read",
     ("unpair", "pairing_in_progress"): "OpenSwap is busy with another change; try again in a moment",

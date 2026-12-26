@@ -1046,8 +1046,12 @@ def run(switcher, codex=None) -> int:
             except Exception:
                 snapshot.pop("account_picker", None)
             known = getattr(self, "_assistant_accounts", None)
-            if known is not None and known[0] == self._pairing_id():
-                snapshot["assistant_accounts"] = known[1]
+            if known is not None:
+                from openswap.worker.assistant_accounts import STALE_SECONDS
+
+                # Changed on the web or the phone since? An old answer isn't shown.
+                if time.monotonic() - known[2] < STALE_SECONDS and known[0] == self._pairing_id():
+                    snapshot["assistant_accounts"] = known[1]
             return snapshot
 
         def _pairing_id(self):
@@ -1071,31 +1075,35 @@ def run(switcher, codex=None) -> int:
             threading.Thread(target=self._read_assistant_accounts, daemon=True).start()
 
         def _read_assistant_accounts(self):
-            from openswap.worker.assistant_accounts import assistant_accounts
+            from openswap.worker.assistant_accounts import assistant_accounts, pairing_ended
 
             before, pairing = self._assistant_accounts, self._pairing_id()
             if pairing is None or pairing[0] is None:
                 return
             try:
                 value = assistant_accounts(self.switcher.backup_dir)
-            except Exception:
-                return  # the last answer stays; asked again later
-            # A change made here meanwhile is newer than this answer.
-            if self._assistant_accounts is before:
-                self._assistant_accounts = (pairing, value)
+            except Exception as exc:
+                if not pairing_ended(exc):
+                    return  # the last answer stays until it is too old; asked again later
+                value = None
+            with self._worker_result_lock:
+                # A change made here meanwhile is newer than this answer.
+                if self._assistant_accounts is before:
+                    self._assistant_accounts = (pairing, value, time.monotonic())
 
         def _toggle_assistant_accounts(self, root):
             """Flip the switch as last shown; returns a diagnostic."""
-            from openswap.worker.assistant_accounts import assistant_accounts
+            from openswap.worker.assistant_accounts import assistant_accounts, pairing_ended
 
             pairing, shown = self._pairing_id(), self._worker_status_cache.get("assistant_accounts")
             if pairing is None or type(shown) is not bool:
                 return "opentag_unreachable"
             try:
                 value = assistant_accounts(root, not shown)
-            except Exception:
-                return "opentag_unreachable"
-            self._assistant_accounts = (pairing, value)
+            except Exception as exc:
+                return "reconnect_needed" if pairing_ended(exc) else "opentag_unreachable"
+            with self._worker_result_lock:
+                self._assistant_accounts = (pairing, value, time.monotonic())
             return None
 
         def _setup_running(self):

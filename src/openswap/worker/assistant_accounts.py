@@ -14,6 +14,13 @@ from openswap.worker.remote import Transport
 
 # How often Settings › Remote asks again while it is open.
 REFRESH_SECONDS = 30.0
+# An answer older than this isn't shown: one refresh and its request may still be running.
+STALE_SECONDS = 45.0
+
+
+def pairing_ended(exc: Exception) -> bool:
+    """Whether OpenTag refused this Mac's key (expired, or the Mac was removed)."""
+    return isinstance(exc, ProtocolError) and exc.status in {401, 403}
 
 
 def assistant_accounts(root: Path, enabled: bool | None = None, *, transport=None) -> bool | None:

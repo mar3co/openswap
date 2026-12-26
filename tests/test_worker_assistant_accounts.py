@@ -150,14 +150,35 @@ def test_an_answer_older_than_a_change_or_from_another_pairing_is_dropped(paired
     app = _app(paired)
 
     def slow(_root):
-        app._assistant_accounts = (app._pairing_id(), True)  # changed here while the read was on its way
+        app._assistant_accounts = (app._pairing_id(), True, time.monotonic())  # changed here while the read was on its way
         return False
 
     monkeypatch.setattr(switch, "assistant_accounts", slow)
     app._read_assistant_accounts()
     assert app._assistant_accounts[1] is True
-    app._assistant_accounts = ((URL, "another-worker"), True)
+    app._assistant_accounts = ((URL, "another-worker"), True, time.monotonic())
     assert "assistant_accounts" not in app._with_account_picker({})
+
+
+def test_an_old_answer_is_not_shown(paired, backend):
+    app = _app(paired)
+    app._read_assistant_accounts()
+    pairing, value, at = app._assistant_accounts
+    app._assistant_accounts = (pairing, value, at - switch.STALE_SECONDS)
+    assert "assistant_accounts" not in app._with_account_picker({})
+
+
+@pytest.mark.parametrize("error", [ProtocolError("device_expired", 401), ProtocolError("revoked", 403)])
+def test_a_refused_key_drops_the_value_and_says_to_reconnect(paired, backend, error):
+    app = _app(paired)
+    app._read_assistant_accounts()
+    app._worker_status_cache = app._with_account_picker(app._worker_status_cache)
+    backend.error = error
+    assert app._toggle_assistant_accounts(paired) == "reconnect_needed"
+    assert control_message("reconnect_needed", "assistant_accounts") == (
+        "Couldn't change what assistants can choose: this Mac must be reconnected to OpenTag first.")
+    app._read_assistant_accounts()
+    assert app._with_account_picker({})["assistant_accounts"] is None
 
 
 def test_it_asks_again_only_after_a_while(paired, monkeypatch):
