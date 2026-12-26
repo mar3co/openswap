@@ -664,7 +664,7 @@ def test_settings_remote_has_four_sections_with_short_labels():
     assert labels["remote_tasks_paused"][0] == "Pause new tasks"
     assert labels["remote_tasks_setup"] == ("Setup", "Set Up…")
     assert labels["remote_tasks_account"][0] == "Tasks use"
-    assert labels["remote_tasks_web_choice"][0] == "Web choice"
+    assert labels["remote_tasks_web_choice"][0] == "Also allow"
 
 
 def test_settings_remote_before_pairing_shows_connect_and_no_folders_section():

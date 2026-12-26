@@ -56,13 +56,13 @@ def _labels(root):
 def test_remote_labels_fit_and_sections_are_drawn(panel):
     labels = _labels(panel._controller.view())
     for text in ("Remote tasks", "Account", "Folders", "Status", "Local worker", "Pause new tasks", "Setup",
-                 "Tasks use", "Web choice", "opensoft", "Active job"):
+                 "Tasks use", "Also allow", "opensoft", "Active job"):
         field = labels[text]
         needed = field.cell().cellSizeForBounds_(AppKit.NSMakeRect(0, 0, 10000, 100)).width
         assert needed <= field.frame().size.width + 0.5, text
     assert labels["~/GitHub/veba · read only"].toolTip() == "veba · ~/GitHub/veba · read only"
     assert labels["Running · online · idle"].accessibilityLabel() == "Status: Running · online · idle"
-    assert labels["Folders"].frame().origin.y - labels["Web choice"].frame().origin.y > 40
+    assert labels["Folders"].frame().origin.y - labels["Also allow"].frame().origin.y > 40
 
 
 def test_details_expand_to_the_full_status_fields(panel):
