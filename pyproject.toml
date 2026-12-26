@@ -1,6 +1,6 @@
 [project]
 name = "openswap"
-version = "0.4.12"
+version = "0.4.13"
 description = "OpenSoft menu bar app for rotating AI coding accounts"
 readme = "README.md"
 requires-python = ">=3.12"
