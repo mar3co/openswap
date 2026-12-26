@@ -340,6 +340,10 @@ def _hook_notice(event: str, raw: bytes, *, captures: list | None = None) -> dic
     entrypoint = os.environ.get("CLAUDE_CODE_ENTRYPOINT")
     if is_entrypoint(entrypoint):
         notice["entrypoint"] = entrypoint
+    if event in ("PermissionRequest", "Notification", "Stop"):
+        title = _notice_title(claude_title(data.get("transcript_path"), data["session_id"]))
+        if title:
+            notice["title"] = title
     tool_name = clean_text(data.get("tool_name"), DETAIL_CAPS["tool_name"])
     tool_input = data.get("tool_input")
     if event == "SubagentStop" and _agent(data):
@@ -485,6 +489,10 @@ def _codex_notice(event: str, raw: bytes, *, captures: list | None = None) -> di
         notice["pid"] = pid
     if is_agent_id(data.get("agent_id")):
         notice["agent_id"] = data["agent_id"]
+    if event in ("PermissionRequest", "Stop"):
+        title = _notice_title(codex_title(data.get("transcript_path"), data["session_id"]))
+        if title:
+            notice["title"] = title
     tool_name = clean_text(data.get("tool_name"), DETAIL_CAPS["tool_name"])
     tool_input = data.get("tool_input")
     if event in ("PermissionRequest", "PostToolUse") and tool_name:
@@ -512,21 +520,80 @@ def _codex_notice(event: str, raw: bytes, *, captures: list | None = None) -> di
 TRANSCRIPT_TAIL_BYTES = 4 * 1024 * 1024
 
 
+def _tail_lines(path: str | Path) -> list[bytes]:
+    """The lines in the last ``TRANSCRIPT_TAIL_BYTES`` of ``path``, none when it cannot be read."""
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - TRANSCRIPT_TAIL_BYTES))
+            return handle.read(TRANSCRIPT_TAIL_BYTES).splitlines()
+    except (OSError, ValueError):
+        return []
+
+
+def _last_field(lines: list[bytes], name: str, **match: str) -> str:
+    """``name`` in the last of these JSON lines whose fields equal ``match``; "" without one."""
+    wanted = f'"{name}"'.encode()
+    for line in reversed(lines):
+        if wanted not in line:
+            continue
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if (isinstance(record, dict) and isinstance(record.get(name), str)
+                and all(record.get(k) == v for k, v in match.items())):
+            return record[name]
+    return ""
+
+
+def _notice_title(title: str) -> str:
+    """A conversation's name as a notice carries it: one line, masked and cut to a label."""
+    from openswap.worker.attention import clean_text, masked_text
+    from openswap.worker.protocol import MAX_SESSION_LABEL
+
+    return clean_text(masked_text(title, MAX_SESSION_LABEL), MAX_SESSION_LABEL)
+
+
+def claude_title(transcript: object, session: str) -> str:
+    """The Claude Code conversation's name: the one the owner gave it, else the
+    one Claude Code wrote for it; "" while it has none.
+
+    Hooks get neither on the events that open an item, so both come from where
+    Claude Code keeps them: ``custom-title`` and ``ai-title`` lines of the
+    transcript, and ``<session>/custom-title.json`` beside it."""
+    if not isinstance(transcript, str) or not transcript:
+        return ""
+    lines = _tail_lines(transcript)
+    title = _last_field(lines, "customTitle", type="custom-title")
+    if not title:
+        try:
+            saved = json.loads((Path(transcript).parent / session / "custom-title.json").read_text(encoding="utf-8"))
+            title = saved["customTitle"] if isinstance(saved["customTitle"], str) else ""
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            pass
+    return title or _last_field(lines, "aiTitle", type="ai-title")
+
+
+def codex_title(transcript: object, thread: str) -> str:
+    """The Codex thread's name, as ``session_index.jsonl`` in its Codex home
+    records it (its last line for the thread counts); "" for an unnamed thread."""
+    home = None
+    if isinstance(transcript, str):
+        home = next((p.parent for p in Path(transcript).parents if p.name in ("sessions", "archived_sessions")), None)
+    if home is None:
+        home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    return _last_field(_tail_lines(home / "session_index.jsonl"), "thread_name", id=thread)
+
+
 def approvals_reviewer(transcript: object, turn_id: object) -> str | None:
     """Who answers the thread's approvals (Codex's ``approvals_reviewer``:
     ``user`` for a person), as its session record's ``turn_context`` for that
     turn says (else its latest one). None when the record cannot tell."""
     if not isinstance(transcript, str) or not transcript:
         return None
-    try:
-        with open(transcript, "rb") as handle:
-            handle.seek(0, os.SEEK_END)
-            handle.seek(max(0, handle.tell() - TRANSCRIPT_TAIL_BYTES))
-            lines = handle.read(TRANSCRIPT_TAIL_BYTES).splitlines()
-    except (OSError, ValueError):
-        return None
     latest = None
-    for line in reversed(lines):
+    for line in reversed(_tail_lines(transcript)):
         if b'"turn_context"' not in line:
             continue
         try:
