@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import mmap
 import logging
 import os
 import re
@@ -518,6 +519,8 @@ def _codex_notice(event: str, raw: bytes, *, captures: list | None = None) -> di
 
 
 TRANSCRIPT_TAIL_BYTES = 4 * 1024 * 1024
+# A title is looked for in this much of a file: 0.1 s or so, well within HOOK_SECONDS.
+TITLE_SEARCH_BYTES = 256 * 1024 * 1024
 
 
 def _tail_lines(path: str | Path) -> list[bytes]:
@@ -531,19 +534,27 @@ def _tail_lines(path: str | Path) -> list[bytes]:
         return []
 
 
-def _last_field(lines: list[bytes], name: str, **match: str) -> str:
-    """``name`` in the last of these JSON lines whose fields equal ``match``; "" without one."""
+def _last_field(path: str | Path, name: str, **match: str) -> str:
+    """``name`` in the last JSON line of ``path`` whose fields equal ``match``; ""
+    without one. Searches the last ``TITLE_SEARCH_BYTES``, newest first: a long
+    conversation's title can be far above its latest turns."""
     wanted = f'"{name}"'.encode()
-    for line in reversed(lines):
-        if wanted not in line:
-            continue
-        try:
-            record = json.loads(line)
-        except (ValueError, RecursionError):
-            continue
-        if (isinstance(record, dict) and isinstance(record.get(name), str)
-                and all(record.get(k) == v for k, v in match.items())):
-            return record[name]
+    try:
+        with open(path, "rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as text:
+            end, first = len(text), max(0, len(text) - TITLE_SEARCH_BYTES)
+            while (at := text.rfind(wanted, first, end)) != -1:
+                start = text.rfind(b"\n", 0, at) + 1
+                stop = text.find(b"\n", at)
+                end = start
+                try:
+                    record = json.loads(text[start:stop if stop != -1 else len(text)])
+                except (ValueError, RecursionError):
+                    continue
+                if (isinstance(record, dict) and isinstance(record.get(name), str)
+                        and all(record.get(k) == v for k, v in match.items())):
+                    return record[name]
+    except (OSError, ValueError):  # ValueError: an empty file
+        pass
     return ""
 
 
@@ -564,15 +575,14 @@ def claude_title(transcript: object, session: str) -> str:
     transcript, and ``<session>/custom-title.json`` beside it."""
     if not isinstance(transcript, str) or not transcript:
         return ""
-    lines = _tail_lines(transcript)
-    title = _last_field(lines, "customTitle", type="custom-title")
+    title = _last_field(transcript, "customTitle", type="custom-title")
     if not title:
         try:
             saved = json.loads((Path(transcript).parent / session / "custom-title.json").read_text(encoding="utf-8"))
             title = saved["customTitle"] if isinstance(saved["customTitle"], str) else ""
         except (OSError, ValueError, KeyError, TypeError, RecursionError):
             pass
-    return title or _last_field(lines, "aiTitle", type="ai-title")
+    return title or _last_field(transcript, "aiTitle", type="ai-title")
 
 
 def codex_title(transcript: object, thread: str) -> str:
@@ -583,7 +593,7 @@ def codex_title(transcript: object, thread: str) -> str:
         home = next((p.parent for p in Path(transcript).parents if p.name in ("sessions", "archived_sessions")), None)
     if home is None:
         home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-    return _last_field(_tail_lines(home / "session_index.jsonl"), "thread_name", id=thread)
+    return _last_field(home / "session_index.jsonl", "thread_name", id=thread)
 
 
 def approvals_reviewer(transcript: object, turn_id: object) -> str | None:
