@@ -110,6 +110,8 @@ CODEX_ANSWER_OPERATIONS = ("exec_approval", "patch_approval", "resolve_elicitati
 MAX_PENDING_CLOSES = 200
 # Sessions whose last reply is kept for their next idle item.
 MAX_LAST_MESSAGES = 200
+# Sessions whose conversation name is kept for their next item.
+MAX_TITLES = 200
 # Room below MAX_BODY for the request's other fields.
 REPORT_BUDGET = MAX_BODY - 4096
 # Shown instead of the folder's name while details are off.
@@ -431,9 +433,9 @@ def _optional_text(data: dict, name: str, limit: int, *, multiline: bool = False
 
 _CLAUDE_FIELDS = {"provider", "event", "session_id", "cwd", "at", "pid", "entrypoint", "agent_id", "tool_name",
                   "tool_key", "description", "questions", "notification_type", "last_message", "message_ref", "prompt_kind",
-                  "preview_key", "answers", "reply", "answerable"}
+                  "preview_key", "answers", "reply", "answerable", "title"}
 _CODEX_FIELDS = {"provider", "event", "session_id", "cwd", "at", "pid", "agent_id", "tool_name", "tool_key",
-                 "description", "last_message", "message_ref", "preview_key"}
+                 "description", "last_message", "message_ref", "preview_key", "title"}
 PROMPT_KINDS = frozenset({"channel", "task", "end", "local"})
 # The token a delivered message carries back in its channel turn's tag.
 REPLY_TOKEN = re.compile(r"[a-z0-9]{1,32}")
@@ -469,6 +471,7 @@ def validate_notice(value: object) -> dict:
             or not isinstance(value["message_ref"], str) or not re.fullmatch(r"[0-9a-f]{32}", value["message_ref"])):
         raise NoticeError("invalid_notice")
     _optional_text(value, "notification_type", 64)
+    _optional_text(value, "title", MAX_SESSION_LABEL)
     for name in ("tool_key", "preview_key"):
         key = value.get(name, "")
         if not isinstance(key, str) or len(key) > 64 or not all(c in "0123456789abcdef" for c in key):
@@ -497,6 +500,8 @@ def validate_notice(value: object) -> dict:
     for name in ("description", "last_message"):
         if name in value:
             value[name] = masked_text(value[name], DETAIL_CAPS[name])
+    if "title" in value:
+        value["title"] = clean_text(masked_text(value["title"], MAX_SESSION_LABEL), MAX_SESSION_LABEL)
     return value
 
 
@@ -522,6 +527,7 @@ class Item:
     # prompt's ``tool_key`` is Claude Code's request ID. "" for the owner's own sessions.
     job: str = ""
     whole: bool = False  # a hosted session's prompt shown whole (its call exactly, its questions)
+    title: str = ""  # the conversation's name, sent only with details; "" while it has none
 
     @classmethod
     def from_dict(cls, data: object) -> Item:
@@ -529,6 +535,7 @@ class Item:
             # Saved by an earlier build: without the newer fields, or with ``answerable``
             # (a question's wholeness now comes from its waiting hook alone).
             data = {"preview_key": "", "started": "", "stopless": False, "job": "", "whole": False,
+                    "title": "",
                     **{k: v for k, v in data.items() if k != "answerable"}}
         if not isinstance(data, dict) or set(data) != {f for f in cls.__dataclass_fields__}:
             raise ValueError("invalid item")
@@ -541,7 +548,8 @@ class Item:
                 or type(item.pid) is not int or not isinstance(item.entrypoint, str)
                 or not isinstance(item.agent, str) or not isinstance(item.preview_key, str)
                 or not isinstance(item.started, str) or type(item.stopless) is not bool
-                or not isinstance(item.job, str) or type(item.whole) is not bool):
+                or not isinstance(item.job, str) or type(item.whole) is not bool
+                or not isinstance(item.title, str)):
             raise ValueError("invalid item")
         return item
 
@@ -973,6 +981,7 @@ class AttentionStore:
         self._known_procs: set[tuple[str, int]] = set()  # the same, per process
         self._left: dict[tuple[str, int], float] = {}  # (session, PID) -> when that process was seen to leave it
         self._starts: dict[int, str] = {}  # PID -> when that process began, while it runs
+        self._titles: dict[str, str] = {}  # session or thread -> its conversation's latest name, oldest first
         self._due: dict[str, float] = {}  # item ID -> when its answer at the Mac closes it
         self._due_exit: dict[str, float] = {}  # item ID -> when its session left ``waiting``
         self._refresh_lock = threading.Lock()
@@ -1279,7 +1288,7 @@ class AttentionStore:
                                 tool_name, tool_key, {k: v for k, v in (detail or {}).items() if v},
                                 pid, notice.get("entrypoint", ""), notice.get("agent_id", ""),
                                 notice.get("preview_key", "") if kind == "permission" else "",
-                                self._starts.get(pid, "")))
+                                self._starts.get(pid, ""), title=self._titles.get(session, "")))
 
     # --- processes ---------------------------------------------------------------
 
@@ -1369,7 +1378,8 @@ class AttentionStore:
                 or (notice.get("event") == "UserPromptSubmit" and not notice.get("pid")))):
             self.refresh(for_notice=True)
         with self._lock:
-            if self._apply(notice, publishes, launched):
+            renamed = self._note_title(notice)
+            if self._apply(notice, publishes, launched) or renamed:
                 self._commit()
             elif notice["event"] in ("UserPromptSubmit", "Stop"):
                 # The prompt's time: a turn ending with no Stop after a restart still opens its item.
@@ -1449,6 +1459,20 @@ class AttentionStore:
                     item.published = True
             if decided:
                 self._commit()
+
+    def _note_title(self, notice: dict) -> bool:
+        """Remember the conversation's name for its next items; whether an open item changed."""
+        session, title = notice["session_id"], notice.get("title", "")
+        if not title:
+            return False  # not named yet, or not said: an earlier name stands
+        self._titles.pop(session, None)
+        self._titles[session] = title
+        while len(self._titles) > MAX_TITLES:
+            del self._titles[next(iter(self._titles))]
+        stale = [i for i in self._items if i.session == session and i.title != title]
+        for item in stale:
+            item.title = title
+        return any(i.published for i in stale)
 
     def _apply(self, notice: dict, publishes: bool, launched: float | None = None) -> bool:
         """One notice; an item it makes due is held (``_held``) for ``_settle``.
@@ -3347,9 +3371,12 @@ class AttentionStore:
         raw = f"session\0{item.provider}\0{item.session}".encode("utf-8", "surrogatepass")
         return hmac.new(self._secret, raw, hashlib.sha256).hexdigest()[:32]
 
-    def _session_label(self, item: Item) -> str:
-        """The surface and a short tag from the opaque ``session_id``, never from
-        the session's own ID."""
+    def _session_label(self, item: Item, details: bool) -> str:
+        """The conversation's name while details are on; without one, the surface
+        and a short tag from the opaque ``session_id``, never from the session's
+        own ID."""
+        if details and item.title:
+            return item.title
         surface = "Codex" if item.provider == "codex" else SURFACES.get(item.entrypoint, "Claude Code")
         return clean_text(f"{surface} · {self.session_id(item)[:4]}", MAX_SESSION_LABEL)
 
@@ -3420,10 +3447,10 @@ class AttentionStore:
         for item in chosen if notices and not closes_only else []:
             label = folder_label(item.cwd)
             if label is None:
-                name = clean_text(Path(item.cwd).name, MAX_FOLDER_LABEL) if details else ""
+                name = clean_text(folder_name(item.cwd), MAX_FOLDER_LABEL) if details else ""
                 label = name or GENERIC_FOLDER_LABEL
             entry = {"id": item.id, "kind": item.kind, "provider": item.provider,
-                     "session_label": self._session_label(item), "session_id": self.session_id(item),
+                     "session_label": self._session_label(item, details), "session_id": self.session_id(item),
                      "folder_id": self.folder_id(item.cwd),
                      "folder_label": label, "created_at": _stamp(item.created_at), "actions": actions[item.id]}
             if item.job:
@@ -3513,6 +3540,30 @@ def read_problems(backup_root: Path) -> list[str]:
         return [p for p in problems if isinstance(p, str)] if isinstance(problems, list) else []
     except (OSError, ValueError):
         return []
+
+
+def folder_name(cwd: str) -> str:
+    """The folder's own name, or in a git worktree its repository's: Claude Code
+    and Codex name the worktrees they make at random."""
+    folder = Path(cwd)
+    for path in (folder, *folder.parents) if folder.is_absolute() else ():
+        link = path / ".git"
+        try:
+            if link.is_dir():
+                break
+            with open(link, encoding="utf-8") as handle:
+                target = handle.read(MAX_PATH + 16)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            break
+        # "gitdir: <repository>/.git/worktrees/<name>"; a submodule's says "modules".
+        git = Path(target.removeprefix("gitdir:").strip()).parent
+        if git.name == "worktrees":
+            git = git.parent
+            return (git.parent.name if git.name == ".git" else git.name.removesuffix(".git")) or folder.name
+        break
+    return folder.name
 
 
 def approved_folder_label(workspaces, cwd: str) -> str | None:

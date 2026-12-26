@@ -11,6 +11,12 @@ release workflow copies that section into the GitHub release, and
 opensoft.me/swap/changelog shows this file.
 -->
 
+## Unreleased
+
+### Improved
+
+- In OpenTag, your sessions show the conversation's name, as Claude Code or Codex shows it, instead of a code like "Terminal · 3f2a". A session in a git worktree shows its repository's name instead of the worktree's random one. Both need Send details on.
+
 ## 0.4.12 (2026-12-24)
 
 ### New

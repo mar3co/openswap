@@ -24,7 +24,7 @@ from openswap.settings import (
 from openswap.worker import ipc
 from openswap.worker.attention import (
     IDLE_READ_SECONDS, MAX_LAST_MESSAGES, SESSION_END_GRACE_SECONDS, AttentionStore, Item, NoticeError, SessionRecord,
-    Waiter, approved_folder_label, idle_seconds_from, read_records, validate_notice,
+    Waiter, approved_folder_label, folder_name, idle_seconds_from, read_records, validate_notice,
 )
 from openswap.worker.protocol import MAX_BODY, ProtocolError, attention_report
 from openswap.worker.refserver import ControlStore
@@ -3946,3 +3946,85 @@ def test_only_a_question_or_permission_waiting_for_its_reply_holds_off_a_worker_
     items._items.remove(prompt)
     items._items.append(Item("claude-prompt", "permission", "claude", SESSION, "/tmp", clock.now))
     assert not items.answering()  # its hook is gone, so no reply reaches it
+
+
+# --- conversation names ---------------------------------------------------------------
+
+
+def transcript(tmp_path, *lines, session=SESSION):
+    path = tmp_path / "projects" / "-app" / f"{session}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    return str(path)
+
+
+AI = {"type": "ai-title", "aiTitle": "Fix export button", "sessionId": SESSION}
+
+
+def test_an_item_carries_the_conversations_name_only_with_details(store, tmp_path):
+    items, _ = store
+    items.notice(hook("Stop", last_assistant_message="done", transcript_path=transcript(tmp_path, AI)))
+    items.notice(notification("idle_prompt"))
+    assert published(items)[0]["session_label"] == "Fix export button"
+    bare = items.report(notices=True, details=False, folder_label=lambda cwd: None)[0]["items"][0]
+    assert bare["session_label"].startswith("Claude Code · ")
+    again = AttentionStore(items.backup_root, clock=items.clock)
+    assert published(again)[0]["session_label"] == "Fix export button"
+
+
+def test_the_owners_name_wins_and_a_rename_reaches_open_items(store, tmp_path):
+    items, _ = store
+    items.notice(hook("Notification", notification_type="idle_prompt", transcript_path=transcript(tmp_path, AI)))
+    named = {"type": "custom-title", "customTitle": "Release\nprep", "sessionId": SESSION}
+    path = transcript(tmp_path, named, {**AI, "aiTitle": "Another title"},
+                      {"type": "user", "message": 'says "customTitle" and "aiTitle"'})
+    items.notice(permission(transcript_path=path))
+    assert [i.title for i in items._items] == ["Release prep"] * 2
+    items.notice(post(transcript_path=None))  # no name said: the earlier one stands
+    assert published(items)[0]["session_label"] == "Release prep"
+
+
+def test_a_name_kept_beside_the_transcript_counts(tmp_path):
+    path = transcript(tmp_path, AI)
+    beside = tmp_path / "projects" / "-app" / SESSION
+    beside.mkdir()
+    (beside / "custom-title.json").write_text('{"customTitle": "Mine"}')
+    assert attention.claude_title(path, SESSION) == "Mine"
+    (beside / "custom-title.json").write_text("[]")
+    assert attention.claude_title(path, SESSION) == "Fix export button"
+    assert attention.claude_title(str(tmp_path / "gone.jsonl"), "x") == attention.claude_title(None, "x") == ""
+
+
+def test_a_name_is_masked_and_cut_to_a_label(tmp_path):
+    secret = "sk-ant-api03-" + "A1b2" * 24
+    notice = hook("Stop", transcript_path=transcript(tmp_path, {**AI, "aiTitle": f"Use {secret} now"}))
+    assert secret[:20] not in notice["title"] and notice["title"].startswith("Use ")
+    assert len(hook("Stop", transcript_path=transcript(tmp_path, {**AI, "aiTitle": "x" * 500}))["title"]) == 100
+
+
+def test_a_codex_thread_carries_its_name(codex_store, tmp_path):
+    items, clock, _ = codex_store
+    home = tmp_path / "codex"
+    rollout = home / "sessions" / "2026" / "12" / "26" / "rollout.jsonl"
+    rollout.parent.mkdir(parents=True)
+    (home / "session_index.jsonl").write_text("".join(json.dumps(
+        {"id": i, "thread_name": n, "updated_at": "2026-12-26T06:25:30Z"}) + "\n"
+        for i, n in ((THREAD, "Old"), (THREAD, "Fix export button"), (SUBAGENT, "Other"))))
+    items.notice(codex_permission(transcript_path=str(rollout)))
+    wait(items, clock, 6)
+    assert published(items)[0]["session_label"] == "Fix export button"
+
+
+def test_a_worktree_shows_its_repositorys_name(tmp_path):
+    repo, tree = tmp_path / "shop", tmp_path / "worktrees" / "quirky-otter-3f"
+    (repo / ".git" / "worktrees" / "quirky-otter-3f").mkdir(parents=True)
+    (repo / "docs").mkdir()
+    (tree / "src").mkdir(parents=True)
+    (tree / ".git").write_text(f"gitdir: {repo}/.git/worktrees/quirky-otter-3f\n")
+    assert folder_name(str(tree)) == folder_name(str(tree / "src")) == "shop"
+    assert folder_name(str(repo / "docs")) == "docs" and folder_name(str(repo)) == "shop"
+    (tree / ".git").write_text(f"gitdir: {tmp_path}/bare.git/worktrees/x\n")
+    assert folder_name(str(tree)) == "bare"
+    (tree / ".git").write_text("gitdir: ../.git/modules/lib\n")
+    assert folder_name(str(tree)) == "quirky-otter-3f"
+    assert folder_name("") == ""

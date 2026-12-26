@@ -713,8 +713,11 @@ exactly these fields, and optionally `session_id` and `detail`:
   a multiple-choice question), `idle` (a session finished its turn and waits)
   or `finished` (a Codex turn ended).
 - `provider`: `claude` or `codex`.
-- `session_label`: 1–100 characters with no Unicode control characters,
-  naming the session without its content (for example `Terminal · 3f2a`).
+- `session_label`: 1–100 characters with no Unicode control characters: while
+  the owner sends details, the conversation's name (the one the owner gave it,
+  else the one Claude Code or Codex wrote for it, credentials masked);
+  otherwise, or while it has none, where it runs and a short tag (for example
+  `Terminal · 3f2a`), the tag always the first four characters of `session_id`.
 - `session_id` (optional; the reference worker always sends it): 1–64
   characters of ASCII letters, digits, `_` and `-`; an opaque per-Mac
   identifier of the session (an HMAC of the Claude session ID or Codex thread
@@ -724,8 +727,8 @@ exactly these fields, and optionally `session_id` and `detail`:
   per-Mac identifier of the session's folder (the reference client sends an
   HMAC of the path under a random per-Mac key), never a path.
 - `folder_label`: 1–100 characters with no Unicode control characters: an
-  approved Remote tasks folder's label, else the folder's own name when the
-  owner sends details, else `a session`.
+  approved Remote tasks folder's label, else the folder's own name (in a git
+  worktree, its repository's) when the owner sends details, else `a session`.
 - `created_at`: when the item opened, RFC 3339.
 - `actions`: the reply kinds the item accepts now, 0–8 unique strings of 1–64
   lowercase ASCII letters, digits, `_` and `-`: `allow` and `deny` (a
