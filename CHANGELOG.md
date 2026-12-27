@@ -11,7 +11,7 @@ release workflow copies that section into the GitHub release, and
 opensoft.me/swap/changelog shows this file.
 -->
 
-## 0.4.14 (2026-12-26)
+## 0.4.14 (2026-12-27)
 
 ### New
 
