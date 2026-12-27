@@ -224,7 +224,7 @@ SETTINGS_ROW_GAP = 6.0
 # Extra room above a section header that follows other rows.
 SETTINGS_SECTION_GAP = 10.0
 SETTINGS_POPUP_H = 24.0
-# Room left for a short label ("Web choice") beside a full-width popup.
+# Room left for a short label ("Also allow") beside a full-width popup.
 SETTINGS_WIDE_POPUP_LABEL_W = 92.0
 SETTINGS_BACK_W = 64.0
 SETTINGS_BACK_H = 22.0

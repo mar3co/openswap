@@ -433,6 +433,24 @@ before launch: the worker reconciles it `failed` with `unlaunched=true` and
 never substitutes another account. The resolved local account is recorded on
 the job when it starts and never changes for that run.
 
+### Whether assistants may choose
+
+A backend may keep a per-Mac switch for whether the owner's connected
+assistants can name the account of a job they ask for (off by default in
+OpenTag). A paired Mac reads and sets it for itself with one more optional
+operation, so the menu bar app can show the same switch:
+
+| Operation | Request fields | Success response |
+| --- | --- | --- |
+| `assistant_accounts` | none to read, or `enabled` (JSON boolean) to set | `enabled` (JSON boolean) |
+
+It carries no `worker_epoch`: it is the owner's setting, not the worker
+process's, and works while the worker is off. The backend keeps the only copy.
+A 404 (`unsupported_version` or `not_found`) means the backend has no such
+switch, and the app then shows none; the reference server is one of those. The
+switch never widens what the Mac allows: a job still names only an advertised
+account, and the Mac checks it again before launch.
+
 ## Optional readiness report (v1 extension)
 
 Without this extension a backend cannot know which research folders a Mac
@@ -1620,7 +1638,7 @@ default is refused unless `--clear-default` is passed. A pin saved before the
 allowlist existed becomes a one-entry allowlist on the next settings write.
 The list view shows the allowed accounts with their references and labels and
 marks the default. The changes take the same locks as pinning. The menu bar's
-**Web choice** popup, under **Account**, toggles each eligible account
+**Also allow** popup, under **Account**, toggles each eligible account
 (the default is shown checked and cannot be withdrawn there).
 
 After each registration, and whenever the allowlist, a label or the default
