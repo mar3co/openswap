@@ -155,7 +155,8 @@ def test_an_owners_own_pause_stays(root, pauses):
 
 
 @pytest.mark.parametrize("check, result", [
-    (FakeCheck(fail=("stop",)), {"outcome": "failed", "failed": ["stop"], "account_number": 1}),
+    (FakeCheck(fail=("stop",)), {"outcome": "failed", "failed": ["stop"], "account_number": 1,
+                                  "account_ref": IDENTITY}),
     (FakeCheck(error=CheckRefused("job_active", "a command")), {"outcome": "refused", "code": "job_active"}),
     (FakeCheck(error=live_setup._Stopped()), {"outcome": "stopped", "code": "stopped"}),
     (FakeCheck(error=RuntimeError("secret text")),
@@ -844,3 +845,67 @@ def test_the_task_limit_is_saved_from_settings(root, monkeypatch, saves, value, 
     status = _settings(app, "remote_tasks_limit", "read-only")
     assert cli.permission_override(root) == value
     assert status["diagnostic_notice"] == diagnostic
+
+
+FAILED = {"state": "done", "outcome": "failed", "failed": ["the account", "stop"], "account_number": 1,
+          "account_ref": IDENTITY, "resumed": True}
+
+
+def test_a_check_whose_tasks_never_started_says_why(root, pauses):
+    claude_cli.pin(root)
+
+    def check(errors):
+        made = FakeCheck(fail=("research_run", "stop"))
+
+        def make(*args):
+            inner = made(*args)
+            run = inner.run
+            inner.run = lambda: {**run(), "errors": errors}
+            return inner
+        return live_setup.check_accounts(root, [IDENTITY], make_check=make)
+
+    refused = "ProviderLaunchRefused: provider_unavailable"
+    assert check({"research job": f"{refused} (run_dir_not_fresh)"})["not_started"] == "run_dir_not_fresh"
+    assert check({"research job": refused})["not_started"] == "provider_unavailable"
+    # It started, so the failed tests are the news.
+    assert "not_started" not in check({"stop": refused})
+
+
+def test_the_failed_page_names_the_account_and_what_failed():
+    state = live_setup.LiveSetup(supported=True, accounts=(
+        live_setup.TaskAccount(IDENTITY, "claude", "1", "a@x.com", True, False),))
+    page = live_steps.failed_page(FAILED, state, was_ready=False)
+    assert page["title"] == "The check didn't pass"
+    assert page["body"] == "a@x.com didn't pass every test. Live tasks stay off."
+    assert page["rows"] == [{"kind": "summary", "items": [("The account", "didn't pass", False),
+                                                          ("Stop", "didn't pass", False)]}]
+    page = live_steps.failed_page({**FAILED, "not_started": "run_dir_not_fresh", "resumed": False}, state,
+                                  was_ready=True)
+    assert page["body"] == "No test task could start on a@x.com. Tasks keep running as before."
+    assert _notes(page) == ["Error: run_dir_not_fresh", live_steps.STILL_PAUSED]
+    page = live_steps.failed_page({**FAILED, "not_started": "provider_auth_unavailable"}, state, was_ready=False)
+    assert page["body"].startswith("a@x.com isn't signed in for tasks.")
+
+
+def test_try_again_runs_the_check_again_and_not_now_leaves_it_off(root, pauses, home):
+    claude_cli.pin(root)
+    live_cli.claude_prepare(root, IDENTITY, mode="default")
+    check = FakeRun(FAILED)
+    clicks = iter(["yes", "no"])
+
+    class Once(Clicks):
+        def pop(self, _index=0):
+            return next(clicks) if self.shown[-1]["title"] == live_steps.FAILED_TITLE else super().pop()
+
+    window = _drive(root, Once(), steps=_step(check, home=home, alone=True, runner=_signs_in(root)))
+    assert [page["title"] for page in window.shown].count(live_steps.FAILED_TITLE) == 2
+    assert check.made == [((IDENTITY,), False)] * 2 and not _live(root)
+
+
+def test_a_run_from_settings_ends_on_a_page_with_done(root, pauses, home):
+    claude_cli.pin(root)
+    live_cli.claude_prepare(root, IDENTITY, mode="default")
+    check = FakeRun({"state": "done", "outcome": "stopped", "resumed": True})
+    window = _drive(root, Clicks(), steps=_step(check, home=home, alone=True, runner=_signs_in(root)))
+    last = window.shown[-1]
+    assert last["primary"]["title"] == "Done" and last.get("leading") is None and last["skip"] is None

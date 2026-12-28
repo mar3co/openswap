@@ -370,6 +370,9 @@ class WindowPrompts(ThreadedPrompts):
         page = self._shown_page()
         if self.alone:
             page["progress"] = None
+            if self._showing is not None and self._showing["call"][0] == "hold":
+                # The run's last page: nothing to continue to, and one way out.
+                page.update(primary=_button("Done", ACTION_CONTINUE), leading=None)
         return page
 
     def _shown_page(self) -> dict:

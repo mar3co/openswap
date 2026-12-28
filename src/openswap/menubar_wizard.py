@@ -61,6 +61,8 @@ ACCOUNTS_SHOWN = 6  # account rows before "and N more", so the footer stays on s
 CHOICE_GAP = 6.0
 # Taller choice lists scroll, so the footer stays on screen with 20 accounts or 16+ folders.
 CHOICES_MAX_HEIGHT = 260.0
+# Short pages share one height, so the footer stays put from page to page.
+MIN_HEIGHT = 340.0
 
 
 class _WizardButton(_DialogButton):
@@ -136,6 +138,13 @@ class _Delegate(NSObject):
         return False
 
 
+def _shape(page):
+    """A page without what :meth:`SetupWizard._update` can change on screen."""
+    rows = [{"kind": "progress"} if row.get("kind") == "progress" else row for row in page.get("rows") or []]
+    # A page drawn busy has its buttons off, so only a busy one can follow it in place.
+    return {**page, "rows": rows, "busy": None}
+
+
 def _font(size, weight=NSFontWeightRegular):
     return NSFont.systemFontOfSize_weight_(size, weight)
 
@@ -173,12 +182,22 @@ class SetupWizard:
         if not self._placed:
             self._window.center()
             self._placed = True
+        if self._window.isVisible() and self._window.isKeyWindow():
+            return  # already in front: ordering it again would only flicker
         NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
         self._window.makeKeyAndOrderFront_(None)
 
     def render(self, page: dict) -> None:
-        """Redraw in place, keeping the window's top edge where it was."""
-        self.page = page
+        """Redraw in place, keeping the window's top edge where it was.
+
+        A page that only moves its progress on, or only waits for the next
+        one (``busy``), changes the views already there: building the page
+        again would flash.
+        """
+        last, self.page = self.page, page
+        if last is not None and _shape(last) == _shape(page) and (
+                page.get("busy") or not last.get("busy")) and self._update(page):
+            return
         window = self._window
         old_surface = window.contentView()
         old = getattr(old_surface, "choices_scroll", None)
@@ -187,6 +206,11 @@ class SetupWizard:
         surface, height = self._build(page)
         frame = window.frame()
         top = frame.origin.y + frame.size.height
+        # The new size and the new page reach the screen together: resized one after the
+        # other (or animated), the old page's footer shows in the middle of the new one.
+        content = window.frameRectForContentRect_(NSMakeRect(0, 0, WIDTH, height))
+        new = NSMakeRect(frame.origin.x, top - content.size.height, content.size.width, content.size.height)
+        window.setFrame_display_(new, False)
         window.setContentView_(surface)
         scroll = getattr(surface, "choices_scroll", None)
         old_key, old_height, offset = old_state
@@ -196,18 +220,38 @@ class SetupWizard:
             limit = max(0.0, document - scroll.contentSize().height)
             scroll.contentView().scrollToPoint_((0, limit if document > old_height else min(offset, limit)))
             scroll.reflectScrolledClipView_(scroll.contentView())
-        content = window.frameRectForContentRect_(NSMakeRect(0, 0, WIDTH, height))
-        new = NSMakeRect(frame.origin.x, top - content.size.height, content.size.width, content.size.height)
-        window.setFrame_display_animate_(new, True, self._placed and window.isVisible())
-        primary = getattr(surface, "primary", None)
+        self._set_default(None if page.get("busy") else getattr(surface, "primary", None))
         if page.get("busy"):
-            # Answered: the app is working until its next page, so nothing here acts twice;
-            # the leading button (Close Setup) still closes the window.
-            keep = (page.get("leading") or {}).get("action")
-            for view in _buttons(surface):
-                if keep is None or getattr(view, "wizard_action", None) != keep:
-                    view.setEnabled_(False)
-            primary = None
+            self._hold_buttons(surface, page)
+        window.displayIfNeeded()
+
+    def _update(self, page: dict) -> bool:
+        """Change the page on screen where it is; False when it has to be built again."""
+        surface = self._window.contentView()
+        for row in page.get("rows") or []:
+            if row.get("kind") == "progress":
+                label, bar = surface.progress_views
+                label.setStringValue_(row["label"])
+                if label.cell().cellSizeForBounds_(NSMakeRect(0, 0, CONTENT, 100000)).height > label.frame().size.height:
+                    return False
+                bar.setMaxValue_(float(max(1, row["total"])))
+                bar.setDoubleValue_(float(row["value"]))
+                bar.setAccessibilityLabel_(row["label"])
+        if page.get("busy"):
+            self._hold_buttons(surface, page)
+            self._set_default(None)
+        return True
+
+    def _hold_buttons(self, surface, page) -> None:
+        """Answered: the app is working until its next page, so nothing here acts twice;
+        the leading button (Close Setup) still closes the window."""
+        keep = (page.get("leading") or {}).get("action")
+        for view in _buttons(surface):
+            if keep is None or getattr(view, "wizard_action", None) != keep:
+                view.setEnabled_(False)
+
+    def _set_default(self, primary) -> None:
+        window = self._window
         if primary is not None:
             window.setDefaultButtonCell_(primary.cell())
             window.makeFirstResponder_(primary)
@@ -298,8 +342,11 @@ class SetupWizard:
     def _text(self, surface, text, y, *, size=13, weight=NSFontWeightRegular,
               color=None, x=PAD, width=CONTENT, spaced=False):
         field = _label(str(text), _font(size, weight), color or NSColor.labelColor(), width, spaced=spaced)
+        # Or the window selects its first line when no button has the focus.
+        field.setSelectable_(False)
         field.setFrameOrigin_((x, y))
         surface.addSubview_(field)
+        surface.last_text = field
         return field.frame().size.height
 
     def _build(self, page):
@@ -324,7 +371,7 @@ class SetupWizard:
             y += 18
             y += self._row(surface, row, y)
 
-        y += 32
+        y = max(y + 32, MIN_HEIGHT - 40 - BUTTON_H)
         surface.footer_y = y
         footer_y = y + 20
         # Right to left: the accent primary, a gray secondary, a text Skip.
@@ -397,6 +444,7 @@ class SetupWizard:
             bar.setDoubleValue_(float(row["value"]))
             bar.setAccessibilityLabel_(row["label"])
             surface.addSubview_(bar)
+            surface.progress_views = (surface.last_text, bar)
             return height + 8 + 16
         if kind == "features":
             top = y

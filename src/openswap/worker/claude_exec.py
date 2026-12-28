@@ -70,7 +70,9 @@ from openswap.worker.codex_exec import (
     classify_failure,
     publish_result,
 )
-from openswap.worker.containment import STDIN_FILE, ContainmentError, ensure_private_dir, write_private
+from openswap.worker.containment import (
+    SANDBOX_PROFILE_FILE, STDIN_FILE, ContainmentError, ensure_private_dir, write_private,
+)
 from openswap.worker.leases import LeaseStateError, stable_account_identity
 from openswap.worker.live import execution_mode, sessions_available
 from openswap.worker.models import SESSION_MODE, JobState, ResolvedWorkspace, SafeEventKind
@@ -87,7 +89,6 @@ from openswap.worker.permissions import (
 
 # The tools the ``read-only`` limit leaves (reading and web research).
 RESEARCH_TOOLS = CLAUDE_READ_ONLY_TOOLS
-SANDBOX_PROFILE_FILE = "claude.sb"
 # Claude Code's file store for the sign-in (used when the Keychain is unreachable).
 CREDENTIALS_FILE = ".credentials.json"
 # The Keychain's services: a job reaches none of them. ``trustd`` (certificate

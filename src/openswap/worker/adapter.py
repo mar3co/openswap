@@ -28,12 +28,14 @@ class ProviderLaunchRefused(RuntimeError):
 
     The runtime releases the account lease as unlaunched and fails the job with
     ``diagnostic_code`` (an allowlisted journal code). Any other exception from
-    ``start()`` leaves the launch uncertain.
+    ``start()`` leaves the launch uncertain. ``reason`` is the exact refusal
+    (a code, never a path or other text), for the live check's evidence.
     """
 
-    def __init__(self, diagnostic_code: str):
-        super().__init__(diagnostic_code)
+    def __init__(self, diagnostic_code: str, reason: str | None = None):
+        super().__init__(diagnostic_code if reason is None else f"{diagnostic_code} ({reason})")
         self.diagnostic_code = diagnostic_code
+        self.reason = reason
 
 
 class ProviderAdapter(Protocol):

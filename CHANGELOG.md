@@ -11,6 +11,17 @@ release workflow copies that section into the GitHub release, and
 opensoft.me/swap/changelog shows this file.
 -->
 
+## Unreleased
+
+### Fixed
+
+- Remote tasks can run on Claude accounts. Every Claude task was refused before it started, so the check for live tasks could never pass.
+- The setup window no longer flashes between steps, and its text keeps its size.
+
+### Improved
+
+- When the check for live tasks doesn't pass, the window says which account it was, why, and offers Try Again.
+
 ## 0.4.14 (2026-12-27)
 
 ### New

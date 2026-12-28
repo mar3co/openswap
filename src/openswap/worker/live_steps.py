@@ -66,6 +66,8 @@ STEP_WORDS = {
 
 SHARED = ("Scheduled kickoff linked your own Claude Code settings into this account, which tasks refuse. OpenSwap "
           "removes the links first. Your settings stay as they are.")
+FAILED_TITLE = "The check didn't pass"
+STILL_PAUSED = "New tasks are still paused: turn off Pause new tasks in Settings → Remote."
 _AGAIN = "Try again from Live tasks in Settings → Remote."
 # Refusals in words; the terminal's messages name commands.
 PROBLEMS = {
@@ -204,6 +206,33 @@ DOWNLOAD_PAGE = {
 }
 
 
+def failed_page(outcome: dict, state: LiveSetup, *, was_ready: bool) -> dict:
+    """What didn't pass, on which account, and a way to try again."""
+    name = next((account.name for account in state.accounts if account.ref == outcome.get("account_ref")),
+                "this account")
+    tasks = "Tasks keep running as before." if was_ready else "Live tasks stay off."
+    refusal = outcome.get("not_started")
+    if refusal:
+        body = (f"{name} isn't signed in for tasks. {tasks}" if refusal == "provider_auth_unavailable"
+                else f"No test task could start on {name}. {tasks}")
+        row = {"kind": "note", "text": f"Error: {refusal}", "tone": "muted"}
+    else:
+        body = f"{name} didn't pass every test. {tasks}"
+        row = {"kind": "summary", "items": [(f"{text[:1].upper()}{text[1:]}", "didn't pass", False)
+                                            for text in map(str, outcome.get("failed") or ("unknown",))]}
+    rows = [row]
+    if outcome.get("resumed") is False:
+        rows.append({"kind": "note", "text": STILL_PAUSED, "tone": "warning"})
+    return {
+        "title": FAILED_TITLE,
+        "body": body,
+        "rows": rows,
+        "primary": {"title": "Try Again", "action": ACTION_YES, "enabled": True},
+        "skip": {"title": "Not Now", "action": ACTION_NO},
+        "leading": None,
+    }
+
+
 def result_words(outcome: dict, *, was_ready: bool) -> tuple[bool, str]:
     """Whether live tasks are on now, and the result in words."""
     kind = outcome.get("outcome")
@@ -212,8 +241,7 @@ def result_words(outcome: dict, *, was_ready: bool) -> tuple[bool, str]:
         if outcome.get("sessions") is False:
             text += " Starting sessions from Slack didn't pass, so that stays off."
     elif kind == FAILED:
-        failed = ", ".join(str(name) for name in outcome.get("failed") or ()) or "unknown"
-        text = f"The check didn't pass ({failed})."
+        text = f"{FAILED_TITLE}."
     elif kind == STOPPED:
         text = "The check was stopped."
     else:
@@ -221,7 +249,7 @@ def result_words(outcome: dict, *, was_ready: bool) -> tuple[bool, str]:
     if kind != ON:
         text += " Tasks keep running as before." if was_ready else f" Live tasks stay off. {_AGAIN}"
     if outcome.get("resumed") is False:
-        text += " New tasks are still paused: turn off Pause new tasks in Settings → Remote."
+        text += f" {STILL_PAUSED}"
     return kind == ON, text
 
 
@@ -342,8 +370,8 @@ def run(root: Path, ui, *, again: bool = False, start=CheckRun, runner=SignInRun
     """
     root = Path(root)
     if live_setup.running(root):
-        _follow(root, ui, start(root), live_setup.read(root))
-        return
+        if not _follow(root, ui, start(root), live_setup.read(root)):
+            return
     live_setup.recover(root)
     live_setup.free_checked_accounts(root)
     state = live_setup.read(root, verify=True)
@@ -369,13 +397,23 @@ def run(root: Path, ui, *, again: bool = False, start=CheckRun, runner=SignInRun
         if not _prepare(root, ui, state, todo, runner, home):
             return
         state = live_setup.read(root, verify=True)
-    check = start(root, [account.ref for account in todo], repin=again and state.claude_update is not None)
-    try:
-        check.start()
-    except OSError:
-        ui.say(f"{printer.MARK_BAD} The check couldn't start. {_AGAIN}")
-        return
-    _follow(root, ui, check, state)
+    while True:
+        check = start(root, [account.ref for account in todo], repin=again and state.claude_update is not None)
+        try:
+            check.start()
+        except OSError:
+            ui.say(f"{printer.MARK_BAD} The check couldn't start. {_AGAIN}")
+            return
+        if not _follow(root, ui, check, state):
+            return
+        # An account that passed before the one that didn't is done.
+        state = live_setup.read(root, verify=True)
+        todo = state.to_check(again=again)
+        if not todo:
+            return
+        if not all(account.signed_in and not account.shared for account in todo):
+            run(root, ui, again=again, start=start, runner=runner, home=home)
+            return
 
 
 def _prepare(root: Path, ui, state: LiveSetup, todo, runner, home) -> bool:
@@ -414,17 +452,24 @@ def _prepare(root: Path, ui, state: LiveSetup, todo, runner, home) -> bool:
     return True
 
 
-def _follow(root: Path, ui, check, state: LiveSetup) -> None:
-    """Show the check until it ends. A closed window ends with a notification instead of a page."""
+def _follow(root: Path, ui, check, state: LiveSetup) -> bool:
+    """Show the check until it ends; True to try again after one that didn't pass.
+
+    A closed window ends with a notification instead of a page.
+    """
     with ui.working(progress_page(state, {}), on_stop=check.stop, background=True) as update:
         outcome = check.poll()
         while outcome.get("state") != "done":
             update(progress_page(state, outcome))
             time.sleep(POLL_SECONDS)
             outcome = check.poll()
-    on, text = result_words(outcome, was_ready=live_setup.read(root).ready)
+    was_ready = live_setup.read(root).ready
+    on, text = result_words(outcome, was_ready=was_ready)
     if ui.hidden:
         ui.notice = ("Live tasks are on" if on else "The check for live tasks ended", text)
         raise SetupClosed()
+    if outcome.get("outcome") == FAILED:
+        return ui.offer(failed_page(outcome, state, was_ready=was_ready)) is True
     if not on or outcome.get("sessions") is False or outcome.get("resumed") is False:
         ui.say(text if on else f"{printer.MARK_BAD} {text}")
+    return False

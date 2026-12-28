@@ -115,7 +115,7 @@ Settings-page strategies: **Most quota left** (`best`), **Burn weekly first** (`
 
 ## Live tasks
 
-Remote tasks run only on accounts that passed the live check ([worker protocol](worker-protocol.md#running-jobs-live-claude)). The setup window's fourth step and Settings → Remote → **Live tasks** (**Turn On…**, **Check Again…**, **Show…** while a check runs) are the same pages (`worker/live_steps.py`, no AppKit), the second without the other steps. They cover the accounts tasks may use (**Tasks use** and **Also allow**) and never add one.
+Remote tasks run only on accounts that passed the live check ([worker protocol](worker-protocol.md#running-jobs-live-claude)). The setup window's fourth step and Settings → Remote → **Live tasks** (**Turn On…**, **Check Again…**, **Show…** while a check runs) are the same pages (`worker/live_steps.py`, no AppKit), the second without the other steps. They cover the accounts tasks may use (**Tasks use** and **Also allow**) and never add one. A check that doesn't pass ends on **The check didn't pass** (`failed_page`): the account, the failed tests or, when its first task was refused before it started, only that refusal's code, with **Try Again** and **Not Now**.
 
 1. **Get Claude Code ready** lists the Claude Code version, each account as "signed in" or "signs in once, in your browser", and the safety check. When everything is ready its button is **Run Check**, otherwise **Continue**. **Not Now** changes nothing.
 2. An account whose OpenSwap profile has no permission choice yet gets one question per provider, **Choose what tasks may do**. The first choice is the narrowest one. "Same as my Claude Code" shows the rules it would copy.

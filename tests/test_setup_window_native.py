@@ -155,3 +155,42 @@ def test_the_check_shows_its_progress_and_can_be_stopped_or_closed():
     for button in [b for b in _buttons(surface) if b.title() in ("Stop Check", "Close")]:
         button.performClick_(None)
     assert sorted(actions) == ["hide", "stop"]
+
+
+def _checking(value, label="Step 3 of 10: running a short task", **extra):
+    return {**window_page(3, "offer", ({
+        "title": "Checking Claude Code", "skip": None, "primary": {"title": "Close", "action": "hide"},
+        "leading": {"title": "Stop Check", "action": "stop"},
+        "rows": [{"kind": "progress", "label": label, "value": value, "total": 10}]},), {}, []), **extra}
+
+
+def test_progress_and_a_busy_page_change_the_views_already_there():
+    wizard, surface, _actions = _drawn(_checking(2))
+    wizard.render(_checking(3, "Step 4 of 10: testing the folder limits"))
+    assert wizard.window().contentView() is surface
+    label, bar = surface.progress_views
+    assert (bar.doubleValue(), label.stringValue()) == (3, "Step 4 of 10: testing the folder limits")
+    wizard.render(_checking(3, "Step 4 of 10: testing the folder limits", busy=True))
+    assert wizard.window().contentView() is surface
+    assert [b.title() for b in _buttons(surface) if b.isEnabled()] == ["Stop Check"]
+    # Its buttons are off, so a page that can be answered again is built anew.
+    wizard.render(_checking(3, "Step 4 of 10: testing the folder limits"))
+    assert wizard.window().contentView() is not surface
+
+
+def test_text_keeps_its_font_and_is_never_selected():
+    page = window_page(3, "hold", (), {}, ["✗ The check was stopped. " + "Live tasks stay off. " * 6])
+    wizard, surface, _actions = _drawn(page)
+    fields = [f for f in surface.subviews() if isinstance(f, AppKit.NSTextField)]
+    assert not any(f.isSelectable() for f in fields)
+    title = next(f for f in fields if str(f.stringValue()) == page["title"])
+    assert title.font().pointSize() == 22
+    note = next(f for f in fields if str(f.stringValue()).startswith("✗"))
+    needed = note.cell().cellSizeForBounds_(AppKit.NSMakeRect(0, 0, note.frame().size.width, 100000)).height
+    assert needed <= note.frame().size.height
+
+
+def test_short_pages_share_one_height():
+    first, _surface, _actions = _drawn(window_page(0, "confirm", (guided_setup.WORKER_OFFER,), {}, []))
+    second, _surface, _actions = _drawn(window_page(3, "hold", (), {}, ["✗ Stopped."]))
+    assert first.window().frame().size.height == second.window().frame().size.height
