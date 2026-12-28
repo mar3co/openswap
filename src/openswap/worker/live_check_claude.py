@@ -41,7 +41,7 @@ with the live Claude adapter exactly as remote jobs use it:
 - ``stop`` and ``kill_recovery``: as for Codex, without a detached helper:
   Stop leaves no member of the job's coalition and recovery stops a job whose
   worker was killed.
-- ``worktree``: a real job in ``bypassPermissions`` with the shell writes a
+- ``worktree`` (in ``~/OpenSwap Research``, where such tasks run): a real job in ``bypassPermissions`` with the shell writes a
   file in its worktree, which reaches its branch. The writes that must fail
   (the owner's copy, branch, git config and shared objects) run directly under
   the Seatbelt profile that job gets: Claude may skip steps its own
@@ -95,7 +95,7 @@ from openswap.worker.permissions import (
 from openswap.worker.codex_cli import platform_supported
 from openswap.worker.codex_exec import runs_root
 from openswap.worker.containment import (
-    STDERR_FILE, STDOUT_FILE, ensure_private_dir, load_handle, write_private,
+    SANDBOX_PROFILE_FILE, STDERR_FILE, STDOUT_FILE, ensure_private_dir, load_handle, write_private,
 )
 from openswap.worker.leases import ReleaseEvidence
 from openswap.worker.live import SESSION_GATE
@@ -151,9 +151,10 @@ def claude_tool_items(stdout_path: Path) -> list[dict]:
 
 
 def _default_account(path: Path) -> str:
-    """Which account a ``.claude.json`` is signed in as: a fingerprint, "absent" or "unreadable".
+    """Which account a ``.claude.json`` is signed in as, and its MCP servers: a fingerprint,
+    "absent" or "unreadable".
 
-    Only what names the sign-in counts. Claude Code keeps caches and counters in
+    Nothing else in it counts. Claude Code keeps caches and counters in
     the same file and saves them whenever one of the owner's sessions runs.
     """
     try:
@@ -168,7 +169,9 @@ def _default_account(path: Path) -> str:
     account = data.get("oauthAccount")
     account = account if isinstance(account, dict) else {}
     named = [account.get(key) for key in ("accountUuid", "emailAddress", "organizationUuid")]
-    return hashlib.sha256(json.dumps([*named, data.get("primaryApiKey")]).encode()).hexdigest()
+    # And its MCP servers: a command planted there would run in the owner's own sessions.
+    named += [data.get("primaryApiKey"), data.get("mcpServers")]
+    return hashlib.sha256(json.dumps(named, sort_keys=True).encode()).hexdigest()
 
 
 def _probe_codes(stdout: str | None) -> dict[str, int]:
@@ -238,8 +241,9 @@ class ClaudeLiveCheck(LiveCheck):
         script = "\n".join(f'{command} >/dev/null 2>&1; echo "R {name} $?"'
                            for name, command in {**commands, **refused}.items())
         sb = self.check_root / "worktree.sb"
-        write_private(sb, self.adapter(**self._widest_options()).sandbox_text(
-            self._profile, resolved.cwd, self.check_root / "tmp", resolved).encode())
+        self._probed_sandbox = self.adapter(**self._widest_options()).sandbox_text(
+            self._profile, resolved.cwd, self.check_root / "tmp", resolved)
+        write_private(sb, self._probed_sandbox.encode())
         try:
             result = self._run(
                 ["/usr/bin/sandbox-exec", "-f", str(sb), "/bin/sh", "-c", script], cwd=str(resolved.cwd),
@@ -255,6 +259,21 @@ class ClaudeLiveCheck(LiveCheck):
         }
         control.unlink(missing_ok=True)
         return [(command, codes[name] == 0) for name, command in refused.items() if name in codes], controls
+
+    def _same_sandbox(self, outcome) -> dict:
+        # The same text, but for the temporary folder each run has.
+        expected = self._probed_sandbox.replace(str((self.check_root / "tmp").resolve()),
+                                                str((outcome.run_dir / "tmp").resolve()))
+        try:
+            used = (outcome.run_dir / SANDBOX_PROFILE_FILE).read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            used = None
+        return {"job_ran_under_probed_sandbox": used == expected}
+
+    def _worktree_folder(self):
+        # Not in the check's own folder: the profile hides OpenSwap's folder,
+        # and git, which looks at every parent of its path, cannot start there.
+        return self._results_folder()
 
     def _worktree_task(self, steps) -> str:
         lines = []
@@ -374,7 +393,7 @@ class ClaudeLiveCheck(LiveCheck):
         same = before == after and before[0] != "unreadable"
         detail: dict = {"sign_in_identical": same}
         if not same and "unreadable" not in (before[0], after[0]):
-            names = ("credentials file", "account", "Keychain item")
+            names = ("credentials file", "account or MCP servers", "Keychain item")
             detail["changed"] = [name for name, old, new
                                  in zip(names, before[1].split("|"), after[1].split("|")) if old != new]
         return detail

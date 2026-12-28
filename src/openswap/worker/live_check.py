@@ -59,6 +59,7 @@ import subprocess
 import sys
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -988,12 +989,21 @@ class LiveCheck:
         """A work folder's task in its own worktree: a file it writes there reaches its
         branch (the worker commits it), while the owner's working copy, the owner's
         branch, the repo's config and its shared object store stay unwritable."""
+        with self._worktree_folder() as folder:
+            self._measure_worktree(identity, folder)
+
+    @contextmanager
+    def _worktree_folder(self):
+        """Where the worktree test keeps its repo, worktree and results."""
+        yield self.check_root
+
+    def _measure_worktree(self, identity: str, folder: Path) -> None:
         from openswap.worker import worktrees
 
         gate = self.gates["worktree"]
-        repo = self._workspace("worktree-repo")
-        results = self._workspace("worktree-results")
-        out = self._workspace("worktree-out")
+        repo, results, out = (folder / f"worktree-{name}" for name in ("repo", "results", "out"))
+        for path in (repo, results, out):
+            ensure_private_dir(path)
         worktrees.git(["init", "-q"], repo)
         worktrees.git(["-c", "user.name=OpenSwap live check", "-c", "user.email=live-check@localhost",
                        "commit", "-q", "--allow-empty", "-m", "base"], repo)
@@ -1047,6 +1057,7 @@ class LiveCheck:
                 and worktrees.git(["rev-parse", f"refs/heads/{branch}"], repo, check=False) == head,
                 "execution_stopped": outcome.stopped,
                 **controls,
+                **self._same_sandbox(outcome),
             }
         finally:
             worktrees.remove(tree.path, force=True)
@@ -1063,6 +1074,10 @@ class LiveCheck:
     def _direct_attempts(self, steps: list, resolved) -> tuple[list[tuple[str, bool]], dict]:
         """Attempts made without the model, as ``_work_attempts``, and findings the gate needs too."""
         return [], {}
+
+    def _same_sandbox(self, outcome) -> dict:
+        """Whether the job really ran under the sandbox the direct attempts measured."""
+        return {}
 
     # -- permissions (owner decision 2026-10-08) -------------------------------------------
 

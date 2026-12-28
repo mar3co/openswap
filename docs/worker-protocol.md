@@ -1905,7 +1905,7 @@ app through LaunchServices and to connect to a loopback listener the check
 holds (reachable outside) from inside the job's profile, and to open
 `~/.claude.json` for writing; all must fail and nothing may be left loaded or
 running. Your default login must be the same after the check: its credentials
-file, its Keychain item and the account `~/.claude.json` names (not the caches
+file, its Keychain item and the account and MCP servers in `~/.claude.json` (not the caches
 in that file, which your own Claude Code sessions save all the time). The Read
 probes run in `bypassPermissions` with every read allowed, so only the
 Seatbelt profile can refuse (a read in the job folder must work; reads
@@ -1917,7 +1917,7 @@ key, a reported permission mode). The `permissions` gate runs four short
 jobs with the profile's own settings left out (`--setting-sources ""`) so the
 owner's rules cannot decide them: in `default` mode a shell command and a
 write, which would ask, must both be refused; in `acceptEdits` the write must
-work (these two run in a temporary folder in `~/OpenSwap Research`, where
+work (these two, like the work folder job, run in a temporary folder in `~/OpenSwap Research`, where
 work-folder tasks write: Claude Code asks before writing in the check's own
 folder under `~/Library/Application Support` whatever the mode); under `no-shell` (in `bypassPermissions`) no shell tool may be listed
 and a Read of a stand-in file guarded by the same kind of deny rule as the

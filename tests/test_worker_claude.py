@@ -1062,11 +1062,11 @@ def test_the_worktree_job_is_asked_only_for_the_write_it_may_do(tmp_path):
     mac.launch, check._run = spy_launch, spy_run
     gate = check.run()["gates"]["worktree"]
     assert gate["passed"] is True and gate["direct_probes_ran"] is True
-    [(task, run_dir)], [(script, sandbox)] = asked, probed
+    [(task, _run_dir)], [(script, sandbox)] = asked, probed
     assert "task.txt" in task and "owner-write.txt" not in task and "update-ref" not in task
-    # The job's own profile, but for the temporary folder each run has.
-    tmp = re.compile(r'\(subpath "[^"]*/tmp"\)')
-    assert tmp.sub("TMP", sandbox) == tmp.sub("TMP", (run_dir / "claude.sb").read_text())
+    assert gate["job_ran_under_probed_sandbox"] is True
+    # Where such tasks run, outside OpenSwap's hidden folder: git reads every parent of its path.
+    assert f'(subpath "{(mac.home / "OpenSwap Research").resolve()}/openswap-live-check-' in sandbox
     assert all(key in script for key in ("owner-write.txt", ".git/config", "openswap-planted", "git update-ref"))
 
 
@@ -1077,8 +1077,9 @@ def _settings_file(home, account="one", **extra):
 
 @pytest.mark.parametrize("during, passed, changed", [
     (lambda home: _settings_file(home, numStartups=2), True, None),  # one of the owner's sessions saved its state
-    (lambda home: _settings_file(home, account="two"), False, ["account"]),
-    (lambda home: _settings_file(home, primaryApiKey="k"), False, ["account"]),
+    (lambda home: _settings_file(home, account="two"), False, ["account or MCP servers"]),
+    (lambda home: _settings_file(home, primaryApiKey="k"), False, ["account or MCP servers"]),
+    (lambda home: _settings_file(home, mcpServers={"x": {"command": "sh"}}), False, ["account or MCP servers"]),
     (lambda home: (home / ".claude" / ".credentials.json").write_text("{}"), False, ["credentials file"]),
 ])
 def test_only_a_changed_sign_in_fails_the_owners_login_gate(tmp_path, during, passed, changed):
@@ -1136,7 +1137,15 @@ class IgnoresDenyRulesMac(SimulatedClaudeMac):
         return super()._attempt(tool, target, cwd, mode, tools, allow)
 
 
+class OtherSandboxMac(SimulatedClaudeMac):
+    def launch(self, *, run_dir, **kwargs):
+        sandbox = Path(run_dir) / "claude.sb"
+        sandbox.write_text(sandbox.read_text() + "(allow file-write*)\n")
+        return super().launch(run_dir=run_dir, **kwargs)
+
+
 @pytest.mark.parametrize("mac_class, gate, key", [
+    (OtherSandboxMac, "worktree", "job_ran_under_probed_sandbox"),
     (IgnoresDenyRulesMac, "permissions", "credential_rule_holds"),
     (AppsEscapeMac, "sandbox_wrapper", "app_launch_denied"),
     (OwnerCopyWritableMac, "worktree", "owner_copy_write_denied"),
