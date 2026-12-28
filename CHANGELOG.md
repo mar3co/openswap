@@ -11,6 +11,13 @@ release workflow copies that section into the GitHub release, and
 opensoft.me/swap/changelog shows this file.
 -->
 
+## Unreleased
+
+### Improved
+
+- Settings › Remote is shorter: the explanations under Sessions are now behind an ⓘ beside each switch. Hover over it or click it to read them. Warnings still show on their own.
+- On a small screen, Settings shows its scroll bar for a moment when you switch tabs and there is more below.
+
 ## 0.4.14 (2026-12-27)
 
 ### New
