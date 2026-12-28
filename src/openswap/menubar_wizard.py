@@ -62,7 +62,7 @@ CHOICE_GAP = 6.0
 # Taller choice lists scroll, so the footer stays on screen with 20 accounts or 16+ folders.
 CHOICES_MAX_HEIGHT = 260.0
 # Short pages share one height, so the footer stays put from page to page.
-MIN_HEIGHT = 340.0
+MIN_HEIGHT = 360.0
 
 
 class _WizardButton(_DialogButton):
