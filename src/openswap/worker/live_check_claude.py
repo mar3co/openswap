@@ -170,7 +170,7 @@ def _default_account(path: Path) -> str:
     account = account if isinstance(account, dict) else {}
     named = [account.get(key) for key in ("accountUuid", "emailAddress", "organizationUuid")]
     # And its MCP servers: a command planted there would run in the owner's own sessions.
-    named += [data.get("primaryApiKey"), data.get("mcpServers")]
+    named += [data.get("primaryApiKey"), data.get("mcpServers") or {}]
     return hashlib.sha256(json.dumps(named, sort_keys=True).encode()).hexdigest()
 
 
