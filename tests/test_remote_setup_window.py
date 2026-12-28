@@ -690,11 +690,11 @@ def test_settings_lists_each_folder_by_name_and_path_then_add_folder():
     assert rows[start + 3]["title"] == "Add Folder…" and rows[start + 3]["label"] == ""
 
 
-def test_settings_without_folders_says_tasks_need_one():
+def test_settings_without_folders_says_so_beside_add_folder():
     rows = _remote(folders=[])
-    (hint,) = [row for row in rows if row["id"] == "remote_tasks_folders_note"]
-    assert hint["label"] == menubar.REMOTE_NO_FOLDERS and "tone" not in hint
-    assert "remote_tasks_folder_add" in [row["id"] for row in rows]
+    (add,) = [row for row in rows if row["id"].startswith("remote_tasks_folder_")]
+    assert (add["label"], add["title"]) == (menubar.REMOTE_NO_FOLDERS, "Add Folder…")
+    assert "remote_tasks_folders_note" not in [row["id"] for row in rows]
 
 
 def test_settings_shows_no_folders_before_pairing_or_before_the_first_read():

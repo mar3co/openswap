@@ -738,7 +738,7 @@ TASK_LIMITS = {
     "read-only": "Read only",
 }
 
-REMOTE_NO_FOLDERS = "No folders yet. Tasks need at least one."
+REMOTE_NO_FOLDERS = "No folders yet"
 REMOTE_FOLDERS_UNREADABLE = "The folder list can't be read right now."
 REMOTE_SETUP_CHANGING_FOLDERS = "Setup is changing folders; finish or close that step first."
 # What fits beside Remove on one line of the Settings panel: the name, then the path.
@@ -799,13 +799,11 @@ def remote_folder_rows(worker_status: dict) -> list[dict]:
         })
     if unreadable:
         rows.append({**_remote_hint("remote_tasks_folders_note", REMOTE_FOLDERS_UNREADABLE), "tone": "warning"})
-    elif not folders:
-        rows.append(_remote_hint("remote_tasks_folders_note", REMOTE_NO_FOLDERS))
     rows.append({
         "kind": "button",
         "section": SETTINGS_SECTION_REMOTE,
         "id": "remote_tasks_folder_add",
-        "label": "",
+        "label": REMOTE_NO_FOLDERS if folders == [] else "",
         "title": "Add Folder…",
         "value": None,
         "disabled": busy,
@@ -819,7 +817,7 @@ def remote_folder_rows(worker_status: dict) -> list[dict]:
 
 
 REMOTE_ATTENTION_NEEDS_WORKER = "Notices are sent while the local worker is on."
-REMOTE_ATTENTION_AWAY = "Away means a minute with no keyboard or mouse input."
+REMOTE_ATTENTION_AWAY = "Away means a minute without using the keyboard or mouse."
 REMOTE_ATTENTION_UNREADABLE = ("OpenSwap can't read its settings file, so these switches show as off and sessions "
                                "send nothing new until it can.")
 REMOTE_ATTENTION_MISSING = ("Some session hooks run {program}, which is gone{more}; sessions skip them quietly. "
@@ -838,18 +836,41 @@ CODEX_HOOKS_STATUS = {
     "missing": "Codex: OpenSwap's hooks are missing; the worker adds them back.",
     "unknown": "Codex: OpenSwap can't tell whether Codex trusts its hooks.",
 }
-REMOTE_ASSISTANT_REPLIES = ("An assistant you connected in OpenTag, such as ChatGPT or Claude, can answer prompts "
-                            "and questions in this Mac's sessions.")
-REMOTE_SLACK_REPLIES = ("In Claude Code sessions you start from Slack, you can send messages and answer prompts there, "
-                        "including allowing commands.")
-REMOTE_REPLIES_WHERE = ("Replies reach Claude Desktop and terminal sessions started after you turn this on, "
-                        "not VS Code yet. ")
-REMOTE_REPLIES_HOW = REMOTE_REPLIES_WHERE + "Start Claude with {launcher} so typed replies arrive as your own message."
-REMOTE_ASSISTANT_REPLIES_HOW = REMOTE_REPLIES_WHERE + "Start Claude with {launcher} so an assistant's messages reach it."
+REMOTE_ASSISTANT_REPLIES = "Assistants you connected in OpenTag, such as ChatGPT, can answer this Mac's sessions."
+REMOTE_SLACK_REPLIES = ("Send messages, answer prompts and allow commands from Slack, in Claude Code sessions you "
+                        "start there.")
+REMOTE_REPLIES_WHERE = "Works in Claude Desktop and terminal sessions started after you turn this on, not VS Code yet."
+REMOTE_REPLIES_HOW = "Start Claude with {launcher} so typed replies arrive as your own message."
+REMOTE_ASSISTANT_REPLIES_HOW = "Start Claude with {launcher} so an assistant's messages reach it."
 REMOTE_CODEX_REPLIES = "Codex: run codex app-server daemon start, then start sessions with codex --remote unix://."
+# The switches with an ⓘ beside them, and the row each one opens.
+REMOTE_ATTENTION_HELP = {
+    "remote_attention_away": "remote_attention_away_help",
+    "remote_attention_replies": "remote_attention_replies_help",
+    "remote_attention_assistant_replies": "remote_attention_assistant_replies_help",
+    "remote_attention_slack_replies": "remote_attention_slack_replies_help",
+}
 
 
-def remote_attention_rows(worker_status: dict, *, enabled: bool) -> list[dict]:
+def _attention_help(row_id: str, switches: dict) -> str:
+    """What a Sessions switch's ⓘ says: one short sentence per line."""
+    if row_id == "remote_attention_away":
+        return REMOTE_ATTENTION_AWAY
+    if row_id == "remote_attention_slack_replies":
+        return REMOTE_SLACK_REPLIES
+    assistants = row_id == "remote_attention_assistant_replies"
+    lines = [REMOTE_ASSISTANT_REPLIES] if assistants else []
+    lines.append(REMOTE_REPLIES_WHERE)
+    launcher = switches.get("launcher")
+    if isinstance(launcher, str):
+        how = REMOTE_ASSISTANT_REPLIES_HOW if assistants else REMOTE_REPLIES_HOW
+        lines.append(how.format(launcher=launcher))
+    if switches.get("codex"):
+        lines.append(REMOTE_CODEX_REPLIES)
+    return "\n".join(lines)
+
+
+def remote_attention_rows(worker_status: dict, *, enabled: bool, expanded=()) -> list[dict]:
     """Settings › Remote › Sessions: the session attention switches (shown on a
     paired Mac, and on an unpaired one while notices are on so they can be turned off).
 
@@ -860,37 +881,32 @@ def remote_attention_rows(worker_status: dict, *, enabled: bool) -> list[dict]:
     ``missing``, programs the session hooks run that are gone, ``others``,
     another OpenSwap copy's hook launchers in the same files, and
     ``problems``, what keeps notices or replies from working. No rows until
-    it is known.
+    it is known. ``expanded`` holds the help rows opened with a switch's ⓘ;
+    only what needs attention shows without one.
     """
     switches = worker_status.get("attention")
     if not isinstance(switches, dict):
         return []
     notices = switches.get("notices") is True
-    away = switches.get("away", True) is True
-    rows = [
-        _section_row("group_remote_attention", "Sessions"),
-        {"kind": "toggle", "section": SETTINGS_SECTION_REMOTE, "id": "remote_attention_notices",
-         "label": "Tell me when a session needs me", "value": notices},
-        {"kind": "toggle", "section": SETTINGS_SECTION_REMOTE, "id": "remote_attention_away",
-         "label": "Only when I'm away from this Mac", "value": away, "disabled": not notices},
-        {"kind": "toggle", "section": SETTINGS_SECTION_REMOTE, "id": "remote_attention_details",
-         "label": "Send details", "value": switches.get("details") is True, "disabled": not notices},
-        {"kind": "toggle", "section": SETTINGS_SECTION_REMOTE, "id": "remote_attention_replies",
-         "label": "Allow replies from my phone and watch", "value": switches.get("replies") is True,
-         "disabled": not notices},
-        {"kind": "toggle", "section": SETTINGS_SECTION_REMOTE, "id": "remote_attention_assistant_replies",
-         "label": "Replies from assistants", "value": switches.get("assistant_replies") is True,
-         "disabled": not notices},
-    ]
-    if notices:
-        rows.append(_remote_hint("remote_attention_assistant_replies_help", REMOTE_ASSISTANT_REPLIES))
-    rows.append({"kind": "toggle", "section": SETTINGS_SECTION_REMOTE, "id": "remote_attention_slack_replies",
-                 "label": "Replies from Slack", "value": switches.get("slack_replies") is True,
-                 "disabled": not notices})
-    if notices:
-        rows.append(_remote_hint("remote_attention_slack_replies_help", REMOTE_SLACK_REPLIES))
-    if notices and away:
-        rows.append(_remote_hint("remote_attention_away_note", REMOTE_ATTENTION_AWAY))
+    rows = [_section_row("group_remote_attention", "Sessions")]
+    for row_id, label, value in (
+        ("remote_attention_notices", "Tell me when a session needs me", notices),
+        ("remote_attention_away", "Only when I'm away from this Mac", switches.get("away", True) is True),
+        ("remote_attention_details", "Send details", switches.get("details") is True),
+        ("remote_attention_replies", "Allow replies from my phone and watch", switches.get("replies") is True),
+        ("remote_attention_assistant_replies", "Replies from assistants", switches.get("assistant_replies") is True),
+        ("remote_attention_slack_replies", "Replies from Slack", switches.get("slack_replies") is True),
+    ):
+        row = {"kind": "toggle", "section": SETTINGS_SECTION_REMOTE, "id": row_id, "label": label, "value": value}
+        if row_id != "remote_attention_notices":
+            row["disabled"] = not notices
+        rows.append(row)
+        help_id = REMOTE_ATTENTION_HELP.get(row_id)
+        if help_id:
+            text = _attention_help(row_id, switches)
+            row["help"] = {"id": help_id, "text": text, "expanded": help_id in expanded}
+            if help_id in expanded:
+                rows.append(_remote_hint(help_id, text))
     if notices and not enabled:
         rows.append(_remote_hint("remote_attention_note", REMOTE_ATTENTION_NEEDS_WORKER))
     if switches.get("readable") is False:
@@ -908,15 +924,6 @@ def remote_attention_rows(worker_status: dict, *, enabled: bool) -> list[dict]:
     codex = CODEX_HOOKS_STATUS.get(switches.get("codex"))
     if notices and codex:
         rows.append(_remote_hint("remote_attention_codex", codex))
-    if notices and switches.get("codex") and (switches.get("replies") is True
-                                              or switches.get("assistant_replies") is True):
-        rows.append(_remote_hint("remote_attention_codex_replies", REMOTE_CODEX_REPLIES))
-    launcher = switches.get("launcher")
-    if notices and isinstance(launcher, str) and switches.get("replies") is True:
-        rows.append(_remote_hint("remote_attention_replies_note", REMOTE_REPLIES_HOW.format(launcher=launcher)))
-    elif notices and isinstance(launcher, str) and switches.get("assistant_replies") is True:
-        rows.append(_remote_hint("remote_attention_replies_note",
-                                 REMOTE_ASSISTANT_REPLIES_HOW.format(launcher=launcher)))
     return rows
 
 
@@ -1147,7 +1154,7 @@ def settings_page_rows(
         *(_task_limit_row(status) if worker_paired else []),
         *(remote_folder_rows(status) if worker_paired else []),
         # Also while unpaired with notices on, so they can still be turned off.
-        *(remote_attention_rows(status, enabled=worker_enabled)
+        *(remote_attention_rows(status, enabled=worker_enabled, expanded=expanded_sections or ())
           if worker_paired or (status.get("attention") or {}).get("notices") else []),
         *remote_status_rows(status, enabled=worker_enabled, paused=worker_paused, paired=worker_paired,
                             expanded="remote_tasks_details" in (expanded_sections or ())),

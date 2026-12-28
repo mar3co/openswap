@@ -101,3 +101,23 @@ def test_live_tasks_and_the_task_limit_are_drawn():
         assert any(isinstance(v, AppKit.NSButton) and str(v.title()) == "Check Again…" for v in descendants(root))
     finally:
         panel.close()
+
+
+def test_an_info_button_opens_its_switch_help_under_the_row():
+    panel = make_panel(attention={"notices": True, "slack_replies": True, "launcher": "openswap claude"})
+    try:
+        root = panel._controller.view()
+        before = root.frame().size.height
+        assert not any("allow commands from Slack" in text for text in _labels(root))
+        info = next(v for v in descendants(root) if isinstance(v, AppKit.NSButton)
+                    and v.accessibilityLabel() == "About Replies from Slack")
+        assert "allow commands from Slack" in info.toolTip()
+        info.performClick_(None)
+        root = panel._controller.view()
+        (help_text,) = [v for text, v in _labels(root).items() if "allow commands from Slack" in text]
+        needed = help_text.cell().cellSizeForBounds_(
+            AppKit.NSMakeRect(0, 0, help_text.frame().size.width, 1000)).height
+        assert needed <= help_text.frame().size.height + 0.5
+        assert root.frame().size.height > before or panel._settings_scroll is not None
+    finally:
+        panel.close()
