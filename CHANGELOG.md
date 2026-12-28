@@ -21,6 +21,8 @@ opensoft.me/swap/changelog shows this file.
 ### Improved
 
 - When the check for live tasks doesn't pass, the window says which account it was, why, and offers Try Again.
+- Settings › Remote is shorter: the explanations under Sessions are now behind an ⓘ beside each switch. Hover over it or click it to read them. Warnings still show on their own.
+- On a small screen, Settings shows its scroll bar for a moment when you switch tabs and there is more below.
 
 ## 0.4.14 (2026-12-27)
 

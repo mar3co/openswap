@@ -1222,6 +1222,7 @@ class MenuBarPanel:
         if self._popover is None:
             return
         self._reloads += 1
+        scroll_key = self._settings_scroll_key
         view = self._build()
         controller = _PanelController.alloc().init()
         controller.setView_(view)
@@ -1229,6 +1230,9 @@ class MenuBarPanel:
         self._popover.setContentSize_(view.frame().size)
         self._popover.setContentViewController_(controller)
         if self._popover.isShown():
+            if self._settings_scroll is not None and self._settings_scroll_key != scroll_key:
+                # Overlay scrollers stay hidden until used: show that this Settings tab goes on below.
+                self._settings_scroll.flashScrollers()
             self._focus_token_field()
             self._arm_auto_close()
 
@@ -1581,7 +1585,7 @@ class MenuBarPanel:
         if row_id in {"claude_desktop_update", "claude_desktop_cancel_update"}:
             self._desktop_profile_action("update" if row_id == "claude_desktop_update" else "cancel_update")
             return
-        if row_id in {"claude_desktop_help", "claude_desktop_archived", "chatgpt_help", "remote_tasks_details"}:
+        if row_id.endswith("_help") or row_id in {"claude_desktop_archived", "remote_tasks_details"}:
             if row_id in self._settings_disclosures:
                 self._settings_disclosures.remove(row_id)
             else:
@@ -2541,7 +2545,9 @@ class MenuBarPanel:
                 return max(38.0, label.cell().cellSizeForBounds_(label.frame()).height + 12)
             if kind == "group":
                 if row.get("style") == "hint":
-                    return 34.0 + 14.0 * max(0, int(row.get("lines") or 2) - 2)
+                    label = _label(row.get("label") or "", font_small, pal["muted"], NSMakeRect(0, 0, inner_w, 1000))
+                    _wrap(label)
+                    return float(int(label.cell().cellSizeForBounds_(label.frame()).height + 1)) + 6
                 return SETTINGS_GROUP_H + (SETTINGS_SECTION_GAP if _gap_above(row) else 0.0)
             if kind == "status":
                 return SETTINGS_TOGGLE_H
@@ -2642,6 +2648,16 @@ class MenuBarPanel:
                         NSMakeRect(PAD, y + 5, inner_w - 70, 20),
                     )
                 )
+                info = row.get("help")
+                if info:
+                    # The ⓘ right after the label: hover shows the help, a click opens it under the row.
+                    text_w = min(_measure_text(row["label"], font_body), inner_w - 70 - 26)
+                    button = self._add_icon_button(
+                        content, "info.circle", "ⓘ", NSMakeRect(PAD + text_w + 4, y + 2, 24, 24),
+                        lambda _s, rid=info["id"]: self._emit_setting(rid, None), info["text"], point_size=12,
+                    )
+                    button.setAccessibilityLabel_(f"About {row['label']}")
+                    button.setAccessibilityValue_("Expanded" if info["expanded"] else "Collapsed")
                 sw = self._alloc_switch(
                     bool(row.get("value")),
                     lambda _s, rid=row["id"]: self._emit_setting(rid, None),

@@ -1915,19 +1915,16 @@ def test_c10_settings_rows_say_what_codex_will_do():
     assert all(r["id"] != "remote_attention_codex" for r in rows)
 
 
-@pytest.mark.parametrize(("codex", "replies", "status_row", "replies_row"), [
-    (None, True, False, False),
-    ("trusted", True, False, True),
-    ("trusted", False, False, False),
-    ("review", True, True, True),
+@pytest.mark.parametrize(("codex", "status_row", "in_help"), [
+    (None, False, False), ("trusted", False, True), ("review", True, True),
 ])
-def test_codex_rows_show_only_when_codex_is_here_and_needs_something(codex, replies, status_row, replies_row):
-    from openswap.menubar_display import remote_attention_rows
+def test_codex_notes_show_only_when_codex_is_here_and_needs_something(codex, status_row, in_help):
+    from openswap.menubar_display import REMOTE_CODEX_REPLIES, remote_attention_rows
 
-    rows = remote_attention_rows({"attention": {"notices": True, "codex": codex, "assistant_replies": replies}},
-                                 enabled=True)
-    ids = {r["id"] for r in rows}
-    assert ("remote_attention_codex" in ids, "remote_attention_codex_replies" in ids) == (status_row, replies_row)
+    rows = remote_attention_rows({"attention": {"notices": True, "codex": codex, "replies": True}}, enabled=True)
+    assert ("remote_attention_codex" in {r["id"] for r in rows}) is status_row
+    replies = next(r for r in rows if r["id"] == "remote_attention_replies")
+    assert (REMOTE_CODEX_REPLIES in replies["help"]["text"]) is in_help
 
 
 def test_c11_entries_stay_byte_identical_across_updates_moves_and_builds(codex_home, monkeypatch):
@@ -2065,27 +2062,33 @@ def test_settings_rows_show_the_switches_on_a_paired_mac():
         ("remote_attention_slack_replies", False, True)]
     rows = remote_attention_rows({"attention": {"notices": True, "details": True}}, enabled=False)
     assert rows[-1]["id"] == "remote_attention_note"
-    help_row = next(r for r in rows if r["id"] == "remote_attention_assistant_replies_help")
-    assert rows.index(help_row) == 6 and help_row["label"] == (
-        "An assistant you connected in OpenTag, such as ChatGPT or Claude, can answer prompts and questions in this "
-        "Mac's sessions.")
-    slack_row = next(r for r in rows if r["id"] == "remote_attention_slack_replies_help")
-    assert rows.index(slack_row) == 8 and slack_row["label"] == (
-        "In Claude Code sessions you start from Slack, you can send messages and answer prompts there, including allowing "
-        "commands.")
-    rows = remote_attention_rows({"attention": {"notices": True, "details": True, "replies": True,
-                                                "launcher": "/Apps/O S.app/Contents/MacOS/OpenSwap claude"}},
-                                 enabled=True)
-    assert rows[-1]["id"] == "remote_attention_replies_note"
-    assert rows[-1]["label"] == (
-        "Replies reach Claude Desktop and terminal sessions started after you turn this on, not VS Code yet. Start "
-        "Claude with /Apps/O S.app/Contents/MacOS/OpenSwap claude so typed replies arrive as your own message.")
-    rows = remote_attention_rows({"attention": {"notices": True, "details": True, "assistant_replies": True,
-                                                "launcher": "openswap claude"}}, enabled=True)
-    assert rows[-1]["id"] == "remote_attention_replies_note"
-    assert rows[-1]["label"] == (
-        "Replies reach Claude Desktop and terminal sessions started after you turn this on, not VS Code yet. Start "
-        "Claude with openswap claude so an assistant's messages reach it.")
+
+
+def test_switch_explanations_stay_behind_their_info_button_until_opened():
+    from openswap.menubar_display import (
+        REMOTE_ASSISTANT_REPLIES, REMOTE_ATTENTION_HELP, REMOTE_CODEX_REPLIES, REMOTE_REPLIES_WHERE,
+        REMOTE_SLACK_REPLIES, remote_attention_rows,
+    )
+
+    status = {"attention": {"notices": True, "details": True, "replies": True, "assistant_replies": True,
+                            "slack_replies": True, "codex": "trusted", "launcher": "openswap claude"}}
+    rows = remote_attention_rows(status, enabled=True)
+    assert [r["kind"] for r in rows] == ["group"] + ["toggle"] * 6
+    texts = {r["id"]: r["help"]["text"] for r in rows if "help" in r}
+    assert set(texts) == set(REMOTE_ATTENTION_HELP)
+    assert texts["remote_attention_slack_replies"] == REMOTE_SLACK_REPLIES
+    assert texts["remote_attention_replies"].split("\n") == [
+        REMOTE_REPLIES_WHERE, "Start Claude with openswap claude so typed replies arrive as your own message.",
+        REMOTE_CODEX_REPLIES]
+    assert texts["remote_attention_assistant_replies"].split("\n") == [
+        REMOTE_ASSISTANT_REPLIES, REMOTE_REPLIES_WHERE,
+        "Start Claude with openswap claude so an assistant's messages reach it.", REMOTE_CODEX_REPLIES]
+    for row_id, help_id in REMOTE_ATTENTION_HELP.items():
+        opened = remote_attention_rows(status, enabled=True, expanded={help_id})
+        ids = [r["id"] for r in opened]
+        assert len(opened) == len(rows) + 1 and ids.index(help_id) == ids.index(row_id) + 1
+        assert opened[ids.index(help_id)]["label"] == texts[row_id]
+        assert opened[ids.index(row_id)]["help"]["expanded"] is True
 
 
 @pytest.mark.parametrize(("on_path", "launcher"), [
@@ -3921,11 +3924,8 @@ def test_away_settings_row_follows_the_notices_switch_and_explains_the_wait():
     assert [r["id"] for r in rows[1:3]] == ["remote_attention_notices", "remote_attention_away"]
     assert (rows[2]["label"], rows[2]["value"], rows[2]["disabled"]) == (
         "Only when I'm away from this Mac", True, False)
-    assert {"id": "remote_attention_away_note", "label": REMOTE_ATTENTION_AWAY}.items() <= next(
-        r for r in rows if r["id"] == "remote_attention_away_note").items()
-    for switches in ({"notices": True, "away": False}, {"notices": False, "away": True}):
-        rows = remote_attention_rows({"attention": switches}, enabled=True)
-        assert not any(r["id"] == "remote_attention_away_note" for r in rows)
+    assert rows[2]["help"] == {"id": "remote_attention_away_help", "text": REMOTE_ATTENTION_AWAY, "expanded": False}
+    rows = remote_attention_rows({"attention": {"notices": False, "away": True}}, enabled=True)
     assert rows[2]["disabled"] is True
 
 
