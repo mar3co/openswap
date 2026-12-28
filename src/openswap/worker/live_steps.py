@@ -363,16 +363,20 @@ def _sign_in(root: Path, ui, account, choice, runner: SignInRunner) -> None:
 # -- the step ------------------------------------------------------------------------------
 
 
-def run(root: Path, ui, *, again: bool = False, start=CheckRun, runner=SignInRunner, home: Path | None = None) -> None:
+def run(root: Path, ui, *, again: bool = False, paused: bool = False, start=CheckRun, runner=SignInRunner,
+        home: Path | None = None) -> None:
     """Turn live tasks on for every account tasks may use. Silent when they already are.
 
     ``again`` (Settings' Check Again…): run the check on accounts that passed
-    too, on the Claude Code installed now when it changed.
+    too, on the Claude Code installed now when it changed. ``paused``: a check
+    before this left new tasks paused (see ``_follow``).
     """
     root = Path(root)
     if live_setup.running(root):
-        if _follow(root, ui, start(root), live_setup.read(root)) is None:
+        failed = _follow(root, ui, start(root), live_setup.read(root), paused=paused)
+        if failed is None:
             return
+        paused = failed.get("resumed") is False
         again = True  # asked for, also when every account passed an earlier check
     live_setup.recover(root)
     live_setup.free_checked_accounts(root)
@@ -399,7 +403,6 @@ def run(root: Path, ui, *, again: bool = False, start=CheckRun, runner=SignInRun
         if not _prepare(root, ui, state, todo, runner, home):
             return
         state = live_setup.read(root, verify=True)
-    paused = False
     while True:
         check = start(root, [account.ref for account in todo], repin=again and state.claude_update is not None)
         try:
@@ -417,7 +420,7 @@ def run(root: Path, ui, *, again: bool = False, start=CheckRun, runner=SignInRun
         if not todo:
             return
         if not all(account.signed_in and not account.shared for account in todo):
-            run(root, ui, again=again, start=start, runner=runner, home=home)
+            run(root, ui, again=again, paused=paused, start=start, runner=runner, home=home)
             return
 
 

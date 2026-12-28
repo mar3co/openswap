@@ -918,6 +918,24 @@ def test_try_again_keeps_saying_that_new_tasks_are_paused(root, pauses, home):
     assert [live_steps.STILL_PAUSED in _notes(page) for page in failed] == [True, True]
 
 
+def test_try_again_after_a_followed_check_keeps_saying_that_new_tasks_are_paused(root, pauses, home, monkeypatch):
+    claude_cli.pin(root)
+    live_cli.claude_prepare(root, IDENTITY, mode="default")
+    update_worker_settings(root, paused=True)
+    running = iter([True])
+    monkeypatch.setattr(live_setup, "running", lambda _root: next(running, False))
+    check = FakeRun({**FAILED, "resumed": False}, FAILED)
+    clicks = iter(["yes", "no"])
+
+    class Once(Clicks):
+        def pop(self, _index=0):
+            return next(clicks) if self.shown[-1]["title"] == live_steps.FAILED_TITLE else super().pop()
+
+    window = _drive(root, Once(), steps=_step(check, home=home, alone=True, runner=_signs_in(root)))
+    failed = [page for page in window.shown if page["title"] == live_steps.FAILED_TITLE]
+    assert [live_steps.STILL_PAUSED in _notes(page) for page in failed] == [True, True]
+
+
 def test_only_the_last_page_of_a_run_from_settings_says_done(root, pauses, home):
     claude_cli.pin(root)
     live_cli.claude_prepare(root, IDENTITY, mode="default")
