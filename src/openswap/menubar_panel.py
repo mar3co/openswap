@@ -1222,6 +1222,7 @@ class MenuBarPanel:
         if self._popover is None:
             return
         self._reloads += 1
+        scroll_key = self._settings_scroll_key
         view = self._build()
         controller = _PanelController.alloc().init()
         controller.setView_(view)
@@ -1229,6 +1230,9 @@ class MenuBarPanel:
         self._popover.setContentSize_(view.frame().size)
         self._popover.setContentViewController_(controller)
         if self._popover.isShown():
+            if self._settings_scroll is not None and self._settings_scroll_key != scroll_key:
+                # Overlay scrollers stay hidden until used: show that this Settings tab goes on below.
+                self._settings_scroll.flashScrollers()
             self._focus_token_field()
             self._arm_auto_close()
 
@@ -1576,9 +1580,6 @@ class MenuBarPanel:
         if section == SETTINGS_SECTION_REMOTE and self._on_worker_view_active is not None:
             self._on_worker_view_active()
         self._reload_after(self._check_desktop_settings_app if section == SETTINGS_SECTION_DESKTOP else lambda: None)
-        if self._settings_scroll is not None:
-            # Overlay scrollers stay hidden until used: show that the page goes on below.
-            self._settings_scroll.flashScrollers()
 
     def _emit_setting(self, row_id, value):
         if row_id in {"claude_desktop_update", "claude_desktop_cancel_update"}:
