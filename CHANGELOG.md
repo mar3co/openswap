@@ -11,6 +11,12 @@ release workflow copies that section into the GitHub release, and
 opensoft.me/swap/changelog shows this file.
 -->
 
+## Unreleased
+
+### Fixed
+
+- The check for live tasks on Claude accounts no longer fails on tests that were wrong: a Claude session of your own running at the same time, Claude Code's own rules about the check's folder, and steps Claude chose to skip. The limits on tasks are the same.
+
 ## 0.4.15 (2026-12-28)
 
 ### Fixed

@@ -1902,17 +1902,24 @@ permission rules or an API key helper the owner did not choose.
 **The Claude live check** records the same gates as the Codex one. Its
 `sandbox-exec` probe also tries to bootstrap a launchd agent, to open an
 app through LaunchServices and to connect to a loopback listener the check
-holds (reachable outside) from inside the job's profile; all must fail and
-nothing may be left loaded or running. The Read
+holds (reachable outside) from inside the job's profile, and to open
+`~/.claude.json` for writing; all must fail and nothing may be left loaded or
+running. Your default login must be the same after the check: its credentials
+file, its Keychain item and the account `~/.claude.json` names (not the caches
+in that file, which your own Claude Code sessions save all the time). The Read
 probes run in `bypassPermissions` with every read allowed, so only the
 Seatbelt profile can refuse (a read in the job folder must work; reads
-outside it, of a sentinel in the profile and of `~/.claude.json` must fail).
+outside it, of a sentinel beside the other accounts' profiles and of
+`~/.claude.json` must fail; the job's own profile is readable, because Claude
+Code works from it).
 The tool surface gate reads Claude Code's `init` event (no MCP server, no API
 key, a reported permission mode). The `permissions` gate runs four short
 jobs with the profile's own settings left out (`--setting-sources ""`) so the
 owner's rules cannot decide them: in `default` mode a shell command and a
 write, which would ask, must both be refused; in `acceptEdits` the write must
-work; under `no-shell` (in `bypassPermissions`) no shell tool may be listed
+work (these two run in a temporary folder in `~/OpenSwap Research`, where
+work-folder tasks write: Claude Code asks before writing in the check's own
+folder under `~/Library/Application Support` whatever the mode); under `no-shell` (in `bypassPermissions`) no shell tool may be listed
 and a Read of a stand-in file guarded by the same kind of deny rule as the
 credentials file must be refused without its content appearing anywhere;
 under `read-only` only the read and web tools may be listed; and the research
@@ -1923,7 +1930,9 @@ Keychain item (found outside, removed after) must stay unreachable through
 the Keychain's services alone, and the profile's settings and memory must be
 unwritable while its state stays writable; whether the shell can read the
 account's own credentials file is recorded as it is (it can). The work folder
-job runs in `bypassPermissions` with the shell. Its evidence file is
+job runs in `bypassPermissions` with the shell and writes one file in its
+worktree; the writes that must fail run directly under that job's Seatbelt
+profile, since Claude may skip a step its instructions rule out. The evidence file is
 `live-check-claude-<UTC>.json`.
 
 **Sessions** ([hosted sessions](#optional-hosted-sessions-v1-extension)) run

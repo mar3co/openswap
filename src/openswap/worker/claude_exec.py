@@ -580,16 +580,21 @@ class ClaudeCodeAdapter(CodexExecAdapter):
             return "live_adapter_disabled"
         return None
 
+    def sandbox_text(self, profile: Path, output_root: Path, run_tmp: Path, workspace: ResolvedWorkspace) -> str:
+        """The Seatbelt profile a job in ``workspace`` runs under."""
+        return seatbelt_profile(
+            output_root=output_root.resolve(), profile=profile.resolve(), run_tmp=run_tmp.resolve(),
+            home=self._home.resolve(), backup_root=self.backup_root.resolve(),
+            readonly_sources=tuple(Path(p).resolve() for p in workspace.readonly_sources),
+            write_paths=tuple(Path(p).resolve() for p in workspace.write_paths),
+            read_paths=tuple(Path(p).resolve() for p in workspace.read_paths),
+        )
+
     def _command(self, pinned, profile: Path, output_root: Path, run_dir: Path,
                  workspace: ResolvedWorkspace, *, session: bool = False) -> tuple[list[str], dict[str, str]]:
         sources = tuple(Path(p).resolve() for p in workspace.readonly_sources)
         try:
-            text = seatbelt_profile(
-                output_root=output_root.resolve(), profile=profile.resolve(), run_tmp=(run_dir / "tmp").resolve(),
-                home=self._home.resolve(), backup_root=self.backup_root.resolve(), readonly_sources=sources,
-                write_paths=tuple(Path(p).resolve() for p in workspace.write_paths),
-                read_paths=tuple(Path(p).resolve() for p in workspace.read_paths),
-            )
+            text = self.sandbox_text(profile, output_root, run_dir / "tmp", workspace)
             sb = run_dir / SANDBOX_PROFILE_FILE
             write_private(sb, text.encode("utf-8"))
             ensure_no_keychain_tool()
