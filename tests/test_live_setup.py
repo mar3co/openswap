@@ -902,10 +902,41 @@ def test_try_again_runs_the_check_again_and_not_now_leaves_it_off(root, pauses, 
     assert check.made == [((IDENTITY,), False)] * 2 and not _live(root)
 
 
-def test_a_run_from_settings_ends_on_a_page_with_done(root, pauses, home):
+def test_try_again_keeps_saying_that_new_tasks_are_paused(root, pauses, home):
     claude_cli.pin(root)
     live_cli.claude_prepare(root, IDENTITY, mode="default")
-    check = FakeRun({"state": "done", "outcome": "stopped", "resumed": True})
-    window = _drive(root, Clicks(), steps=_step(check, home=home, alone=True, runner=_signs_in(root)))
-    last = window.shown[-1]
-    assert last["primary"]["title"] == "Done" and last.get("leading") is None and last["skip"] is None
+    update_worker_settings(root, paused=True)
+    check = FakeRun({**FAILED, "resumed": False}, FAILED)
+    clicks = iter(["yes", "no"])
+
+    class Once(Clicks):
+        def pop(self, _index=0):
+            return next(clicks) if self.shown[-1]["title"] == live_steps.FAILED_TITLE else super().pop()
+
+    window = _drive(root, Once(), steps=_step(check, home=home, alone=True, runner=_signs_in(root)))
+    failed = [page for page in window.shown if page["title"] == live_steps.FAILED_TITLE]
+    assert [live_steps.STILL_PAUSED in _notes(page) for page in failed] == [True, True]
+
+
+def test_only_the_last_page_of_a_run_from_settings_says_done(root, pauses, home):
+    claude_cli.pin(root)
+    live_cli.claude_prepare(root, IDENTITY, mode="default")
+    stopped = {"state": "done", "outcome": "stopped", "resumed": True}
+
+    def drive(steps):
+        def run(root, ui):
+            ui.alone = True
+            steps(root, ui)
+        return _drive(root, Clicks(), steps=run).shown
+
+    # A summary page follows...
+    pages = drive(_step(FakeRun(stopped), home=home, alone=True, runner=_signs_in(root)))
+    held = next(page for page in pages if any("was stopped" in note for note in _notes(page)))
+    assert held["primary"]["title"] == "Continue" and held["leading"]["title"] == "Close Setup"
+    # ...or nothing does.
+
+    def step_only(root, ui):
+        ui.section(guided_setup.WINDOW_STEPS[3][1])
+        live_steps.run(root, ui, again=True, start=FakeRun(stopped), runner=_signs_in(root), home=home)
+    last = drive(step_only)[-1]
+    assert last["primary"]["title"] == "Done" and last["leading"] is None and last["skip"] is None

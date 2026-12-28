@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 from openswap import printer
+from openswap.settings import load_worker_settings
 from openswap.worker import claude_cli, codex_cli, live_cli, live_setup
 from openswap.worker.accounts import AccountPinError
 from openswap.worker.guided_setup import SetupClosed
@@ -370,8 +371,9 @@ def run(root: Path, ui, *, again: bool = False, start=CheckRun, runner=SignInRun
     """
     root = Path(root)
     if live_setup.running(root):
-        if not _follow(root, ui, start(root), live_setup.read(root)):
+        if _follow(root, ui, start(root), live_setup.read(root)) is None:
             return
+        again = True  # asked for, also when every account passed an earlier check
     live_setup.recover(root)
     live_setup.free_checked_accounts(root)
     state = live_setup.read(root, verify=True)
@@ -397,6 +399,7 @@ def run(root: Path, ui, *, again: bool = False, start=CheckRun, runner=SignInRun
         if not _prepare(root, ui, state, todo, runner, home):
             return
         state = live_setup.read(root, verify=True)
+    paused = False
     while True:
         check = start(root, [account.ref for account in todo], repin=again and state.claude_update is not None)
         try:
@@ -404,8 +407,10 @@ def run(root: Path, ui, *, again: bool = False, start=CheckRun, runner=SignInRun
         except OSError:
             ui.say(f"{printer.MARK_BAD} The check couldn't start. {_AGAIN}")
             return
-        if not _follow(root, ui, check, state):
+        failed = _follow(root, ui, check, state, paused=paused)
+        if failed is None:
             return
+        paused = failed.get("resumed") is False
         # An account that passed before the one that didn't is done.
         state = live_setup.read(root, verify=True)
         todo = state.to_check(again=again)
@@ -452,10 +457,12 @@ def _prepare(root: Path, ui, state: LiveSetup, todo, runner, home) -> bool:
     return True
 
 
-def _follow(root: Path, ui, check, state: LiveSetup) -> bool:
-    """Show the check until it ends; True to try again after one that didn't pass.
+def _follow(root: Path, ui, check, state: LiveSetup, *, paused: bool = False) -> dict | None:
+    """Show the check until it ends; its outcome to try again after one that didn't pass, else None.
 
-    A closed window ends with a notification instead of a page.
+    A closed window ends with a notification instead of a page. ``paused``: the
+    check before this one left new tasks paused, which this one takes for the
+    owner's own pause and so doesn't report.
     """
     with ui.working(progress_page(state, {}), on_stop=check.stop, background=True) as update:
         outcome = check.poll()
@@ -463,13 +470,15 @@ def _follow(root: Path, ui, check, state: LiveSetup) -> bool:
             update(progress_page(state, outcome))
             time.sleep(POLL_SECONDS)
             outcome = check.poll()
+    if paused and load_worker_settings(root).paused:
+        outcome = {**outcome, "resumed": False}
     was_ready = live_setup.read(root).ready
     on, text = result_words(outcome, was_ready=was_ready)
     if ui.hidden:
         ui.notice = ("Live tasks are on" if on else "The check for live tasks ended", text)
         raise SetupClosed()
     if outcome.get("outcome") == FAILED:
-        return ui.offer(failed_page(outcome, state, was_ready=was_ready)) is True
+        return outcome if ui.offer(failed_page(outcome, state, was_ready=was_ready)) else None
     if not on or outcome.get("sessions") is False or outcome.get("resumed") is False:
         ui.say(text if on else f"{printer.MARK_BAD} {text}")
-    return False
+    return None

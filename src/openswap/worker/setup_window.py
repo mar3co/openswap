@@ -212,6 +212,7 @@ class WindowPrompts(ThreadedPrompts):
         self._closed = False
         self._failed = False
         self._paged = False
+        self._ending = False
         self.folders_locked = False
         self._showing: dict | None = None
         self._view: dict = {}
@@ -293,6 +294,7 @@ class WindowPrompts(ThreadedPrompts):
         if self._step is None or self._failed:
             super().flush()
             return
+        self._ending = True
         try:
             self._hold(always=True)
         except SetupClosed:
@@ -370,7 +372,7 @@ class WindowPrompts(ThreadedPrompts):
         page = self._shown_page()
         if self.alone:
             page["progress"] = None
-            if self._showing is not None and self._showing["call"][0] == "hold":
+            if self._ending and self._showing is not None:
                 # The run's last page: nothing to continue to, and one way out.
                 page.update(primary=_button("Done", ACTION_CONTINUE), leading=None)
         return page

@@ -203,7 +203,11 @@ class SetupWizard:
         old = getattr(old_surface, "choices_scroll", None)
         old_state = (getattr(old_surface, "choices_key", None), getattr(old_surface, "choices_height", 0.0),
                      old.contentView().bounds().origin.y if old else 0.0)
-        surface, height = self._build(page)
+        try:
+            surface, height = self._build(page)
+        except Exception:
+            self.page = None  # not what the window shows, so nothing may update it in place
+            raise
         frame = window.frame()
         top = frame.origin.y + frame.size.height
         # The new size and the new page reach the screen together: resized one after the
