@@ -89,8 +89,8 @@ def factory(backup_root):
     duplicate = runtime.submit(submission)
     if first.job_id != duplicate.job_id:
         raise RuntimeError("idempotent submission did not return the existing job")
-    record("job", first.job_id)
     record("duplicate_job", duplicate.job_id)
+    record("job", first.job_id)  # last: the test waits for this one
     return runtime
 
 raise SystemExit(run_worker(root, runtime_factory=factory))

@@ -215,6 +215,11 @@ class _DialogInputCell(NSTextFieldCell):
 
 def _label(text, font, color, width, *, spaced=False):
     field = NSTextField.wrappingLabelWithString_(text)
+    # A selected label is drawn again with the field's own font and color: without
+    # these a title shrinks to body text and a small note no longer fits its height.
+    field.setAllowsEditingTextAttributes_(True)
+    field.setFont_(font)
+    field.setTextColor_(color)
     style = NSMutableParagraphStyle.alloc().init()
     style.setLineBreakMode_(NSLineBreakByWordWrapping)
     if spaced:

@@ -439,6 +439,39 @@ def test_a_run_directory_with_wrapper_state_is_refused(tmp_path, stale):
     assert not any(call[0] == "bootstrap" for call in launchd.calls)
 
 
+def test_a_private_sandbox_rules_file_and_tmp_do_not_stop_a_launch(tmp_path):
+    containment, procs, launchd = make(tmp_path)
+    root = private_dir(tmp_path)
+    run_dir = root / ("a" * 32)
+    (run_dir / "tmp").mkdir(parents=True)
+    run_dir.chmod(0o700)
+    c.write_private(run_dir / c.SANDBOX_PROFILE_FILE, b"(version 1)")
+    assert launch(containment, root).released is True
+
+
+@pytest.mark.parametrize("kind", ["link", "hard link", "directory", "readable by others"])
+def test_an_unsafe_sandbox_rules_file_is_refused(tmp_path, kind):
+    containment, procs, launchd = make(tmp_path)
+    root = private_dir(tmp_path)
+    run_dir = root / ("a" * 32)
+    run_dir.mkdir(mode=0o700)
+    rules, other = run_dir / c.SANDBOX_PROFILE_FILE, tmp_path / "other"
+    c.write_private(other, b"(version 1)")
+    if kind == "link":
+        rules.symlink_to(other)
+    elif kind == "hard link":
+        os.link(other, rules)
+    elif kind == "directory":
+        rules.mkdir(mode=0o700)
+    else:
+        rules.write_bytes(b"(version 1)")
+        rules.chmod(0o644)
+    with pytest.raises(ContainmentError) as error:
+        launch(containment, root)
+    assert error.value.code == "run_dir_not_fresh"
+    assert not any(call[0] == "bootstrap" for call in launchd.calls)
+
+
 def test_inconclusive_label_check_is_refused_without_touching_launchd(tmp_path):
     containment, procs, launchd = make(tmp_path)
     original = launchd.__call__

@@ -264,6 +264,28 @@ def drain(adapter, run):
     return events
 
 
+def test_a_task_gets_past_the_real_launch_checks(tmp_path):
+    """The adapter's own files in the run directory, checked by the real containment (only launchd is fake)."""
+    from tests.test_worker_containment import make
+
+    root = setup_root(tmp_path)
+    containment, _procs, launchd = make(tmp_path)
+    make_adapter(root, containment).start(job_record(), workspace(root), worker_epoch=1)
+    assert [call[0] for call in launchd.calls].count("bootstrap") == 1
+
+
+def test_a_refused_launch_keeps_its_exact_reason(tmp_path):
+    from tests.test_worker_containment import make
+
+    root = setup_root(tmp_path)
+    containment, _procs, launchd = make(tmp_path)
+    launchd.bootstrap_rc = 5
+    with pytest.raises(ProviderLaunchRefused) as refused:
+        make_adapter(root, containment).start(job_record(), workspace(root), worker_epoch=1)
+    assert (refused.value.diagnostic_code, refused.value.reason) == ("provider_unavailable", "launchd_bootstrap_failed")
+    assert str(refused.value) == "provider_unavailable (launchd_bootstrap_failed)"
+
+
 def test_argv_follows_the_profiles_own_settings_and_denies_every_prompt(tmp_path):
     root = setup_root(tmp_path)
     launcher = FakeLaunch(SUCCESS)

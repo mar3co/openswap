@@ -489,6 +489,18 @@ def _repin(root: Path) -> None:
         raise CheckRefused("worker_busy", "") from None
 
 
+def _refusal(evidence: dict) -> str | None:
+    """Why the check's first task was refused before it started (a code), or None when it started.
+
+    Every later test needs a task too, so they all fail with it and name nothing useful.
+    """
+    match = _REFUSED.match(str((evidence.get("errors") or {}).get("research job")))
+    return (match[2] or match[1]) if match else None
+
+
+_REFUSED = re.compile(r"ProviderLaunchRefused: (\w+)(?: \((\w+)\))?")
+
+
 def check_accounts(backup_root: Path, refs, *, repin: bool = False, make_check=_make_check) -> dict:
     """Pause the worker, check each account, turn live tasks on, resume; returns the final state.
 
@@ -541,7 +553,11 @@ def check_accounts(backup_root: Path, refs, *, repin: bool = False, make_check=_
                 if evidence.get("passed") is not True:
                     failed = [GATE_NAMES.get(name, name) for name, gate in evidence["gates"].items()
                               if gate.get("passed") is not True]
-                    result = {"outcome": FAILED, "failed": failed, "account_number": index + 1}
+                    result = {"outcome": FAILED, "failed": failed, "account_number": index + 1,
+                              "account_ref": account.account_ref}
+                    refusal = _refusal(evidence)
+                    if refusal is not None:
+                        result["not_started"] = refusal
                     break
                 if account.provider == "claude":
                     sessions = (evidence.get(SESSION_GATE) or {}).get("passed") is True and sessions is not False

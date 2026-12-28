@@ -64,6 +64,8 @@ STDOUT_FILE = "stdout.jsonl"
 STDERR_FILE = "stderr.log"
 STDIN_FILE = "stdin.txt"
 STARTED_FILE = "started"
+# The rules a Claude task runs under (sandbox-exec -f), written before its launch.
+SANDBOX_PROFILE_FILE = "claude.sb"
 RELEASE_ACK_SECONDS = 10.0
 # The wrapper itself runs with only this; the provider's environment is
 # applied by ``env -i`` after the gate, so nothing in it (an exported shell
@@ -95,16 +97,28 @@ WRAPPER_SCRIPT = (
 WRAPPER_PREFIX = ("/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "/bin/sh", "-c", WRAPPER_SCRIPT, "openswap-job")
 
 def _fresh(run_dir: Path) -> bool:
-    """An empty run directory, apart from a private real ``tmp`` directory."""
+    """An empty run directory, apart from what the caller prepares for its job.
+
+    That is a real ``tmp`` directory and, for Claude, this user's own private
+    sandbox rules file; the wrapper opens neither.
+    """
     try:
         names = os.listdir(run_dir)
     except OSError:
         return False
     for name in names:
-        if name != "tmp":
+        try:
+            info = (run_dir / name).lstat()
+        except OSError:
             return False
-        info = (run_dir / name).lstat()
-        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        if name == "tmp":
+            if not stat.S_ISDIR(info.st_mode):
+                return False
+        elif name == SANDBOX_PROFILE_FILE:
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+                    or stat.S_IMODE(info.st_mode) & 0o077):
+                return False
+        else:
             return False
     return True
 
@@ -658,7 +672,7 @@ class LaunchdContainment:
             # A stale ``go`` would start the provider before its coalition is
             # recorded, and any pre-existing name (a symlink, say) would be
             # opened by the wrapper's redirections: only an empty directory
-            # (apart from a private ``tmp``) runs.
+            # (apart from what the caller prepared, see ``_fresh``) runs.
             raise ContainmentError("run_dir_not_fresh")
         if self._load_mirror(run_dir) is not None:
             # A recovery record survives only until its job is proven

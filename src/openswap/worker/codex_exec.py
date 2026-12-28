@@ -719,7 +719,7 @@ class CodexExecAdapter:
                 import shutil
 
                 shutil.rmtree(run_dir, ignore_errors=True)
-                raise ProviderLaunchRefused("provider_unavailable") from None
+                raise ProviderLaunchRefused("provider_unavailable", error.code) from None
             raise RuntimeError("execution_uncertain") from None
         run = _Run(job.job_id, handle, run_dir, output_root, worktree=workspace.worktree)
         run.extra.update(self._launch_summary)
