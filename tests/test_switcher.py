@@ -1035,6 +1035,78 @@ class TestAdoptSessionCredential:
         # The profile is the source of that generation, not a stale seed.
         assert (session_dir / ".credentials.json").read_text() == profile
 
+    def test_a_profiles_own_sign_in_and_the_backup_leave_each_other_alone(
+        self, temp_home: Path
+    ):
+        """Signed in for remote tasks: a separate login. Every usage-refresh
+        rotation of the backup used to delete it, about every 8 hours."""
+        from openswap.session import has_own_sign_in, mark_own_sign_in
+
+        backup = _oauth_creds("sk-backup", -3600)
+        own = _oauth_creds("sk-own", 7200)
+        switcher = self._switcher(backup)
+        session_dir = self._seed_profile(switcher, own)
+        assert mark_own_sign_in(session_dir)
+
+        assert switcher._adopt_session_credential("2", self.EMAIL, "org-uuid") is False
+        assert switcher.read_account_credentials("2", self.EMAIL) == backup
+
+        # The consume gate spends the backup's own grant, not the profile's.
+        renewed = _oauth_creds("sk-renewed", 28800)
+        with patch("openswap.oauth.try_refresh_oauth_credentials",
+                   return_value=oauth.RefreshOutcome(renewed, None)) as post:
+            outcome = switcher.consume_backup_grant("2", self.EMAIL, backup)
+        assert outcome.error is None
+        assert post.call_args[0][0] == backup
+        assert switcher.read_account_credentials("2", self.EMAIL) == renewed
+        assert (session_dir / ".credentials.json").read_text() == own
+        assert has_own_sign_in(session_dir)
+
+        # A running task doesn't make the backup's write flag the profile either.
+        with patch.object(switcher, "_live_session_pids", return_value=[1]):
+            switcher._write_account_credentials("2", self.EMAIL, backup)
+        from openswap.session import is_session_stale
+        assert not is_session_stale(session_dir)
+
+    def test_usage_reads_the_backup_beside_a_profiles_own_sign_in(
+        self, temp_home: Path
+    ):
+        from openswap.session import mark_own_sign_in
+
+        backup = _oauth_creds("sk-backup", 3600)
+        switcher = self._switcher(backup)
+        session_dir = self._seed_profile(switcher, _oauth_creds("sk-own", 7200))
+        mark_own_sign_in(session_dir)
+        info = (2, self.EMAIL, "", "org-uuid", False, backup, "")
+        with patch.object(switcher, "_live_session_pids", return_value=[1]), \
+             patch("openswap.oauth.try_fetch_usage_for_account",
+                   return_value=oauth.UsageOutcome({"five_hour": {"pct": 9}})) as fetch:
+            switcher._fetch_account_usage(info)
+        assert fetch.call_args[0][2] == backup
+        assert fetch.call_args[1]["refresh_via"] is not None
+
+    def test_the_own_sign_in_marker_follows_its_profile(self, temp_home: Path):
+        from openswap.session import (
+            has_own_sign_in, mark_own_sign_in, move_session_dir,
+        )
+
+        switcher = self._switcher(_oauth_creds("sk-backup", 3600))
+        source = self._seed_profile(switcher, _oauth_creds("sk-own", 7200))
+        mark_own_sign_in(source)
+        target = switcher._session_dir("3", self.EMAIL)
+        move_session_dir(source, target)
+        assert has_own_sign_in(target) and not has_own_sign_in(source)
+
+        # A seeded profile moved over a leftover marker is not taken for a login.
+        target.rename(source)
+        mark_own_sign_in(target)
+        move_session_dir(source, target)
+        assert not has_own_sign_in(target)
+
+        mark_own_sign_in(target)
+        switcher._delete_session_profile("3", self.EMAIL)
+        assert not has_own_sign_in(target)
+
     def test_active_worker_lease_refuses_profile_adoption(self, temp_home: Path):
         backup = _oauth_creds("sk-backup", -3600)
         profile = _oauth_creds("sk-session", 7200)

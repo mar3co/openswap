@@ -132,10 +132,12 @@ def _numbers(version: str) -> tuple[int, ...]:
 
 def _signed_in(root: Path, ref: str, provider: str) -> bool:
     if provider == "claude":
+        from openswap.session import has_own_sign_in
         from openswap.worker.claude_exec import credentials_in_file, profile_for, profile_identity
 
         profile = profile_for(root, ref)
-        return profile is not None and profile_identity(profile) == ref and credentials_in_file(profile)
+        return (profile is not None and has_own_sign_in(profile) and profile_identity(profile) == ref
+                and credentials_in_file(profile))
     from openswap.worker.codex_exec import home_identity, isolated_home
 
     return home_identity(isolated_home(root, ref)) == ref

@@ -93,6 +93,7 @@ class SessionProfileMixin:
         an existing profile (e.g. --import --force).
         """
         from openswap.session import (
+            clear_own_sign_in,
             clear_session_stale,
             delete_macos_keychain_entry,
         )
@@ -100,6 +101,7 @@ class SessionProfileMixin:
         session_dir = self._session_dir(account_num, email)
         if not session_dir.exists():
             return
+        clear_own_sign_in(session_dir)
         delete_macos_keychain_entry(session_dir)
         (session_dir / ".credentials.json").unlink(missing_ok=True)
         clear_session_stale(session_dir)
@@ -126,7 +128,10 @@ class SessionProfileMixin:
         keeps a fresh re-login in the backup from reading as drift -- there
         the backup is the later one.
 
-        Three shapes answer None outright: a profile that an in-session
+        A profile signed in for remote tasks has a login of its own, never a
+        generation of this one, so it answers None too.
+
+        Three more shapes answer None outright: a profile that an in-session
         /login re-pointed at another account (a different family, not a
         newer generation of this one); a profile flagged stale (the backup
         moved under it while it was live, and openswap has already decided it
@@ -134,13 +139,14 @@ class SessionProfileMixin:
         evidence of drift.
         """
         from openswap.session import (
+            has_own_sign_in,
             is_session_stale,
             read_session_credentials,
             session_identity_drifted,
         )
 
         session_dir = self._session_dir(account_num, email)
-        if is_session_stale(session_dir):
+        if has_own_sign_in(session_dir) or is_session_stale(session_dir):
             return None
         profile = read_session_credentials(session_dir)
         if not profile or session_identity_drifted(session_dir, email, org_uuid):
@@ -212,11 +218,16 @@ class SessionProfileMixin:
         slot+email inherits a re-bootstrap flag nothing set for it.
         """
         from openswap.session import (
+            clear_own_sign_in,
             clear_session_stale,
             delete_macos_keychain_entry,
         )
 
         session_dir = self._session_dir(account_num, email)
+        try:
+            clear_own_sign_in(session_dir)
+        except OSError:
+            pass  # the bootstrap of any later profile clears it, or refuses
         if session_dir.exists():
             delete_macos_keychain_entry(session_dir)
             shutil.rmtree(session_dir, ignore_errors=True)

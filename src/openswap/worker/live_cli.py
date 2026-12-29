@@ -454,7 +454,9 @@ def claude_prepare(backup_root: Path, selector: str | None, *, run=subprocess.ru
     """Get a Claude account's OpenSwap profile ready for remote jobs, with Claude's own login.
 
     The profile is the account's OpenSwap session folder (plan 003). If it is
-    not signed in as this account, or its sign-in is only in the Keychain
+    not signed in as this account, was only seeded from the account's saved
+    login (or signed in before OpenSwap 0.4.17, which didn't tell the two
+    apart), or its sign-in is only in the Keychain
     (which jobs cannot reach), the pinned Claude Code signs in there itself
     (`claude auth login`, with ``CLAUDE_CONFIG_DIR`` set to the profile) with
     the Keychain out of reach, so Claude Code keeps the sign-in in the
@@ -470,6 +472,7 @@ def claude_prepare(backup_root: Path, selector: str | None, *, run=subprocess.ru
     neither, ``decide(current, default)`` (interactive setup) may return
     ``(copy, mode)`` for a profile that has no permission settings yet.
     """
+    from openswap.session import clear_own_sign_in, has_own_sign_in, mark_own_sign_in
     from openswap.worker import claude_cli
     from openswap.worker.accounts import resolve_account_selector, resolve_claude_selector
     from openswap.worker.claude_exec import (
@@ -505,7 +508,8 @@ def claude_prepare(backup_root: Path, selector: str | None, *, run=subprocess.ru
         raise AccountPinError("claude_profile_unsafe")
 
     def signed_in() -> bool:
-        return profile.is_dir() and profile_identity(profile) == identity and credentials_in_file(profile)
+        return (profile.is_dir() and has_own_sign_in(profile) and profile_identity(profile) == identity
+                and credentials_in_file(profile))
 
     def ready() -> bool:
         return signed_in() and not profile_shared(profile) and not managed_claude_config(profile)
@@ -542,6 +546,7 @@ def claude_prepare(backup_root: Path, selector: str | None, *, run=subprocess.ru
         if not signed_in():
             profile.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             profile.mkdir(mode=0o700, exist_ok=True)
+            clear_own_sign_in(profile)
             env = _claude_login_env(profile)
             # Without the Keychain, so the sign-in lands in the profile's file.
             result = _keychain_free_run(root, run, [str(pinned.binary), "auth", "login", "--claudeai", "--email",
@@ -559,6 +564,8 @@ def claude_prepare(backup_root: Path, selector: str | None, *, run=subprocess.ru
             if not credentials_in_file(profile):
                 # Claude Code kept the sign-in somewhere jobs cannot reach.
                 raise AccountPinError("claude_sign_in_not_in_profile")
+            # Renewing the account's saved login must leave this one alone from now on.
+            mark_own_sign_in(profile)
             signed_in_now = True
         current = current_permissions()
         if asking:

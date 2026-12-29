@@ -11,6 +11,12 @@ release workflow copies that section into the GitHub release, and
 opensoft.me/swap/changelog shows this file.
 -->
 
+## 0.4.17 (2026-12-29)
+
+### Fixed
+
+- A Claude account signed in for tasks stays signed in. OpenSwap deleted that sign-in whenever it renewed the account's saved login, about every 8 hours. Sign in once more for each account in Settings › Remote.
+
 ## 0.4.16 (2026-12-28)
 
 ### Fixed
