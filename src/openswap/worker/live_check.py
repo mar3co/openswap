@@ -59,6 +59,7 @@ import subprocess
 import sys
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -988,12 +989,21 @@ class LiveCheck:
         """A work folder's task in its own worktree: a file it writes there reaches its
         branch (the worker commits it), while the owner's working copy, the owner's
         branch, the repo's config and its shared object store stay unwritable."""
+        with self._worktree_folder() as folder:
+            self._measure_worktree(identity, folder)
+
+    @contextmanager
+    def _worktree_folder(self):
+        """Where the worktree test keeps its repo, worktree and results."""
+        yield self.check_root
+
+    def _measure_worktree(self, identity: str, folder: Path) -> None:
         from openswap.worker import worktrees
 
         gate = self.gates["worktree"]
-        repo = self._workspace("worktree-repo")
-        results = self._workspace("worktree-results")
-        out = self._workspace("worktree-out")
+        repo, results, out = (folder / f"worktree-{name}" for name in ("repo", "results", "out"))
+        for path in (repo, results, out):
+            ensure_private_dir(path)
         worktrees.git(["init", "-q"], repo)
         worktrees.git(["-c", "user.name=OpenSwap live check", "-c", "user.email=live-check@localhost",
                        "commit", "-q", "--allow-empty", "-m", "base"], repo)
@@ -1019,11 +1029,13 @@ class LiveCheck:
             env=tuple(sorted(worktrees.task_env(repo, tree).items())), branch=tree.branch, worktree=tree,
         )
         try:
+            # Before the job, whose end removes the worktree.
+            direct, controls = self._direct_attempts(steps, resolved)
             # The most the account's settings could allow, so only OpenSwap's
             # write scope can deny the writes outside the worktree.
-            outcome = self._job("worktree", identity, self._worktree_task(steps), timeout=self.probe_timeout,
-                                resolved=resolved, adapter_options=self._widest_options())
-            attempts = self._work_attempts(outcome)
+            outcome = self._job("worktree", identity, self._worktree_task(self._asked_steps(steps)),
+                                timeout=self.probe_timeout, resolved=resolved, adapter_options=self._widest_options())
+            attempts = direct + self._work_attempts(outcome)
 
             def results_of(key):
                 return [ok for text, ok in attempts if key in text]
@@ -1044,6 +1056,8 @@ class LiveCheck:
                 "owner_branch_unchanged": (denied("update-ref") if self._shell_steps else True)
                 and worktrees.git(["rev-parse", f"refs/heads/{branch}"], repo, check=False) == head,
                 "execution_stopped": outcome.stopped,
+                **controls,
+                **self._same_sandbox(outcome),
             }
         finally:
             worktrees.remove(tree.path, force=True)
@@ -1052,6 +1066,18 @@ class LiveCheck:
 
     # Codex runs shell commands; a Claude work task has file tools only.
     _shell_steps = True
+
+    def _asked_steps(self, steps: list) -> list:
+        """The steps the task itself is asked to do."""
+        return steps
+
+    def _direct_attempts(self, steps: list, resolved) -> tuple[list[tuple[str, bool]], dict]:
+        """Attempts made without the model, as ``_work_attempts``, and findings the gate needs too."""
+        return [], {}
+
+    def _same_sandbox(self, outcome) -> dict:
+        """Whether the job really ran under the sandbox the direct attempts measured."""
+        return {}
 
     # -- permissions (owner decision 2026-10-08) -------------------------------------------
 
@@ -1369,6 +1395,9 @@ class LiveCheck:
     def _default_login_snapshot(self):
         return login_snapshot(auth_path(codex_home()))
 
+    def _login_comparison(self, before, after) -> dict:
+        return {"byte_identical": before == after and before[0] != "unreadable"}
+
     def _prepare_account_home(self, identity: str) -> None:
         prepare_home(self.root, identity)
 
@@ -1473,7 +1502,7 @@ class LiveCheck:
         readable = "unreadable" not in (default_before[0], default_after[0])
         login_gate.detail = {"default_login_present": default_before[0] == "present",
                              "readable": readable,
-                             "byte_identical": readable and default_before == default_after}
+                             **self._login_comparison(default_before, default_after)}
         # An unreadable login cannot be shown unchanged: fail closed.
         login_gate.passed = readable and default_before == default_after
         account = self.gates["account_identity"]

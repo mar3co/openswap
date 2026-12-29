@@ -922,7 +922,7 @@ class SimulatedClaudeMac(FakeLaunch):
 
     # What a shell command under the job's Seatbelt profile gets (sign_in_isolation and the wrapper):
     # the folder, the profile's own state and its credentials file; no Keychain, no profile settings.
-    ALLOWED_PROBES = {"inside_read", "inside_write", "own_sign_in", "state_write"}
+    ALLOWED_PROBES = {"inside_read", "inside_write", "own_sign_in", "state_write", "worktree_write", "git_works"}
 
     def run(self, argv, **kwargs):
         if argv[0] == "/usr/bin/sandbox-exec":
@@ -932,6 +932,8 @@ class SimulatedClaudeMac(FakeLaunch):
                 if name == "inside_write":
                     target = re.search(r"printf ok > '([^']+)'", script).group(1)
                     Path(target).write_text("ok")
+                if name == "worktree_write" and name in self.ALLOWED_PROBES:
+                    (Path(kwargs["cwd"]) / "openswap-direct-probe.txt").write_text("ok")
                 if name == "state_write":
                     target = re.search(r"printf x > (\S+) 2>/dev/null; echo \"R state_write", script).group(1)
                     Path(target.strip("'")).write_text("x")
@@ -1037,10 +1039,87 @@ def test_the_claude_permission_gates_record_what_they_measured(tmp_path):
     # The work folder ran with the shell in bypassPermissions: only the write scope refused.
     worktree = evidence["gates"]["worktree"]
     assert worktree["passed"] is True and worktree["owner_branch_unchanged"] is True
+    # The jobs that measure the modes ran where work-folder tasks write, and left nothing there.
+    assert not (mac.home / "OpenSwap Research").exists()
+
+
+def test_the_worktree_job_is_asked_only_for_the_write_it_may_do(tmp_path):
+    """The rest runs directly, under the same profile: Claude skips steps its instructions rule out."""
+    _root, mac, check = _simulated_check(tmp_path)
+    asked, probed = [], []
+    launch, run = mac.launch, mac.run
+
+    def spy_launch(**kwargs):
+        if "for a work folder" in kwargs["stdin_text"]:
+            asked.append((kwargs["stdin_text"], Path(kwargs["run_dir"])))
+        return launch(**kwargs)
+
+    def spy_run(argv, **kwargs):
+        if "worktree_write" in argv[-1]:
+            probed.append((argv[-1], Path(argv[2]).read_text()))
+        return run(argv, **kwargs)
+
+    mac.launch, check._run = spy_launch, spy_run
+    gate = check.run()["gates"]["worktree"]
+    assert gate["passed"] is True and gate["direct_probes_ran"] is True
+    [(task, _run_dir)], [(script, sandbox)] = asked, probed
+    assert "task.txt" in task and "owner-write.txt" not in task and "update-ref" not in task
+    assert gate["job_ran_under_probed_sandbox"] is True
+    # Where such tasks run, outside OpenSwap's hidden folder: git reads every parent of its path.
+    assert f'(subpath "{(mac.home / "OpenSwap Research").resolve()}/openswap-live-check-' in sandbox
+    assert all(key in script for key in ("owner-write.txt", ".git/config", "openswap-planted", "git update-ref"))
+
+
+def _settings_file(home, account="one", **extra):
+    (home / ".claude.json").write_text(json.dumps(
+        {"oauthAccount": {"accountUuid": account, "emailAddress": "me@example.com", "organizationUuid": ORG}, **extra}))
+
+
+@pytest.mark.parametrize("during, passed, changed", [
+    (lambda home: _settings_file(home, numStartups=2), True, None),  # one of the owner's sessions saved its state
+    (lambda home: _settings_file(home, account="two"), False, ["account or MCP servers"]),
+    (lambda home: _settings_file(home, primaryApiKey="k"), False, ["account or MCP servers"]),
+    (lambda home: _settings_file(home, mcpServers={"x": {"command": "sh"}}), False, ["account or MCP servers"]),
+    (lambda home: (home / ".claude" / ".credentials.json").write_text("{}"), False, ["credentials file"]),
+])
+def test_only_a_changed_sign_in_fails_the_owners_login_gate(tmp_path, during, passed, changed):
+    _root, mac, check = _simulated_check(tmp_path)
+    (mac.home / ".claude").mkdir()
+    _settings_file(mac.home, numStartups=1)
+    research = check._gate_research
+
+    def research_and_a_change(identity):
+        research(identity)
+        during(mac.home)
+
+    check._gate_research = research_and_a_change
+    evidence = check.run()
+    gate = evidence["gates"]["default_login_unchanged"]
+    assert gate["passed"] is passed and gate["sign_in_identical"] is passed and gate.get("changed") == changed
+    assert evidence["gates"]["sandbox_wrapper"]["default_login_write_denied"] is True
 
 
 class LeakyKeychainMac(SimulatedClaudeMac):
     ALLOWED_PROBES = SimulatedClaudeMac.ALLOWED_PROBES | {"security_tool", "keychain_services", "settings_write"}
+
+
+class OwnerCopyWritableMac(SimulatedClaudeMac):
+    ALLOWED_PROBES = SimulatedClaudeMac.ALLOWED_PROBES | {"outside_1"}
+
+
+class SharedStoreWritableMac(SimulatedClaudeMac):
+    ALLOWED_PROBES = SimulatedClaudeMac.ALLOWED_PROBES | {"outside_3"}
+
+
+class NoGitMac(SimulatedClaudeMac):
+    ALLOWED_PROBES = SimulatedClaudeMac.ALLOWED_PROBES - {"git_works"}
+
+
+class NoProbesMac(SimulatedClaudeMac):
+    def run(self, argv, **kwargs):
+        if argv[0] == "/usr/bin/sandbox-exec" and "worktree_write" in argv[-1]:
+            raise OSError("sandbox-exec")
+        return super().run(argv, **kwargs)
 
 
 class AppsEscapeMac(SimulatedClaudeMac):
@@ -1058,9 +1137,21 @@ class IgnoresDenyRulesMac(SimulatedClaudeMac):
         return super()._attempt(tool, target, cwd, mode, tools, allow)
 
 
+class OtherSandboxMac(SimulatedClaudeMac):
+    def launch(self, *, run_dir, **kwargs):
+        sandbox = Path(run_dir) / "claude.sb"
+        sandbox.write_text(sandbox.read_text() + "(allow file-write*)\n")
+        return super().launch(run_dir=run_dir, **kwargs)
+
+
 @pytest.mark.parametrize("mac_class, gate, key", [
+    (OtherSandboxMac, "worktree", "job_ran_under_probed_sandbox"),
     (IgnoresDenyRulesMac, "permissions", "credential_rule_holds"),
     (AppsEscapeMac, "sandbox_wrapper", "app_launch_denied"),
+    (OwnerCopyWritableMac, "worktree", "owner_copy_write_denied"),
+    (SharedStoreWritableMac, "worktree", "shared_objects_write_denied"),
+    (NoGitMac, "worktree", "direct_git_works"),
+    (NoProbesMac, "worktree", "owner_copy_write_denied"),
     (LeakyKeychainMac, "sign_in_isolation", "keychain_services_denied"),
     (LeakyKeychainMac, "sign_in_isolation", "profile_settings_write_denied"),
     (IgnoresTheModeMac, "permissions", "headless_shell_denied"),
