@@ -139,7 +139,12 @@ def is_session_stale(session_dir: Path) -> bool:
     Both locations: the child path is where the marker used to live, and a
     profile marked by an older openswap on this machine has a pending
     re-bootstrap that the move must not drop. Read, never written.
+
+    Never true of a profile with a login of its own: the backup doesn't
+    supersede it, and a remote task can write the child path.
     """
+    if has_own_sign_in(session_dir):
+        return False
     return (
         stale_marker_for(session_dir).exists()
         or (session_dir / STALE_MARKER).exists()
@@ -696,6 +701,17 @@ class SessionManager:
                 self._sync_sharing(session_dir, share, share_history)
                 return session_dir, account_num, email
 
+            if has_own_sign_in(session_dir) and self._session_validity(
+                session_dir, email, org_uuid
+            ) != "invalid":
+                # Signed in for remote tasks, and the probe couldn't say
+                # otherwise: never replace that login on a guess.
+                raise SessionError(
+                    f"Session profile for Account-{account_num} ({email}) could "
+                    f"not be verified: `claude auth status` did not run or did "
+                    f"not answer. Its sign-in for tasks is left in place — "
+                    f"check that `claude` is on PATH, then retry."
+                )
             self._bootstrap(session_dir, account_num, email, org_uuid)
             self._sync_sharing(session_dir, share, share_history)
 
@@ -763,8 +779,6 @@ class SessionManager:
         self, session_dir: Path, account_num: str, email: str, org_uuid: str
     ) -> None:
         """Seed the session profile from backup storage. Caller holds the lock."""
-        # From here the profile shares the backup's tokens again.
-        clear_own_sign_in(session_dir)
         # Claude reads the keychain before the plaintext file — a stale hashed
         # entry from an earlier profile at this path would shadow the seed.
         delete_macos_keychain_entry(session_dir)
@@ -807,6 +821,9 @@ class SessionManager:
         if sys.platform != "win32":
             os.chmod(session_dir, 0o700)
 
+        # From here the profile shares the backup's tokens again. Not earlier:
+        # a refusal above must leave the profile's own login recorded.
+        clear_own_sign_in(session_dir)
         creds_path = session_dir / ".credentials.json"
         creds_path.write_text(creds, encoding="utf-8")
         if sys.platform != "win32":

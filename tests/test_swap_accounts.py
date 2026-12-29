@@ -432,10 +432,14 @@ class TestSwapAccounts:
         session_a = switcher._session_dir("1", "account1@example.com")
         session_a.mkdir(parents=True)
         (session_a / "marker.txt").write_text("history-of-account-one")
+        from openswap.session import has_own_sign_in, mark_own_sign_in
+
+        mark_own_sign_in(session_a)
 
         switcher.swap_accounts("1", "2")
 
         moved = switcher._session_dir("2", "account1@example.com")
+        assert has_own_sign_in(moved) and not has_own_sign_in(session_a)
         assert (moved / "marker.txt").read_text() == "history-of-account-one"
         assert not session_a.exists()
 

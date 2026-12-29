@@ -1777,3 +1777,10 @@ def test_every_path_takes_provider_locks_in_one_order(tmp_path, monkeypatch):
     assert [store.provider for store in stores] == ["codex", "claude"]
     # Sorting by lock path (the old purge order) would have put Claude first.
     assert sorted(str(store.provider_lock) for store in stores)[0].endswith(f"{root.name}/.lock")
+
+
+def test_status_does_not_call_an_older_sign_in_ready(tmp_path):
+    root = setup_root(tmp_path)
+    claude_cli.pin(root, binary=fake_claude(tmp_path))
+    clear_own_sign_in(claude_exec.profile_for(root, IDENTITY))
+    assert [a["profile_ready"] for a in live_cli.claude_status(root)["accounts"]] == [False]

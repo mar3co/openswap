@@ -1047,11 +1047,11 @@ class SnapshotMixin:
         # claude out the same way.
         session_dir = self._session_dir(str(num), email)
         session_creds = read_session_credentials(session_dir)
-        if has_own_sign_in(session_dir):
-            # Signed in for remote tasks with a login of its own: the backup's
-            # tokens are not the profile's, so the backup is safe to refresh.
+        if has_own_sign_in(session_dir) and not has_live_session:
+            # Signed in for remote tasks with a login of its own: nothing to
+            # adopt, and the backup refreshes by itself. While a task runs its
+            # lease defers that refresh, so the profile is read as usual.
             session_creds = None
-            has_live_session = False
         if session_creds and session_identity_drifted(session_dir, email, org_uuid):
             # An in-session /login re-pointed the profile at a different
             # account; fetching with its credential would record THAT

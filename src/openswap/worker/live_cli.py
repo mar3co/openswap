@@ -587,6 +587,7 @@ def claude_prepare(backup_root: Path, selector: str | None, *, run=subprocess.ru
 
 
 def claude_status(backup_root: Path) -> dict:
+    from openswap.session import has_own_sign_in
     from openswap.worker import claude_cli
     from openswap.worker.accounts import claude_accounts
     from openswap.worker.claude_exec import (
@@ -616,10 +617,13 @@ def claude_status(backup_root: Path) -> dict:
             "slot": choice.number, "alias": choice.alias, "account_ref": choice.account_ref,
             "pinned": choice.account_ref == policy.pinned_account_ref,
             "allowed": choice.account_ref in allowed,
-            # Exactly what a launch requires: signed in as the account, in
+            # What a launch requires, plus a sign-in of the profile's own (one
+            # from before 0.4.17 still runs tasks, but only until the account's
+            # saved login is renewed): signed in as the account, in
             # the profile's credentials file, with settings a launch can
             # trust, and not mirroring the default profile's customizations.
             "profile_ready": profile is not None and not profile_symlinked(root, profile)
+            and has_own_sign_in(profile)
             and profile_identity(profile) == choice.account_ref and credentials_in_file(profile)
             and permissions is not None
             and not profile_shared(profile) and not managed_claude_config(profile),

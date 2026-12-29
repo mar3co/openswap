@@ -1075,15 +1075,25 @@ class TestAdoptSessionCredential:
 
         backup = _oauth_creds("sk-backup", 3600)
         switcher = self._switcher(backup)
-        session_dir = self._seed_profile(switcher, _oauth_creds("sk-own", 7200))
+        own = _oauth_creds("sk-own", 7200)
+        session_dir = self._seed_profile(switcher, own)
         mark_own_sign_in(session_dir)
         info = (2, self.EMAIL, "", "org-uuid", False, backup, "")
-        with patch.object(switcher, "_live_session_pids", return_value=[1]), \
+        with patch.object(switcher, "_live_session_pids", return_value=[]), \
              patch("openswap.oauth.try_fetch_usage_for_account",
                    return_value=oauth.UsageOutcome({"five_hour": {"pct": 9}})) as fetch:
             switcher._fetch_account_usage(info)
         assert fetch.call_args[0][2] == backup
         assert fetch.call_args[1]["refresh_via"] is not None
+
+        # A running task's lease defers the backup's refresh: read the profile.
+        with patch.object(switcher, "_live_session_pids", return_value=[1]), \
+             patch("openswap.oauth.try_fetch_usage_for_account",
+                   return_value=oauth.UsageOutcome({"five_hour": {"pct": 9}})) as fetch:
+            switcher._fetch_account_usage(info)
+        assert fetch.call_args[0][2] == own
+        assert fetch.call_args[1]["is_active"] is True
+        assert switcher.read_account_credentials("2", self.EMAIL) == backup
 
     def test_the_own_sign_in_marker_follows_its_profile(self, temp_home: Path):
         from openswap.session import (

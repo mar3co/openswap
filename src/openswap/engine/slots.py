@@ -888,7 +888,7 @@ class SlotsMixin:
                 self._delete_account_credentials(target, email)
                 self._delete_config_backup(target, email)
                 if dst_dir.exists() and not src_dir.exists():
-                    os.replace(dst_dir, src_dir)
+                    move_session_dir(dst_dir, src_dir)
             except Exception as e:
                 self._logger.error(f"Cleanup after failed move incomplete: {e}")
             raise
