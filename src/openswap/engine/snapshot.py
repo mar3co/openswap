@@ -1029,6 +1029,7 @@ class SnapshotMixin:
             return self._fetch_active_usage(str(num), email, creds, org_uuid)
 
         from openswap.session import (
+            has_own_sign_in,
             read_session_credentials,
             session_identity_drifted,
         )
@@ -1046,6 +1047,11 @@ class SnapshotMixin:
         # claude out the same way.
         session_dir = self._session_dir(str(num), email)
         session_creds = read_session_credentials(session_dir)
+        if has_own_sign_in(session_dir) and not has_live_session:
+            # Signed in for remote tasks with a login of its own: nothing to
+            # adopt, and the backup refreshes by itself. While a task runs its
+            # lease defers that refresh, so the profile is read as usual.
+            session_creds = None
         if session_creds and session_identity_drifted(session_dir, email, org_uuid):
             # An in-session /login re-pointed the profile at a different
             # account; fetching with its credential would record THAT

@@ -78,7 +78,15 @@ class SlotsMixin:
         manages it; pulling credentials out from under a running process would be
         worse than the drift caveat — but gets a stale marker so setup_session
         re-bootstraps it once it is no longer live.
+
+        A profile signed in for remote tasks has a login of its own, which a
+        change of the backup says nothing about: it is left alone. Dropping it
+        signed the account out of tasks at every usage-refresh rotation.
         """
+        from openswap.session import has_own_sign_in
+
+        if has_own_sign_in(self._session_dir(account_num, email)):
+            return
         if self._live_session_pids(account_num, email):
             from openswap.session import mark_session_stale
 
@@ -603,6 +611,8 @@ class SlotsMixin:
         profile from the relocated backups, so a skipped move costs at most
         that slot's session history.
         """
+        from openswap.session import move_session_dir
+
         dir_a = self._session_dir(num_a, email_a)
         dir_b = self._session_dir(num_b, email_b)
         new_a = self._session_dir(num_b, email_a)  # account A's new home
@@ -612,11 +622,11 @@ class SlotsMixin:
         try:
             if dir_a.exists():
                 staging = dir_a.with_name(dir_a.name + ".swapping")
-                os.replace(dir_a, staging)
+                move_session_dir(dir_a, staging)
             if dir_b.exists() and not new_b.exists():
-                os.replace(dir_b, new_b)
+                move_session_dir(dir_b, new_b)
             if staging is not None and not new_a.exists():
-                os.replace(staging, new_a)
+                move_session_dir(staging, new_a)
                 staging = None
         except OSError as e:
             self._logger.warning(f"Session profile move skipped during swap: {e}")
@@ -625,7 +635,7 @@ class SlotsMixin:
                 # Never strand a profile under the staging name.
                 try:
                     if not dir_a.exists():
-                        os.replace(staging, dir_a)
+                        move_session_dir(staging, dir_a)
                 except OSError:
                     pass
 
@@ -835,6 +845,8 @@ class SlotsMixin:
         creds = self._read_backup_or_abort(num_src, email)
         config = self._read_account_config(num_src, email)
 
+        from openswap.session import move_session_dir
+
         src_dir = self._session_dir(num_src, email)
         dst_dir = self._session_dir(target, email)
         try:
@@ -845,7 +857,7 @@ class SlotsMixin:
             # this slot's history.
             if src_dir.exists() and not dst_dir.exists():
                 try:
-                    os.replace(src_dir, dst_dir)
+                    move_session_dir(src_dir, dst_dir)
                 except OSError as e:
                     self._logger.warning(
                         f"Session profile move skipped during move: {e}"
@@ -876,7 +888,7 @@ class SlotsMixin:
                 self._delete_account_credentials(target, email)
                 self._delete_config_backup(target, email)
                 if dst_dir.exists() and not src_dir.exists():
-                    os.replace(dst_dir, src_dir)
+                    move_session_dir(dst_dir, src_dir)
             except Exception as e:
                 self._logger.error(f"Cleanup after failed move incomplete: {e}")
             raise

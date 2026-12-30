@@ -275,6 +275,11 @@ class TestMoveAccount:
         switcher = ClaudeAccountSwitcher()
         self._write(switcher, sample_sequence_data)
         switcher._write_account_credentials("2", "account2@example.com", "creds-two")
+        from openswap.session import has_own_sign_in, mark_own_sign_in
+
+        session = switcher._session_dir("2", "account2@example.com")
+        session.mkdir(parents=True)
+        mark_own_sign_in(session)
 
         real_write_json = ClaudeAccountSwitcher._write_json
 
@@ -297,6 +302,9 @@ class TestMoveAccount:
         data = switcher._get_sequence_data()
         assert data["accounts"]["2"]["email"] == "account2@example.com"
         assert "5" not in data["accounts"]
+        # The profile came back with its sign-in for tasks still recorded.
+        assert session.is_dir() and has_own_sign_in(session)
+        assert not has_own_sign_in(switcher._session_dir("5", "account2@example.com"))
 
     def test_move_active_account_to_empty_slot_follows_active(
         self, temp_home: Path, sample_sequence_data: dict
@@ -355,10 +363,14 @@ class TestMoveAccount:
         session = switcher._session_dir("2", "account2@example.com")
         session.mkdir(parents=True)
         (session / "marker.txt").write_text("history-of-account-two")
+        from openswap.session import has_own_sign_in, mark_own_sign_in
+
+        mark_own_sign_in(session)
 
         switcher.move_account("2", "5")
 
         moved = switcher._session_dir("5", "account2@example.com")
+        assert has_own_sign_in(moved) and not has_own_sign_in(session)
         assert (moved / "marker.txt").read_text() == "history-of-account-two"
         assert not session.exists()
 

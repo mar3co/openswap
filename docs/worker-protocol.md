@@ -1842,7 +1842,12 @@ Claude Code takes a `security` that cannot start for a Keychain it failed to
 read, and then neither saves a sign-in nor renews an expired one. OpenSwap never reads, copies or seeds a credential for
 this, and your default Claude login (`~/.claude`, `~/.claude.json` and its
 Keychain item) is never changed. A sign-in to a different account is signed
-straight back out. A profile already signed in there is left as it is. Only
+straight back out. A profile already signed in this way is left as it is, and
+a marker beside the profile (`sessions/.<n>-<slug>.openswap-own-sign-in`, out of
+a job's reach) records it: this sign-in and the account's saved login are
+separate, so renewing or replacing one never touches the other. Up to 0.4.16,
+renewing the saved login deleted it, so an account signed in for tasks by an
+older version signs in once more. Only
 Claude Code refreshes tokens, and the worker never reads, uploads, proxies or
 logs a credential. A launch refuses without starting
 anything (`provider_auth_unavailable`, `unlaunched=true`) unless the profile

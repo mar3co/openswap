@@ -29,6 +29,7 @@ from openswap.settings import (
     update_worker_settings,
     write_live_execution,
 )
+from openswap.session import clear_own_sign_in, has_own_sign_in, is_session_stale, mark_own_sign_in, mark_session_stale
 from openswap.worker import claude_cli, claude_exec, codex_cli, live, live_check, live_cli
 from openswap.worker import containment as cont
 from openswap.worker.adapter import ProviderLaunchRefused
@@ -86,6 +87,7 @@ def setup_root(tmp_path, *, prepared=True, profile_email=EMAIL):
             "oauthAccount": {"emailAddress": profile_email, "organizationUuid": ORG}}))
         # Claude Code's file store for the sign-in (a placeholder: jobs reach no Keychain).
         (profile / ".credentials.json").write_text("{}")
+        assert mark_own_sign_in(profile)  # what `claude prepare` records after the sign-in
     return root
 
 
@@ -1498,6 +1500,25 @@ def test_prepare_signs_in_again_when_the_sign_in_is_only_in_the_keychain(tmp_pat
     assert claude_exec.credentials_in_file(profile)
 
 
+def test_prepare_signs_in_once_more_when_nothing_says_the_sign_in_is_its_own(tmp_path):
+    # Seeded from the saved login, or signed in before 0.4.17: the next renewal would delete it.
+    root = setup_root(tmp_path, prepared=True)
+    profile = claude_exec.profile_for(root, IDENTITY)
+    clear_own_sign_in(profile)
+    mark_session_stale(profile)
+    run = _native_login(root)
+    result = live_cli.claude_prepare(root, "claude:4", run=run, verify=lambda: pinned())
+    assert result["signed_in_now"] is True and len(run.calls) == 1
+    assert has_own_sign_in(profile) and not is_session_stale(profile)
+
+
+def test_a_failed_sign_in_is_not_recorded_as_the_profiles_own(tmp_path):
+    root = setup_root(tmp_path, prepared=False)
+    with pytest.raises(live_cli.AccountPinError):
+        live_cli.claude_prepare(root, "claude:4", run=_native_login(root, code=1), verify=lambda: pinned())
+    assert not has_own_sign_in(claude_exec.profile_for(root, IDENTITY))
+
+
 def test_prepare_signs_a_different_account_back_out(tmp_path):
     root = setup_root(tmp_path, prepared=False)
     run = _native_login(root, email="someone@example.com")
@@ -1756,3 +1777,10 @@ def test_every_path_takes_provider_locks_in_one_order(tmp_path, monkeypatch):
     assert [store.provider for store in stores] == ["codex", "claude"]
     # Sorting by lock path (the old purge order) would have put Claude first.
     assert sorted(str(store.provider_lock) for store in stores)[0].endswith(f"{root.name}/.lock")
+
+
+def test_status_does_not_call_an_older_sign_in_ready(tmp_path):
+    root = setup_root(tmp_path)
+    claude_cli.pin(root, binary=fake_claude(tmp_path))
+    clear_own_sign_in(claude_exec.profile_for(root, IDENTITY))
+    assert [a["profile_ready"] for a in live_cli.claude_status(root)["accounts"]] == [False]

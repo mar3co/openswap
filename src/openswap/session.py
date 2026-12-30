@@ -96,6 +96,12 @@ SHARE_MANIFEST = ".openswap-shared.json"
 # still passes the local reuse check.
 STALE_MARKER = ".openswap-stale-credentials"
 
+# This profile was signed in for remote tasks with Claude Code's own login
+# (`openswap worker claude prepare`), not seeded from the slot's backup. Its
+# tokens are a login of their own, so the backup and the profile must never
+# replace or invalidate each other.
+OWN_SIGN_IN_MARKER = ".openswap-own-sign-in"
+
 # The user-scope MCP key mirrored from the default profile's .claude.json.
 MCP_KEY = "mcpServers"
 
@@ -133,7 +139,12 @@ def is_session_stale(session_dir: Path) -> bool:
     Both locations: the child path is where the marker used to live, and a
     profile marked by an older openswap on this machine has a pending
     re-bootstrap that the move must not drop. Read, never written.
+
+    Never true of a profile with a login of its own: the backup doesn't
+    supersede it, and a remote task can write the child path.
     """
+    if has_own_sign_in(session_dir):
+        return False
     return (
         stale_marker_for(session_dir).exists()
         or (session_dir / STALE_MARKER).exists()
@@ -179,6 +190,57 @@ def mark_session_stale(session_dir: Path) -> bool:
         return True
     except OSError:
         return False
+
+
+def own_sign_in_marker_for(session_dir: Path) -> Path:
+    """A sibling of the profile dir, like the stale marker.
+
+    A remote task can write inside its profile, but not beside it, so a task
+    cannot make OpenSwap adopt a credential it put there.
+    """
+    return session_dir.parent / f".{session_dir.name}{OWN_SIGN_IN_MARKER}"
+
+
+def has_own_sign_in(session_dir: Path) -> bool:
+    """Whether the profile holds a login of its own, separate from the slot's backup."""
+    return own_sign_in_marker_for(session_dir).exists()
+
+
+def mark_own_sign_in(session_dir: Path) -> bool:
+    """Record a fresh login in the profile; a stale flag from before it no longer applies."""
+    clear_session_stale(session_dir)
+    try:
+        own_sign_in_marker_for(session_dir).touch()
+        return True
+    except OSError:
+        return False
+
+
+def clear_own_sign_in(session_dir: Path) -> None:
+    """Forget the profile's own login. Raises OSError when the marker would survive."""
+    own_sign_in_marker_for(session_dir).unlink(missing_ok=True)
+
+
+def move_session_dir(source: Path, destination: Path) -> None:
+    """Rename a profile dir, taking its own-login marker along.
+
+    A marker that cannot be moved is dropped: the account then has to sign in
+    for tasks again, which is safe; a marker on the wrong profile is not.
+    """
+    own = has_own_sign_in(source)
+    clear_own_sign_in(source)
+    clear_own_sign_in(destination)
+    try:
+        os.replace(source, destination)
+    except OSError:
+        if own:
+            mark_own_sign_in(source)  # it stayed where it was
+        raise
+    if own:
+        try:
+            own_sign_in_marker_for(destination).touch()
+        except OSError:
+            pass
 
 # Env vars that make claude bypass account OAuth entirely (verified against
 # claude 2.1.175). Dropped from the auth-status probe and from kickoff's
@@ -639,6 +701,17 @@ class SessionManager:
                 self._sync_sharing(session_dir, share, share_history)
                 return session_dir, account_num, email
 
+            if has_own_sign_in(session_dir) and self._session_validity(
+                session_dir, email, org_uuid
+            ) != "invalid":
+                # Signed in for remote tasks, and the probe couldn't say
+                # otherwise: never replace that login on a guess.
+                raise SessionError(
+                    f"Session profile for Account-{account_num} ({email}) could "
+                    f"not be verified: `claude auth status` did not run or did "
+                    f"not answer. Its sign-in for tasks is left in place — "
+                    f"check that `claude` is on PATH, then retry."
+                )
             self._bootstrap(session_dir, account_num, email, org_uuid)
             self._sync_sharing(session_dir, share, share_history)
 
@@ -692,6 +765,8 @@ class SessionManager:
         """
         from openswap import oauth as _oauth
 
+        if has_own_sign_in(session_dir):
+            return True  # a login of its own: the backup's generation says nothing about it
         profile = read_session_credentials(session_dir)
         backup = self.switcher.read_account_credentials(account_num, email)
         if not profile or not backup:
@@ -746,6 +821,9 @@ class SessionManager:
         if sys.platform != "win32":
             os.chmod(session_dir, 0o700)
 
+        # From here the profile shares the backup's tokens again. Not earlier:
+        # a refusal above must leave the profile's own login recorded.
+        clear_own_sign_in(session_dir)
         creds_path = session_dir / ".credentials.json"
         creds_path.write_text(creds, encoding="utf-8")
         if sys.platform != "win32":

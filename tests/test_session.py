@@ -370,6 +370,45 @@ class TestBootstrap:
             == ROTATED_CREDS
         )
 
+    @pytest.mark.parametrize("problem", ["unreachable", "no_config", "child_flag"])
+    def test_a_sign_in_for_tasks_is_never_replaced_on_a_guess(
+        self, manager, seeded_switcher, monkeypatch, refresh_rotates, problem
+    ):
+        """A profile signed in for remote tasks holds a login the backup
+        can't bring back."""
+        session_dir = session_dir_for(
+            seeded_switcher.backup_dir, ACCOUNT_NUM, ACCOUNT_EMAIL
+        )
+        session_dir.mkdir(parents=True)
+        (session_dir / ".credentials.json").write_text("own")
+        (session_dir / ".claude.json").write_text(CONFIG)
+        assert session_mod.mark_own_sign_in(session_dir)
+        verdict = {"unreachable": "unreachable", "no_config": "invalid",
+                   "child_flag": "valid"}[problem]
+        monkeypatch.setattr(manager, "_session_validity", lambda *a: verdict)
+        if problem == "no_config":
+            monkeypatch.setattr(seeded_switcher, "read_account_config", lambda *a: "")
+        if problem == "child_flag":  # a task can write this one
+            (session_dir / session_mod.STALE_MARKER).touch()
+            manager.setup_session("2", share=False)
+        else:
+            with pytest.raises(SessionError):
+                manager.setup_session("2", share=False)
+        assert (session_dir / ".credentials.json").read_text() == "own"
+        assert session_mod.has_own_sign_in(session_dir)
+
+    def test_a_signed_out_profile_is_seeded_and_no_longer_its_own(
+        self, manager, seeded_switcher, auth_status_tracks_seed, refresh_rotates
+    ):
+        session_dir = session_dir_for(
+            seeded_switcher.backup_dir, ACCOUNT_NUM, ACCOUNT_EMAIL
+        )
+        session_dir.mkdir(parents=True)
+        session_mod.mark_own_sign_in(session_dir)  # signed out since
+        manager.setup_session("2", share=False)
+        assert (session_dir / ".credentials.json").read_text() == ROTATED_CREDS
+        assert not session_mod.has_own_sign_in(session_dir)
+
     @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions")
     def test_profile_permissions(self, manager, auth_status_tracks_seed, refresh_rotates):
         session_dir, _, _ = manager.setup_session("2", share=False)

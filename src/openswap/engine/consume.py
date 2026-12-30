@@ -129,6 +129,7 @@ class ConsumeMixin:
     ) -> "oauth.RefreshOutcome":
         """Body of ``consume_backup_grant``; caller holds both guards."""
         from openswap.session import (
+            has_own_sign_in,
             is_session_stale,
             read_session_credentials,
             session_dir_for,
@@ -219,6 +220,9 @@ class ConsumeMixin:
                     profile = read_session_credentials(sdir)
                     if (
                         profile
+                        # Signed in for remote tasks: a login of its own,
+                        # not a newer generation of this one.
+                        and not has_own_sign_in(sdir)
                         # A marked profile's credentials are presumed stale
                         # (backup changed under the live session — e.g. a
                         # deliberate re-add/import): never let it supersede
