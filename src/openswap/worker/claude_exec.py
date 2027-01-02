@@ -439,6 +439,15 @@ def claude_path() -> str:
     return f"{no_keychain_dir()}:/usr/bin:/bin:/usr/sbin:/sbin"
 
 
+def task_tmp(run_dir: Path) -> Path:
+    """Where a task keeps temporary files: this user's own temporary folder on macOS.
+
+    Not the run's ``tmp``: it is inside OpenSwap's folder, which the task
+    cannot read, so what a tool wrote there could not be read back.
+    """
+    return next(iter(darwin_user_dirs()), run_dir / "tmp")
+
+
 def claude_env(home: Path, profile: Path, run_dir: Path) -> dict[str, str]:
     """The job's whole environment: an allowlist, never the worker's own."""
     try:
@@ -447,12 +456,17 @@ def claude_env(home: Path, profile: Path, run_dir: Path) -> dict[str, str]:
         user = pwd.getpwuid(os.getuid()).pw_name
     except (ImportError, KeyError, AttributeError):
         user = "user"
+    tmp = task_tmp(run_dir)
     return {
         "PATH": ":".join([claude_path(), *SYSTEM_TOOL_PATHS, *(str(home / name) for name in HOME_TOOL_PATHS)]),
         # The real home: Claude Code finds the profile's Keychain item through it.
         "HOME": str(home),
         "CLAUDE_CONFIG_DIR": str(profile),
-        "TMPDIR": str(run_dir / "tmp"),
+        "TMPDIR": str(tmp),
+        # Claude Code's shell and zsh's here-documents use /tmp unless told
+        # otherwise, and a task cannot write there.
+        "CLAUDE_CODE_TMPDIR": str(tmp),
+        "TMPPREFIX": str(tmp / "zsh"),
         "LANG": "en_US.UTF-8",
         "USER": user,
         "LOGNAME": user,

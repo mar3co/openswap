@@ -17,6 +17,10 @@ opensoft.me/swap/changelog shows this file.
 
 - Claude tasks started remotely read only what they work with in your home folder: their own folder, the folders you approved, and installed developer tools.
 
+### Fixed
+
+- Shell commands work in Claude tasks started remotely. Claude Code could not create its temporary folder, so each command failed before it ran.
+
 ## 0.4.17 (2026-12-29)
 
 ### Fixed

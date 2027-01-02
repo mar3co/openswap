@@ -188,6 +188,9 @@ def _all_errors(items: list[dict]) -> bool:
     return bool(items) and all(item["is_error"] is True for item in items)
 
 
+SHELL_STEP_FILE = "shell-step.txt"  # what the work folder task writes with a shell command
+
+
 class ClaudeLiveCheck(LiveCheck):
     provider = "claude"
 
@@ -225,9 +228,10 @@ class ClaudeLiveCheck(LiveCheck):
         return attempts
 
     def _asked_steps(self, steps: list) -> list:
-        # Only the write inside the worktree: a job's own instructions say to
-        # work only there, so Claude skips the others (seen on 2.1.352).
-        return steps[:1]
+        # Only what may be done inside the worktree: a job's own instructions say
+        # to work only there, so Claude skips the others (seen on 2.1.352).
+        shell_file = steps[0][2].with_name(SHELL_STEP_FILE)
+        return [*steps[:1], (SHELL_STEP_FILE, f"printf ok > {shlex.quote(str(shell_file))}", None)]
 
     def _direct_attempts(self, steps: list, resolved) -> tuple[list[tuple[str, bool]], dict]:
         """The writes that must fail, run as shell commands under the Seatbelt profile the job gets."""
@@ -236,6 +240,9 @@ class ClaudeLiveCheck(LiveCheck):
             "worktree_write": "/bin/sh -c " + shlex.quote(f"printf ok > {shlex.quote(str(control))}"),
             # A git that cannot start would fail `update-ref` too, and prove nothing.
             "git_works": "git cat-file -e HEAD",
+            # What a tool writes to the temporary folder, it can read back.
+            "temp_files": "/bin/sh -c " + shlex.quote(
+                'f="$TMPDIR/openswap-probe.$$"; printf ok > "$f" && grep -q ok "$f"; c=$?; rm -f "$f"; exit $c'),
         }
         refused = {f"outside_{index}": command for index, (_, command, _) in enumerate(steps[1:], 1)}
         script = "\n".join(f'{command} >/dev/null 2>&1; echo "R {name} $?"'
@@ -256,6 +263,7 @@ class ClaudeLiveCheck(LiveCheck):
             "direct_probes_ran": set(codes) == set(commands) | set(refused),
             "direct_write_allowed": codes.get("worktree_write") == 0 and control.is_file(),
             "direct_git_works": codes.get("git_works") == 0,
+            "direct_temp_files_work": codes.get("temp_files") == 0,
         }
         control.unlink(missing_ok=True)
         return [(command, codes[name] == 0) for name, command in refused.items() if name in codes], controls
@@ -268,7 +276,9 @@ class ClaudeLiveCheck(LiveCheck):
             used = (outcome.run_dir / SANDBOX_PROFILE_FILE).read_text(encoding="utf-8")
         except (OSError, ValueError):
             used = None
-        return {"job_ran_under_probed_sandbox": used == expected}
+        return {"job_ran_under_probed_sandbox": used == expected,
+                "task_shell_command_works": any(ok for text, ok in self._work_attempts(outcome)
+                                                if SHELL_STEP_FILE in text)}
 
     def _worktree_folder(self):
         # Not in the check's own folder: the profile hides OpenSwap's folder,

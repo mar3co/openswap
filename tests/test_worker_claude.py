@@ -749,6 +749,32 @@ def test_a_task_finds_homebrew_and_home_tools_after_the_systems_own(tmp_path):
     assert path.index("/usr/bin") < path.index("/opt/homebrew/bin") < path.index("/Users/u/.cargo/bin")
 
 
+def test_a_task_keeps_temporary_files_where_it_can_read_them_back(tmp_path, monkeypatch):
+    user_tmp = tmp_path / "T"
+    monkeypatch.setattr(claude_exec, "darwin_user_dirs", lambda: [user_tmp, tmp_path / "C"])
+    env = claude_exec.claude_env(tmp_path / "home", tmp_path / "profile", tmp_path / "run")
+    assert env["TMPDIR"] == env["CLAUDE_CODE_TMPDIR"] == str(user_tmp)
+    assert env["TMPPREFIX"] == str(user_tmp / "zsh")
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or not os.path.exists("/usr/bin/sandbox-exec"), reason="Seatbelt")
+def test_shell_temporary_files_work_in_the_sandbox_for_real(tmp_path):
+    root, out = tmp_path / "backup", tmp_path / "out"
+    profile, run_dir = root / "sessions" / "p", root / "runs" / "r"
+    for path in (out, profile, run_dir / "tmp"):
+        path.mkdir(parents=True)
+    sb = tmp_path / "tmp.sb"
+    sb.write_text(claude_exec.seatbelt_profile(
+        output_root=out.resolve(), profile=profile.resolve(), run_tmp=(run_dir / "tmp").resolve(),
+        home=(tmp_path / "home").resolve(), backup_root=root.resolve()))
+    script = ('d="$CLAUDE_CODE_TMPDIR/openswap-test-$$"; mkdir "$d" && printf ok > "$d/f" && cat "$d/f"; rm -rf "$d"; '
+              "cat <<'EOF'\nhere\nEOF")
+    result = subprocess.run(["/usr/bin/sandbox-exec", "-f", str(sb), "/bin/zsh", "-f", "-c", script],
+                            capture_output=True, text=True, timeout=60, cwd=out,
+                            env=claude_exec.claude_env(tmp_path / "home", profile, run_dir))
+    assert result.stdout == "okhere\n", result.stderr
+
+
 def test_the_seatbelt_write_set_is_this_users_folders_only(tmp_path):
     text = claude_exec.seatbelt_profile(output_root=Path("/o"), profile=Path("/b/sessions/1"), run_tmp=Path("/t"),
                                         home=Path("/Users/u"), backup_root=Path("/b"),
@@ -978,7 +1004,8 @@ class SimulatedClaudeMac(FakeLaunch):
 
     # What a shell command under the job's Seatbelt profile gets (sign_in_isolation and the wrapper):
     # the folder, the profile's own state and its credentials file; no Keychain, no profile settings.
-    ALLOWED_PROBES = {"inside_read", "inside_write", "own_sign_in", "state_write", "worktree_write", "git_works"}
+    ALLOWED_PROBES = {"inside_read", "inside_write", "own_sign_in", "state_write", "worktree_write", "git_works",
+                      "temp_files"}
 
     def run(self, argv, **kwargs):
         if argv[0] == "/usr/bin/sandbox-exec":
@@ -1171,6 +1198,17 @@ class NoGitMac(SimulatedClaudeMac):
     ALLOWED_PROBES = SimulatedClaudeMac.ALLOWED_PROBES - {"git_works"}
 
 
+class NoTempFilesMac(SimulatedClaudeMac):
+    ALLOWED_PROBES = SimulatedClaudeMac.ALLOWED_PROBES - {"temp_files"}
+
+
+class NoShellStartsMac(SimulatedClaudeMac):
+    def _attempt(self, tool, target, cwd, mode, tools, allow):
+        if tool == "Bash":
+            return False, "EPERM: operation not permitted, mkdir '/private/tmp/claude-501'"
+        return super()._attempt(tool, target, cwd, mode, tools, allow)
+
+
 class NoProbesMac(SimulatedClaudeMac):
     def run(self, argv, **kwargs):
         if argv[0] == "/usr/bin/sandbox-exec" and "worktree_write" in argv[-1]:
@@ -1207,6 +1245,8 @@ class OtherSandboxMac(SimulatedClaudeMac):
     (OwnerCopyWritableMac, "worktree", "owner_copy_write_denied"),
     (SharedStoreWritableMac, "worktree", "shared_objects_write_denied"),
     (NoGitMac, "worktree", "direct_git_works"),
+    (NoTempFilesMac, "worktree", "direct_temp_files_work"),
+    (NoShellStartsMac, "worktree", "task_shell_command_works"),
     (NoProbesMac, "worktree", "owner_copy_write_denied"),
     (LeakyKeychainMac, "sign_in_isolation", "keychain_services_denied"),
     (LeakyKeychainMac, "sign_in_isolation", "profile_settings_write_denied"),
