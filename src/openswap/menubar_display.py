@@ -843,12 +843,16 @@ REMOTE_REPLIES_WHERE = "Works in Claude Desktop and terminal sessions started af
 REMOTE_REPLIES_HOW = "Start Claude with {launcher} so typed replies arrive as your own message."
 REMOTE_ASSISTANT_REPLIES_HOW = "Start Claude with {launcher} so an assistant's messages reach it."
 REMOTE_CODEX_REPLIES = "Codex: run codex app-server daemon start, then start sessions with codex --remote unix://."
+REMOTE_WAKE_CHATS = ("When another assistant writes to one of your Claude chats in OpenTag, this Mac tells that chat to "
+                     "read it. Uses your Claude plan. Works for the account Claude Code is signed in to, and for "
+                     "accounts signed in for tasks.")
 # The switches with an ⓘ beside them, and the row each one opens.
 REMOTE_ATTENTION_HELP = {
     "remote_attention_away": "remote_attention_away_help",
     "remote_attention_replies": "remote_attention_replies_help",
     "remote_attention_assistant_replies": "remote_attention_assistant_replies_help",
     "remote_attention_slack_replies": "remote_attention_slack_replies_help",
+    "remote_wake_chats": "remote_wake_chats_help",
 }
 
 
@@ -858,6 +862,8 @@ def _attention_help(row_id: str, switches: dict) -> str:
         return REMOTE_ATTENTION_AWAY
     if row_id == "remote_attention_slack_replies":
         return REMOTE_SLACK_REPLIES
+    if row_id == "remote_wake_chats":
+        return REMOTE_WAKE_CHATS
     assistants = row_id == "remote_attention_assistant_replies"
     lines = [REMOTE_ASSISTANT_REPLIES] if assistants else []
     lines.append(REMOTE_REPLIES_WHERE)
@@ -880,7 +886,8 @@ def remote_attention_rows(worker_status: dict, *, enabled: bool, expanded=()) ->
     without Codex), ``launcher``, the ``openswap claude`` command line,
     ``missing``, programs the session hooks run that are gone, ``others``,
     another OpenSwap copy's hook launchers in the same files, and
-    ``problems``, what keeps notices or replies from working. No rows until
+    ``problems``, what keeps notices or replies from working. ``wake_chats``,
+    on a paired Mac, is whether it wakes the owner's Claude chats. No rows until
     it is known. ``expanded`` holds the help rows opened with a switch's ⓘ;
     only what needs attention shows without one.
     """
@@ -888,6 +895,7 @@ def remote_attention_rows(worker_status: dict, *, enabled: bool, expanded=()) ->
     if not isinstance(switches, dict):
         return []
     notices = switches.get("notices") is True
+    wake_chats = switches.get("wake_chats")
     rows = [_section_row("group_remote_attention", "Sessions")]
     for row_id, label, value in (
         ("remote_attention_notices", "Tell me when a session needs me", notices),
@@ -896,9 +904,13 @@ def remote_attention_rows(worker_status: dict, *, enabled: bool, expanded=()) ->
         ("remote_attention_replies", "Allow replies from my phone and watch", switches.get("replies") is True),
         ("remote_attention_assistant_replies", "Replies from assistants", switches.get("assistant_replies") is True),
         ("remote_attention_slack_replies", "Replies from Slack", switches.get("slack_replies") is True),
+        # Apart from notices: it is about Claude chats, not this Mac's sessions.
+        *([("remote_wake_chats", "Wake my Claude chats", wake_chats)] if type(wake_chats) is bool else []),
     ):
         row = {"kind": "toggle", "section": SETTINGS_SECTION_REMOTE, "id": row_id, "label": label, "value": value}
-        if row_id != "remote_attention_notices":
+        if row_id == "remote_wake_chats":
+            row["disabled"] = not enabled
+        elif row_id != "remote_attention_notices":
             row["disabled"] = not notices
         rows.append(row)
         help_id = REMOTE_ATTENTION_HELP.get(row_id)

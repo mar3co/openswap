@@ -342,7 +342,7 @@ MAX_FEATURES = 20
 _FEATURE = re.compile(r"[a-z0-9_-]{1,64}")
 # The features this release defines. A backend answers with the subset it accepts.
 FEATURES = frozenset({"origin", "key_rotation", "attention", "attention_origin", "hosted_sessions", "slack_replies",
-                      "reset_events"})
+                      "reset_events", "chat_wakes"})
 # Optional key rotation extension: a worker rotates once this little of its key's
 # life is left, and after a promotion the old key is still accepted this long.
 ROTATE_BEFORE_SECONDS = 7 * 86400
@@ -397,6 +397,30 @@ def reset_event_report(value: object) -> list[dict]:
     if not isinstance(value, list) or not 1 <= len(value) <= MAX_RESET_EVENTS:
         raise ProtocolError("invalid_request")
     return [reset_event(item) for item in value]
+
+
+# Optional chat wakes extension: a Claude chat of the owner's to wake, named on a heartbeat.
+MAX_CHAT_WAKES = 5
+CHAT_WAKE_OUTCOMES = ("sent", "not_found", "failed")
+_UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+_CLAUDE_SESSION = re.compile(r"session_[A-Za-z0-9]{1,100}")
+
+
+def chat_wake(value: object) -> dict:
+    """A closed chat wake object. Its ids become command arguments, so nothing else passes."""
+    data = fields(value, {"id", "chat_id", "session_id"})
+    for name, pattern in (("id", _UUID), ("chat_id", _UUID), ("session_id", _CLAUDE_SESSION)):
+        if not isinstance(data[name], str) or not pattern.fullmatch(data[name]):
+            raise ProtocolError("invalid_request")
+    return data
+
+
+def chat_wake_result(value: object) -> dict:
+    """A ``chat_wake_result`` request: which wake, and what came of it."""
+    data = fields(value, {"worker_epoch", "id", "outcome"})
+    if not isinstance(data["id"], str) or not _UUID.fullmatch(data["id"]) or data["outcome"] not in CHAT_WAKE_OUTCOMES:
+        raise ProtocolError("invalid_request")
+    return data
 
 
 def submission_origin(value: object) -> Origin:

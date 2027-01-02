@@ -2071,9 +2071,10 @@ def test_switch_explanations_stay_behind_their_info_button_until_opened():
     )
 
     status = {"attention": {"notices": True, "details": True, "replies": True, "assistant_replies": True,
-                            "slack_replies": True, "codex": "trusted", "launcher": "openswap claude"}}
+                            "slack_replies": True, "wake_chats": True, "codex": "trusted",
+                            "launcher": "openswap claude"}}
     rows = remote_attention_rows(status, enabled=True)
-    assert [r["kind"] for r in rows] == ["group"] + ["toggle"] * 6
+    assert [r["kind"] for r in rows] == ["group"] + ["toggle"] * 7
     texts = {r["id"]: r["help"]["text"] for r in rows if "help" in r}
     assert set(texts) == set(REMOTE_ATTENTION_HELP)
     assert texts["remote_attention_slack_replies"] == REMOTE_SLACK_REPLIES

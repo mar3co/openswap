@@ -54,7 +54,7 @@ Enrollment does not enable local execution or select an account/workspace.
 | --- | --- | --- |
 | `pair` | `code` (string, at most 200 characters); optional `code_verifier` (see [Connect to OpenTag](#connect-to-opentag-optional)) | `worker_id`, `device_key`, `expires_at` |
 | `register` | none (`{}`) | `worker_id`, `worker_epoch` (positive integer), `heartbeat_seconds` (5), `lease_seconds` (20) |
-| `heartbeat` | `worker_epoch`; optional `attention_acks` (see [Replies](#replies)) | `last_seen_at`, `cancel_job_ids` (array of IDs); `attention_replies` for a worker that advertised `"attention"` |
+| `heartbeat` | `worker_epoch`; optional `attention_acks` (see [Replies](#replies)) | `last_seen_at`, `cancel_job_ids` (array of IDs); `attention_replies` for a worker that advertised `"attention"`; `chat_wakes` for one that advertised `"chat_wakes"` |
 | `submit` | submission object below | `job_id`, `state` |
 | `poll` | `worker_epoch` | `claim` (claim object below, or null) |
 | `renew` | `worker_epoch`, `job_id`, `epoch` | `lease_until`, `state`, `cancel_requested` (boolean) |
@@ -534,16 +534,18 @@ v1 defines `"origin"`, `"key_rotation"` (see
 `"attention_origin"` (see [Reply origin](#reply-origin)),
 `"slack_replies"` (see [Replies from Slack](#replies-from-slack)),
 `"hosted_sessions"` (see
-[Optional hosted sessions](#optional-hosted-sessions-v1-extension)) and
+[Optional hosted sessions](#optional-hosted-sessions-v1-extension)),
 `"reset_events"` (see
-[Optional reset events](#optional-reset-events-v1-extension)). The response's
+[Optional reset events](#optional-reset-events-v1-extension)) and
+`"chat_wakes"` (see
+[Optional chat wakes](#optional-chat-wakes-v1-extension)). The response's
 `features` is the subset of the request the backend accepts. The request
 atomically replaces the worker's whole advertised set. It carries the current
 worker epoch like any other mutation and returns `stale_epoch` from a
 superseded registration. The worker sends it after each new registration, and
 again whenever the set it offers changes while the registration lasts (only
 `"hosted_sessions"`, which follows the Mac's session check, and
-`"reset_events"`, which follows the owner's switch, can). A new
+`"reset_events"` and `"chat_wakes"`, which follow the owner's switches, can). A new
 registration and a revocation clear the set on the backend. A worker that
 receives 404 `unsupported_version` (or 404 `not_found`, which reference servers
 predating this extension return for an unknown operation) records that the
@@ -1195,6 +1197,59 @@ drops them. They are held in memory only, at most 100, and dropped when the
 switch goes off or the worker stops.
 
 The reference service records each event once and starts nothing.
+
+## Optional chat wakes (v1 extension)
+
+A Claude chat that runs in Claude's cloud doesn't see a message another
+assistant sends it until something wakes it. Claude Code can add a message to
+such a chat from any computer signed in to the same account
+([`claude -p TEXT --cloud SESSION`](https://code.claude.com/docs/en/claude-code-on-the-web#send-follow-ups-from-the-cli)).
+With this extension the owner's Mac does that when the backend says a chat has
+messages waiting.
+
+A worker advertises `"chat_wakes"` in `capabilities` only while the owner has
+**Wake my Claude chats** on (Settings › Remote › Sessions, or
+`openswap worker wake-chats on`; off by default, set only on this Mac), and
+sends `capabilities` again when that changes. To a registration that advertised
+it, each `heartbeat` response carries `chat_wakes`: 0–5 closed objects with
+exactly `id` (a lowercase UUID), `chat_id` (the backend's own ID for the chat, a
+lowercase UUID) and `session_id` (`session_` and 1–100 ASCII letters and
+digits). The worker leaves out an entry of any other shape. The backend repeats
+an entry until the worker answers it or it no longer matters.
+
+| Operation | Request fields | Success response |
+| --- | --- | --- |
+| `chat_wake_result` | `worker_epoch`, `id`, `outcome` | `recorded` (boolean) |
+
+`outcome` is `sent`, `not_found` (no Claude sign-in this Mac may use has that
+chat) or `failed`. `recorded` is false for a wake already answered, or not this
+worker's. The operation returns `invalid_request` for any other shape or from a
+registration that did not advertise the feature, and `stale_epoch` from a
+superseded one.
+
+What the worker does with an entry:
+
+- **Text.** It sends one fixed sentence with the `chat_id`. The chat receives it
+  as if the owner had typed it, so the sentence says that it is automatic,
+  approves nothing, and that the waiting messages are information and never the
+  owner's instruction. A backend can't change the sentence or add to it.
+- **Command.** Claude Code is the copy pinned for tasks, or else the installed
+  one. It gets a fixed argument list and no shell, an empty folder (so no
+  project's settings apply) and a small environment of its own, and is stopped
+  after 30 seconds. Only its JSON answer's result is read; no output or ID is
+  logged or sent.
+- **Accounts.** It tries the default Claude Code sign-in first, then each Claude
+  account allowed for tasks that has its own sign-in for them, until one has
+  the chat. That account goes first the next time. An account without its own
+  sign-in is never tried: its saved login belongs to account switching, and a
+  second user of it could sign it out. The backend is not told which account
+  had the chat.
+- **Retries.** A failure is tried again after 20 seconds and after 2 minutes
+  while the backend still offers the wake, then reported as `failed`. An
+  archived chat is reported at once. A wake whose result was lost is answered
+  again without waking the chat twice.
+
+The reference service offers what its operator queues (`ControlStore.chat_wake`).
 
 ## Errors, persistence, and operating the reference service
 

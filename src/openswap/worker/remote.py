@@ -50,6 +50,8 @@ WORKER_FEATURES = ("origin", "key_rotation", "attention", "attention_origin", "s
 SESSION_FEATURE = "hosted_sessions"
 # ...and this one only while the owner sends reset events to OpenTag.
 RESET_EVENTS_FEATURE = "reset_events"
+# ...and this one only while the owner lets this Mac wake their Claude chats.
+CHAT_WAKES_FEATURE = "chat_wakes"
 # After a failed rotation (lost response, refused, Keychain failure) the next
 # attempt waits this long; the old key keeps working meanwhile.
 ROTATION_BACKOFF_SECONDS = 3600.0
@@ -473,6 +475,8 @@ class RemoteClient:
         # ...and the one whose "reset_events" it accepted: only then does it get reset events.
         self._reset_events_epoch = (recorded[0] if recorded is not None and RESET_EVENTS_FEATURE in recorded[1]
                                     else None)
+        # ...and the one whose "chat_wakes" it accepted: only then are a heartbeat's taken.
+        self._chat_wakes_epoch = recorded[0] if recorded is not None and CHAT_WAKES_FEATURE in recorded[1] else None
         self._tell_origin()
         self._message_epoch = None
         self._message_read = None
@@ -626,8 +630,10 @@ class RemoteClient:
         try:
             epoch = self.worker_epoch
             reset_events = getattr(self.runtime, "reset_events", None)
+            chat_wakes = getattr(self.runtime, "chat_wakes", None)
             features = (WORKER_FEATURES + ((SESSION_FEATURE,) if sessions_available(self.runtime.backup_root) else ())
-                        + ((RESET_EVENTS_FEATURE,) if reset_events is not None and reset_events.enabled() else ()))
+                        + ((RESET_EVENTS_FEATURE,) if reset_events is not None and reset_events.enabled() else ())
+                        + ((CHAT_WAKES_FEATURE,) if chat_wakes is not None and chat_wakes.enabled() else ()))
             if (epoch is None or epoch == self._capabilities_unsupported_epoch
                     or self._capabilities_sent == (epoch, features)):
                 return
@@ -638,7 +644,7 @@ class RemoteClient:
                 self._report_lock.release()
             if self._capabilities_sent is not None and self._capabilities_sent[0] == epoch:
                 self._capabilities_sent = (epoch, None)
-            self._reset_events_epoch = None
+            self._reset_events_epoch = self._chat_wakes_epoch = None
             try:
                 response = self.transport.request(
                     "capabilities", {"worker_epoch": epoch, "features": list(features)})
@@ -664,6 +670,7 @@ class RemoteClient:
             self._slack_replies_epoch = epoch if "slack_replies" in accepted else None
             self._hosted_sessions_epoch = epoch if SESSION_FEATURE in accepted else None
             self._reset_events_epoch = epoch if RESET_EVENTS_FEATURE in accepted else None
+            self._chat_wakes_epoch = epoch if CHAT_WAKES_FEATURE in accepted else None
             if SESSION_FEATURE in accepted:
                 self._session_claims_epoch = epoch
             self._capabilities_sent = (epoch, features)
@@ -930,6 +937,25 @@ class RemoteClient:
         except Exception:
             return
 
+    def wake_chats(self) -> None:
+        """Wake the chats the last heartbeat named and report each. Never raises: a result that did not
+        arrive goes again when the service offers that wake again."""
+        chat_wakes, epoch = self.runtime.chat_wakes, self.worker_epoch
+
+        def send(wake_id, outcome):
+            try:
+                self.transport.request("chat_wake_result",
+                                       {"worker_epoch": self.worker_epoch, "id": wake_id, "outcome": outcome})
+            except ProtocolError as exc:
+                if exc.code in {"revoked", "unauthorized", "device_expired"}:
+                    self._connectivity(exc)
+
+        try:
+            if epoch is not None and self._chat_wakes_epoch == epoch and self.state == "online":
+                chat_wakes.step(send)
+        except Exception:
+            return
+
     def sync_attention(self) -> bool:
         """Send ``attention`` whenever the open items, the closes to report or the
         owner's switches changed, for a registration that advertised it.
@@ -1157,6 +1183,10 @@ class RemoteClient:
                             with self._lock:
                                 self._message_read = (self.worker_epoch, reads[0])
                             store.changed.set()
+            chat_wakes = getattr(self.runtime, "chat_wakes", None)
+            if chat_wakes is not None and self._chat_wakes_epoch == self.worker_epoch:
+                # Only queued here too: a thread of its own runs Claude Code.
+                chat_wakes.offer(heartbeat.get("chat_wakes"))
             self._connectivity()
             return self.state == "online"
         except (ProtocolError, KeyError, TypeError, ValueError, OSError, sqlite3.Error) as exc:
@@ -1588,6 +1618,11 @@ class RemoteClient:
             # Its own thread, so a long synchronization pass never delays a notice.
             helpers.append(threading.Thread(target=self._attention_loop, name="openswap-worker-remote-attention",
                                             daemon=True))
+        if getattr(self.runtime, "chat_wakes", None) is not None:
+            # Its own thread too: waking a chat waits on Claude Code.
+            self.runtime.chat_wakes.stopping = stop_event.is_set
+            helpers.append(threading.Thread(target=self._chat_wakes_loop, name="openswap-worker-remote-chat-wakes",
+                                            daemon=True))
         for helper in helpers:
             helper.start()
         try:
@@ -1612,6 +1647,13 @@ class RemoteClient:
             except Exception as exc:
                 self._connectivity(exc)
             self.stop_event.wait(HEARTBEAT_SECONDS)
+
+    def _chat_wakes_loop(self):
+        while not self.stop_event.is_set():
+            self.runtime.chat_wakes.changed.wait(1.0)
+            if self.runtime.chat_wakes.changed.is_set():
+                self.wake_chats()
+                self.stop_event.wait(1.0)
 
     def _sync_loop(self):
         while not self.stop_event.is_set():

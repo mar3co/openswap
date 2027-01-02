@@ -15,10 +15,10 @@ from contextlib import closing
 
 from openswap.worker.models import SESSION_MODE, SafeEventKind
 from openswap.worker.protocol import (
-    Artifact, DEVICE_TTL_SECONDS, FEATURES, HEARTBEAT_SECONDS, LEASE_SECONDS, MAX_ARTIFACTS,
+    Artifact, DEVICE_TTL_SECONDS, FEATURES, HEARTBEAT_SECONDS, LEASE_SECONDS, MAX_ARTIFACTS, MAX_CHAT_WAKES,
     MAX_ATTENTION_REPLIES, MISSED_HEARTBEATS, PREVIOUS_KEY_GRACE_SECONDS, ProtocolError, ROTATION_INTERVAL_SECONDS,
     Submission, TERMINAL, advertised_accounts, attention_acks, attention_reply, attention_report,
-    capability_features, event_from_dict, execution_mode, fields, integer, reply_origin, reported_folders,
+    capability_features, chat_wake, chat_wake_result, event_from_dict, execution_mode, fields, integer, reply_origin, reported_folders,
     reset_event_report, text,
     stamp as wire_stamp,
 )
@@ -98,6 +98,8 @@ class ControlStore:
                     device TEXT PRIMARY KEY, epoch INTEGER NOT NULL, features TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS reset_events (
                     device TEXT NOT NULL, id TEXT NOT NULL, event TEXT NOT NULL, PRIMARY KEY(device,id));
+                CREATE TABLE IF NOT EXISTS chat_wakes (
+                    id TEXT PRIMARY KEY, device TEXT NOT NULL, chat TEXT NOT NULL, session TEXT NOT NULL, outcome TEXT);
                 CREATE TABLE IF NOT EXISTS attention (
                     device TEXT PRIMARY KEY, notices INTEGER NOT NULL, replies INTEGER NOT NULL,
                     items TEXT NOT NULL);
@@ -194,6 +196,19 @@ class ControlStore:
         with closing(self.connect()) as db:
             return [json.loads(row[0]) for row in db.execute(
                 "SELECT event FROM reset_events WHERE device=? ORDER BY rowid", (worker_id,))]
+
+    def chat_wake(self, worker_id: str, chat_id: str, session_id: str) -> str:
+        """Offer the worker one of the owner's Claude chats to wake (for the operator and tests)."""
+        wake = chat_wake({"id": str(uuid4()), "chat_id": chat_id, "session_id": session_id})
+        with closing(self.connect()) as db, db:
+            db.execute("INSERT INTO chat_wakes VALUES (?,?,?,?,NULL)", (wake["id"], worker_id, chat_id, session_id))
+        return wake["id"]
+
+    def chat_wake_outcome(self, wake_id: str) -> str | None:
+        """What the worker said came of a wake; None until it did."""
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT outcome FROM chat_wakes WHERE id=?", (wake_id,)).fetchone()
+        return row[0] if row is not None else None
 
     def attention(self, worker_id: str) -> dict | None:
         """The worker's latest attention report (open items in sent order, the
@@ -299,6 +314,7 @@ class ControlStore:
             db.execute("DELETE FROM readiness WHERE device=?", (worker_id,))
             db.execute("DELETE FROM capabilities WHERE device=?", (worker_id,))
             db.execute("DELETE FROM reset_events WHERE device=?", (worker_id,))
+            db.execute("DELETE FROM chat_wakes WHERE device=?", (worker_id,))
             db.execute("DELETE FROM attention WHERE device=?", (worker_id,))
             db.execute("DELETE FROM attention_closed WHERE device=?", (worker_id,))
             db.execute("DELETE FROM attention_known WHERE device=?", (worker_id,))
@@ -514,6 +530,11 @@ class ControlStore:
                 self._take_acks(db, device["id"], data.get("attention_acks"), now)
                 if self._advertised(db, device, "attention"):
                     result["attention_replies"] = self._owed_replies(db, device, now)
+                if self._advertised(db, device, "chat_wakes"):
+                    result["chat_wakes"] = [
+                        {"id": r[0], "chat_id": r[1], "session_id": r[2]} for r in db.execute(
+                            "SELECT id,chat,session FROM chat_wakes WHERE device=? AND outcome IS NULL "
+                            "ORDER BY rowid LIMIT ?", (device["id"], MAX_CHAT_WAKES))]
                 return result
             if device["seen"] is None or device["seen"] <= now - HEARTBEAT_SECONDS * MISSED_HEARTBEATS:
                 raise ProtocolError("offline_worker", 409)
@@ -586,6 +607,15 @@ class ControlStore:
             db.execute("DELETE FROM reset_events WHERE device=? AND rowid NOT IN (SELECT rowid FROM reset_events "
                        "WHERE device=? ORDER BY rowid DESC LIMIT 100)", (device["id"], device["id"]))
             return {"event_count": len(events)}
+        if op == "chat_wake_result":
+            # Optional chat wakes extension: the first answer counts.
+            data = chat_wake_result(value)
+            self._epoch(data, device)
+            if not self._advertised(db, device, "chat_wakes"):
+                raise ProtocolError("invalid_request")
+            recorded = db.execute("UPDATE chat_wakes SET outcome=? WHERE id=? AND device=? AND outcome IS NULL",
+                                  (data["outcome"], data["id"], device["id"])).rowcount
+            return {"recorded": bool(recorded)}
         if op == "attention":
             # Optional session attention extension: atomically replace the open items
             # and record each close once, with its reason.
