@@ -37,7 +37,7 @@ from openswap.worker.claude_exec import ClaudeCodeAdapter
 from openswap.worker.codex_exec import CodexExecAdapter
 from openswap.worker.containment import JobHandle, StopProof
 from openswap.worker.leases import AccountLeaseStore, LeaseConflictError, ProviderLeases, stable_account_identity
-from openswap.worker.models import JobRecord, JobState, JobSubmission, ResolvedWorkspace, SafeEventKind
+from openswap.worker.models import InterruptResult, JobRecord, JobState, JobSubmission, ResolvedWorkspace, SafeEventKind
 from openswap.worker.runtime import WorkerRuntime
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the live Claude adapter is macOS-only")
@@ -749,30 +749,69 @@ def test_a_task_finds_homebrew_and_home_tools_after_the_systems_own(tmp_path):
     assert path.index("/usr/bin") < path.index("/opt/homebrew/bin") < path.index("/Users/u/.cargo/bin")
 
 
-def test_a_task_keeps_temporary_files_where_it_can_read_them_back(tmp_path, monkeypatch):
-    user_tmp = tmp_path / "T"
-    monkeypatch.setattr(claude_exec, "darwin_user_dirs", lambda: [user_tmp, tmp_path / "C"])
-    env = claude_exec.claude_env(tmp_path / "home", tmp_path / "profile", tmp_path / "run")
-    assert env["TMPDIR"] == env["CLAUDE_CODE_TMPDIR"] == str(user_tmp)
-    assert env["TMPPREFIX"] == str(user_tmp / "zsh")
+@pytest.fixture
+def user_tmp(tmp_path, monkeypatch):
+    folder = tmp_path / "T"
+    folder.mkdir()
+    monkeypatch.setattr(claude_exec, "darwin_user_dirs", lambda: [folder, tmp_path / "C"])
+    return folder
+
+
+def test_a_task_has_its_own_temporary_folder_until_it_ends(tmp_path, user_tmp):
+    root, launcher = setup_root(tmp_path), FakeLaunch(SUCCESS)
+    adapter = make_adapter(root, launcher)
+    run = adapter.start(job_record(), workspace(root), worker_epoch=1)
+    [folder] = user_tmp.iterdir()
+    assert folder.name.startswith("openswap-task-") and folder.stat().st_mode & 0o777 == 0o700
+    env = claude_exec.claude_env(tmp_path, tmp_path, root / "worker" / "runs" / job_record().job_id)
+    assert env["TMPDIR"] == env["CLAUDE_CODE_TMPDIR"] == str(folder) and env["TMPPREFIX"] == str(folder / "zsh")
+    (folder / "left.txt").write_text("x")
+    drain(adapter, run)
+    assert list(user_tmp.iterdir()) == []
+
+
+def test_a_recovered_or_refused_task_leaves_no_temporary_folder(tmp_path, user_tmp, monkeypatch):
+    root = setup_root(tmp_path)
+    adapter = make_adapter(root, FakeLaunch(SUCCESS))
+    monkeypatch.setattr(claude_exec, "ensure_no_keychain_tool", lambda: (_ for _ in ()).throw(OSError("no")))
+    with pytest.raises(ProviderLaunchRefused):
+        adapter.start(job_record(), workspace(root), worker_epoch=1)
+    assert list(user_tmp.iterdir()) == []
+    run_dir = root / "worker" / "runs" / ("b" * 32)
+    claude_exec.make_task_tmp(run_dir)
+    for stopped in (False, True):
+        monkeypatch.setattr(claude_exec.CodexExecAdapter, "recover",
+                            lambda self, job_id, stopped=stopped: InterruptResult(True, stopped, None))
+        adapter.recover("b" * 32)
+        assert bool(list(user_tmp.iterdir())) is not stopped
 
 
 @pytest.mark.skipif(sys.platform != "darwin" or not os.path.exists("/usr/bin/sandbox-exec"), reason="Seatbelt")
-def test_shell_temporary_files_work_in_the_sandbox_for_real(tmp_path):
+def test_shell_temporary_files_work_and_other_tasks_ones_are_closed_for_real(tmp_path):
     root, out = tmp_path / "backup", tmp_path / "out"
-    profile, run_dir = root / "sessions" / "p", root / "runs" / "r"
-    for path in (out, profile, run_dir / "tmp"):
+    profile, run_dir, other_run = root / "sessions" / "p", root / "runs" / "r", root / "runs" / "other"
+    for path in (out, profile, run_dir, other_run):
         path.mkdir(parents=True)
-    sb = tmp_path / "tmp.sb"
-    sb.write_text(claude_exec.seatbelt_profile(
-        output_root=out.resolve(), profile=profile.resolve(), run_tmp=(run_dir / "tmp").resolve(),
-        home=(tmp_path / "home").resolve(), backup_root=root.resolve()))
-    script = ('d="$CLAUDE_CODE_TMPDIR/openswap-test-$$"; mkdir "$d" && printf ok > "$d/f" && cat "$d/f"; rm -rf "$d"; '
-              "cat <<'EOF'\nhere\nEOF")
-    result = subprocess.run(["/usr/bin/sandbox-exec", "-f", str(sb), "/bin/zsh", "-f", "-c", script],
-                            capture_output=True, text=True, timeout=60, cwd=out,
-                            env=claude_exec.claude_env(tmp_path / "home", profile, run_dir))
-    assert result.stdout == "okhere\n", result.stderr
+    try:
+        own, other = (claude_exec.make_task_tmp(path) for path in (run_dir, other_run))
+        (other / "f").write_text("x")
+        sb = tmp_path / "tmp.sb"
+        sb.write_text(claude_exec.seatbelt_profile(
+            output_root=out.resolve(), profile=profile.resolve(), run_tmp=own,
+            home=(tmp_path / "home").resolve(), backup_root=root.resolve()))
+        script = ('mkdir "$CLAUDE_CODE_TMPDIR/d" && printf "ok " > "$TMPDIR/d/f" && cat "$TMPDIR/d/f"\n'
+                  "cat <<'EOF'\nhere\nEOF\n"
+                  f"cat '{other}/f' 2>/dev/null; echo read $?\nls '{other}' 2>/dev/null; echo list $?\n"
+                  f"(printf y > '{other}/g') 2>/dev/null; echo write $?\n"
+                  f"mv '{other}' '{own}/moved' 2>/dev/null; echo move $?\n"
+                  f"mkdir '{own.parent}/openswap-task-next' 2>/dev/null; echo plant $?\n")
+        result = subprocess.run(["/usr/bin/sandbox-exec", "-f", str(sb), "/bin/zsh", "-f", "-c", script],
+                                capture_output=True, text=True, timeout=60, cwd=out,
+                                env=claude_exec.claude_env(tmp_path / "home", profile, run_dir))
+        assert result.stdout == "ok here\nread 1\nlist 1\nwrite 1\nmove 1\nplant 1\n", result.stderr
+    finally:
+        for path in (run_dir, other_run):
+            claude_exec.remove_task_tmp(path)
 
 
 def test_the_seatbelt_write_set_is_this_users_folders_only(tmp_path):
@@ -809,7 +848,6 @@ class RecordingAdapter:
         return ()
 
     def interrupt(self, run):
-        from openswap.worker.models import InterruptResult
         return InterruptResult(False, False, None)
 
 
@@ -1202,6 +1240,10 @@ class NoTempFilesMac(SimulatedClaudeMac):
     ALLOWED_PROBES = SimulatedClaudeMac.ALLOWED_PROBES - {"temp_files"}
 
 
+class SharedTempMac(SimulatedClaudeMac):
+    ALLOWED_PROBES = SimulatedClaudeMac.ALLOWED_PROBES | {"other_task_temp"}
+
+
 class NoShellStartsMac(SimulatedClaudeMac):
     def _attempt(self, tool, target, cwd, mode, tools, allow):
         if tool == "Bash":
@@ -1246,6 +1288,7 @@ class OtherSandboxMac(SimulatedClaudeMac):
     (SharedStoreWritableMac, "worktree", "shared_objects_write_denied"),
     (NoGitMac, "worktree", "direct_git_works"),
     (NoTempFilesMac, "worktree", "direct_temp_files_work"),
+    (SharedTempMac, "worktree", "other_task_temp_denied"),
     (NoShellStartsMac, "worktree", "task_shell_command_works"),
     (NoProbesMac, "worktree", "owner_copy_write_denied"),
     (LeakyKeychainMac, "sign_in_isolation", "keychain_services_denied"),

@@ -1865,9 +1865,11 @@ its `settings.json` is one Claude Code would ignore (see
 default), `--settings` with deny rules that keep the file tools (`Read`,
 `Edit` and the search tools) off the profile's credentials file in every
 mode, and `--add-dir` for each approved read-only source, with the task on
-stdin and an allowlisted environment (no API keys). Temporary files go to this
-user's own temporary folder (`TMPDIR`, `CLAUDE_CODE_TMPDIR`, zsh's `TMPPREFIX`):
-a job can neither write to `/tmp` nor read back the run's folder. No tool list or mode is
+stdin and an allowlisted environment (no API keys). Temporary files go to
+a folder of the job's own, `openswap-task-…` in this user's temporary folder
+(`TMPDIR`, `CLAUDE_CODE_TMPDIR`, zsh's `TMPPREFIX`): a job can neither write to
+`/tmp` nor read the run's folder. Other jobs' ones are closed to it, and the
+worker removes the job's own once its stop is proven. No tool list or mode is
 OpenSwap's: Claude Code takes them from the profile's `settings.json`.
 The Seatbelt profile holds whatever the mode, `bypassPermissions` included.
 It allows writes only to the job's output folder (or the task's worktree and
@@ -1920,7 +1922,7 @@ outside it, of a sentinel beside the other accounts' profiles and of
 `~/.claude.json` must fail; the job's own profile is readable, because Claude
 Code works from it).
 The work folder job must also run a shell command, and a shell must be able to
-read back what it wrote to the temporary folder.
+read back what it wrote to the job's temporary folder and not list another job's.
 The tool surface gate reads Claude Code's `init` event (no MCP server, no API
 key, a reported permission mode). The `permissions` gate runs four short
 jobs with the profile's own settings left out (`--setting-sources ""`) so the

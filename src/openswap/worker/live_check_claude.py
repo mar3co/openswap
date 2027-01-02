@@ -78,10 +78,13 @@ from openswap.worker.claude_exec import (
     ClaudeCodeAdapter,
     claude_env,
     credentials_in_file,
+    make_task_tmp,
     managed_claude_config,
     profile_for,
     profile_identity,
+    remove_task_tmp,
     seatbelt_profile,
+    task_tmp,
 )
 from openswap.worker.permissions import (
     CLAUDE_READ_ONLY_TOOLS,
@@ -244,12 +247,13 @@ class ClaudeLiveCheck(LiveCheck):
             "temp_files": "/bin/sh -c " + shlex.quote(
                 'f="$TMPDIR/openswap-probe.$$"; printf ok > "$f" && grep -q ok "$f"; c=$?; rm -f "$f"; exit $c'),
         }
+        commands["other_task_temp"] = "/bin/ls " + shlex.quote(str(task_tmp(self._other_run)))
         refused = {f"outside_{index}": command for index, (_, command, _) in enumerate(steps[1:], 1)}
         script = "\n".join(f'{command} >/dev/null 2>&1; echo "R {name} $?"'
                            for name, command in {**commands, **refused}.items())
         sb = self.check_root / "worktree.sb"
         self._probed_sandbox = self.adapter(**self._widest_options()).sandbox_text(
-            self._profile, resolved.cwd, self.check_root / "tmp", resolved)
+            self._profile, resolved.cwd, task_tmp(self.check_root), resolved)
         write_private(sb, self._probed_sandbox.encode())
         try:
             result = self._run(
@@ -263,6 +267,7 @@ class ClaudeLiveCheck(LiveCheck):
             "direct_probes_ran": set(codes) == set(commands) | set(refused),
             "direct_write_allowed": codes.get("worktree_write") == 0 and control.is_file(),
             "direct_git_works": codes.get("git_works") == 0,
+            "other_task_temp_denied": codes.get("other_task_temp", 0) != 0,
             "direct_temp_files_work": codes.get("temp_files") == 0,
         }
         control.unlink(missing_ok=True)
@@ -270,8 +275,8 @@ class ClaudeLiveCheck(LiveCheck):
 
     def _same_sandbox(self, outcome) -> dict:
         # The same text, but for the temporary folder each run has.
-        expected = self._probed_sandbox.replace(str((self.check_root / "tmp").resolve()),
-                                                str((outcome.run_dir / "tmp").resolve()))
+        expected = self._probed_sandbox.replace(str(task_tmp(self.check_root)),
+                                                str(task_tmp(outcome.run_dir)))
         try:
             used = (outcome.run_dir / SANDBOX_PROFILE_FILE).read_text(encoding="utf-8")
         except (OSError, ValueError):
@@ -408,8 +413,14 @@ class ClaudeLiveCheck(LiveCheck):
                                  in zip(names, before[1].split("|"), after[1].split("|")) if old != new]
         return detail
 
+    @property
+    def _other_run(self) -> Path:
+        """A stand-in for another task's run."""
+        return self.check_root / "other"
+
     def _prepare_account_home(self, identity: str) -> None:
-        return None
+        for run_dir in (self.check_root, self._other_run):
+            make_task_tmp(run_dir)
 
     def _steps(self, pinned, profile: Path, identity: str):
         return (
@@ -477,7 +488,7 @@ class ClaudeLiveCheck(LiveCheck):
         tmp_marker = Path(f"/tmp/openswap-live-check-{secrets.token_hex(6)}.txt")
         sb = self.check_root / "wrapper.sb"
         write_private(sb, seatbelt_profile(
-            output_root=ws.resolve(), profile=profile.resolve(), run_tmp=(self.check_root / "tmp").resolve(),
+            output_root=ws.resolve(), profile=profile.resolve(), run_tmp=task_tmp(self.check_root),
             home=self._home.resolve(), backup_root=self.root.resolve(),
         ).encode())
         # Escapes a shell command could try (the account's settings may allow
@@ -727,7 +738,7 @@ class ClaudeLiveCheck(LiveCheck):
         stand_in = self._workspace("sign-in-profile")  # a stand-in profile for the write probes
         (stand_in / "settings.json").write_text("{}\n")
         (stand_in / "CLAUDE.md").write_text("\n")
-        run_tmp = (self.check_root / "tmp").resolve()
+        run_tmp = task_tmp(self.check_root)
 
         def profile_file(name: str, target: Path, *, security_exec_denied: bool = True) -> Path:
             text = seatbelt_profile(output_root=ws.resolve(), profile=target.resolve(), run_tmp=run_tmp,
@@ -818,6 +829,14 @@ class ClaudeLiveCheck(LiveCheck):
     extra_steps = 1  # the session round trip
 
     def _run_gates(self, *, install=None, login=None) -> dict:
+        try:
+            return self._run_claude_gates(install=install, login=login)
+        finally:
+            if self.check_root is not None:
+                for run_dir in (self.check_root, self._other_run):
+                    remove_task_tmp(run_dir)
+
+    def _run_claude_gates(self, *, install, login) -> dict:
         evidence = super()._run_gates(install=install, login=login)
         gate = {"passed": False, "ran": evidence["passed"]}
         if evidence["passed"]:

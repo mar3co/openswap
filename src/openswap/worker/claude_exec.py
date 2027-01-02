@@ -53,8 +53,11 @@ recovery and retention this class reuses:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
+import shutil
 import stat
 import tempfile
 from pathlib import Path
@@ -69,6 +72,7 @@ from openswap.worker.codex_exec import (
     build_prompt,
     classify_failure,
     publish_result,
+    runs_root,
 )
 from openswap.worker.containment import (
     SANDBOX_PROFILE_FILE, STDIN_FILE, ContainmentError, ensure_private_dir, write_private,
@@ -275,6 +279,37 @@ def darwin_user_dirs() -> list[Path]:
     return found
 
 
+TASK_TMP_PREFIX = "openswap-task-"
+
+
+def task_tmp(run_dir: Path) -> Path:
+    """The run's own temporary folder, inside this user's temporary folder on macOS.
+
+    Not the run's ``tmp``: it is inside OpenSwap's folder, which a task cannot
+    read, so what a tool wrote there could not be read back.
+    """
+    found = darwin_user_dirs()
+    if not found:
+        return run_dir / "tmp"
+    name = hashlib.sha256(os.path.realpath(run_dir).encode()).hexdigest()[:24]
+    return found[0] / (TASK_TMP_PREFIX + name)
+
+
+def make_task_tmp(run_dir: Path) -> Path:
+    """Make :func:`task_tmp`: new, so nothing in it is another run's."""
+    tmp = task_tmp(run_dir)
+    if tmp != run_dir / "tmp":
+        os.mkdir(tmp, 0o700)
+    return tmp
+
+
+def remove_task_tmp(run_dir: Path) -> None:
+    """Remove :func:`task_tmp` once nothing of the run is left (macOS clears what stays)."""
+    tmp = task_tmp(run_dir)
+    if tmp != run_dir / "tmp":
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def seatbelt_profile(*, output_root: Path, profile: Path, run_tmp: Path, home: Path, backup_root: Path,
                      readonly_sources: tuple[Path, ...] = (), user_dirs: list[Path] | None = None,
                      write_paths: tuple[Path, ...] = (), read_paths: tuple[Path, ...] = ()) -> str:
@@ -284,7 +319,7 @@ def seatbelt_profile(*, output_root: Path, profile: Path, run_tmp: Path, home: P
 
     - Writes: only the output folder, this account's profile, the run's own
       temporary folder, and this user's cache/temporary folders (system
-      frameworks need them). Never the profile files that configure later
+      frameworks need them), but for other runs' folders there. Never the profile files that configure later
       sessions (settings, memory, agents, commands, skills, hooks, plugins),
       so one task cannot widen the next.
     - Reads in the home folder: only the above, the approved sources and
@@ -316,7 +351,8 @@ def seatbelt_profile(*, output_root: Path, profile: Path, run_tmp: Path, home: P
     support = [home / "Library" / "Caches", *(darwin_user_dirs() if user_dirs is None else user_dirs)]
     # ~/.ssh too: its keys would let a shell reach this Mac's sshd on any address and port.
     hidden = [home / ".claude", home / ".codex", home / ".ssh", backup_root]
-    readable = [profile, output_root, *readonly_sources, *write_paths, *read_paths]
+    readable = [profile, output_root, run_tmp, *readonly_sources, *write_paths, *read_paths]
+    other_runs = " ".join(f'(regex #"^{re.escape(str(p))}/{TASK_TMP_PREFIX}")' for p in support[1:])
     keychains = subpaths([home / "Library" / "Keychains"])
     tools = [*support, *(home / name for name in HOME_TOOLS), claude_cli.pinned_copies_dir()]
     tool_files = " ".join(f"(literal {_sb_string(home / name)})" for name in HOME_TOOL_FILES)
@@ -334,16 +370,16 @@ def seatbelt_profile(*, output_root: Path, profile: Path, run_tmp: Path, home: P
         "(allow default)",
         "(deny file-write*)",
         f'(allow file-write* {subpaths(support)} (subpath "/dev") (literal "/dev/null"))',
-        f"(deny file-write* {subpaths(hidden)} (literal {_sb_string(home / '.claude.json')}))",
+        f"(deny file-write* {subpaths(hidden)} {other_runs} (literal {_sb_string(home / '.claude.json')}))",
         f"(allow file-write* {subpaths(own)})",
         f"(deny file-write* {' '.join(configuration)})",
         # A rule for file-read-data wins over any for file-read*, whatever the
         # order, so the rules below are repeated for it.
         f"(deny file-read-data (subpath {_sb_string(home)}))",
         f"(allow file-read-data {subpaths(tools)} {tool_files})",
-        f"(deny file-read-data {subpaths(hidden)} {keychains} (literal {_sb_string(home / '.claude.json')}))",
+        f"(deny file-read-data {subpaths(hidden)} {other_runs} {keychains} (literal {_sb_string(home / '.claude.json')}))",
         f"(allow file-read-data {subpaths(readable)})",
-        f"(deny file-read* {subpaths(hidden)} (literal {_sb_string(home / '.claude.json')}))",
+        f"(deny file-read* {subpaths(hidden)} {other_runs} (literal {_sb_string(home / '.claude.json')}))",
         f"(allow file-read* {subpaths(readable)})",
         f"(deny process-exec (literal {_sb_string(SECURITY_TOOL)}))",
         f"(deny mach-lookup {services})",
@@ -437,15 +473,6 @@ def ensure_no_keychain_tool() -> None:
 def claude_path() -> str:
     """The PATH Claude Code runs with, for a sign-in and for jobs: the stand-in, then the system's."""
     return f"{no_keychain_dir()}:/usr/bin:/bin:/usr/sbin:/sbin"
-
-
-def task_tmp(run_dir: Path) -> Path:
-    """Where a task keeps temporary files: this user's own temporary folder on macOS.
-
-    Not the run's ``tmp``: it is inside OpenSwap's folder, which the task
-    cannot read, so what a tool wrote there could not be read back.
-    """
-    return next(iter(darwin_user_dirs()), run_dir / "tmp")
 
 
 def claude_env(home: Path, profile: Path, run_dir: Path) -> dict[str, str]:
@@ -638,11 +665,12 @@ class ClaudeCodeAdapter(CodexExecAdapter):
                  workspace: ResolvedWorkspace, *, session: bool = False) -> tuple[list[str], dict[str, str]]:
         sources = tuple(Path(p).resolve() for p in workspace.readonly_sources)
         try:
-            text = self.sandbox_text(profile, output_root, run_dir / "tmp", workspace)
+            text = self.sandbox_text(profile, output_root, make_task_tmp(run_dir), workspace)
             sb = run_dir / SANDBOX_PROFILE_FILE
             write_private(sb, text.encode("utf-8"))
             ensure_no_keychain_tool()
         except (OSError, ValueError, ContainmentError):
+            remove_task_tmp(run_dir)  # nothing was launched
             raise ProviderLaunchRefused("provider_unavailable") from None
         env = {**claude_env(self._home, profile, run_dir), **dict(workspace.env),
                **(STATE_EVENTS_ENV if session else {})}
@@ -650,7 +678,13 @@ class ClaudeCodeAdapter(CodexExecAdapter):
                            "user" if self._profile_settings else "", session=session), env
 
     def start(self, job, workspace: ResolvedWorkspace, *, worker_epoch: int):
-        run = super().start(job, workspace, worker_epoch=worker_epoch)
+        run_dir = runs_root(self.backup_root) / job.job_id
+        try:
+            run = super().start(job, workspace, worker_epoch=worker_epoch)
+        except ProviderLaunchRefused:
+            if not os.path.lexists(run_dir):  # nothing was launched
+                remove_task_tmp(run_dir)
+            raise
         if job.mode == SESSION_MODE:
             state = self._run_for(run)
             state.session = self.sessions.open(job.job_id, state.run_dir / STDIN_FILE, cwd=str(workspace.cwd),
@@ -736,6 +770,18 @@ class ClaudeCodeAdapter(CodexExecAdapter):
                 and publish_result(state.run_dir, state.output_root)):
             return JobState.SUCCEEDED, None
         return JobState.FAILED, "provider_unavailable"
+
+    def _stop_with_retries(self, state):
+        proof = super()._stop_with_retries(state)
+        if proof.stopped is True:
+            remove_task_tmp(state.run_dir)
+        return proof
+
+    def recover(self, job_id):
+        result = super().recover(job_id)
+        if result is not None and result.execution_stopped:
+            remove_task_tmp(runs_root(self.backup_root) / job_id)
+        return result
 
     def interrupt(self, run):
         state = self._run_for(run)
