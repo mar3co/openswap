@@ -88,7 +88,7 @@ wheels = [
 
 [[package]]
 name = "openswap"
-version = "0.4.17"
+version = "0.4.18"
 source = { editable = "." }
 dependencies = [
     { name = "keyring", marker = "sys_platform == 'win32'" },
