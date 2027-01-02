@@ -2024,7 +2024,8 @@ instead of a tool list OpenSwap picks
   (`HOME_TOOLS` in `claude_exec.py`). It does not read the shell's startup
   files, so its `PATH` is a fixed list: the system's folders, Homebrew's and
   the usual tool folders in your home folder. A tool that only a startup file
-  puts on the `PATH`, such as Node from `nvm`, needs its full path.
+  puts on the `PATH`, such as Node from `nvm`, needs its full path, and one
+  that keeps its settings elsewhere in your home folder runs without them.
 - **The account's own sign-in.** Claude Code reads it from the profile's
   credentials file, so the Seatbelt profile cannot hide that file from the
   session. Claude's file tools are kept off it by deny rules OpenSwap adds to

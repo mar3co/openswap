@@ -510,18 +510,21 @@ def test_a_task_reads_only_its_folders_and_tools_in_the_home_folder_for_real(tmp
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("#!/bin/sh\nexit 0\n")
         path.chmod(0o755)
+    files["gitconfig"].write_text("[user]\n\tname = Task\n")
     sb = tmp_path / "home.sb"
     sb.write_text(claude_exec.seatbelt_profile(output_root=out, profile=profile, run_tmp=tmp_path.resolve() / "t",
                                                home=home, backup_root=root, readonly_sources=(source,),
                                                user_dirs=[]))
     steps = [f"head -c 1 '{path}' >/dev/null 2>&1; echo {name} $?" for name, path in files.items()]
-    steps += [f"ls '{home}' >/dev/null 2>&1; echo listing $?", f"stat '{home}' >/dev/null 2>&1; echo look_up $?",
+    steps += [f"head -c 1 '/System/Volumes/Data{files['notes']}' >/dev/null 2>&1; echo other_path $?",
+              f"ls '{home}' >/dev/null 2>&1; echo listing $?", f"stat '{home}' >/dev/null 2>&1; echo look_up $?",
               f"'{files['tool']}'; echo run_tool $?", f"cd '{out}' && git init -q . && git status >/dev/null; echo git $?"]
     result = subprocess.run(["/usr/bin/sandbox-exec", "-f", str(sb), "/bin/sh", "-c", "\n".join(steps)],
                             capture_output=True, text=True, timeout=60, cwd=out,
                             env={"PATH": "/usr/bin:/bin", "HOME": str(home)})
     codes = dict(line.split() for line in result.stdout.splitlines())
-    hidden = {"notes", "npmrc", "zshrc", "cargo_sign_in", "sibling", "git_sign_in", "listing"}
+    hidden = {"notes", "npmrc", "zshrc", "cargo_sign_in", "sibling", "git_sign_in", "other_path",
+              "listing"}
     assert {name for name, code in codes.items() if code != "0"} == hidden, (codes, result.stderr)
 
 
@@ -733,9 +736,12 @@ def test_home_reads_are_closed_before_what_a_task_needs_opens(tmp_path):
     closed = lines.index('(deny file-read-data (subpath "/Users/u"))')
     assert lines[closed + 1].startswith("(allow file-read-data ") and '"/Users/u/.nvm"' in lines[closed + 1]
     assert str(claude_exec.claude_cli.pinned_copies_dir()) in lines[closed + 1]
-    # The sign-ins close after the tools open, and the task's own folders open last.
-    assert lines[closed + 2].startswith("(deny file-read* ") and '"/Users/u/.ssh"' in lines[closed + 2]
-    assert lines[closed + 3].startswith("(allow file-read* ") and '"/Users/u/code/o"' in lines[closed + 3]
+    # The sign-ins close after the tools open, and the task's own folders open last, for the same
+    # operation: a rule for file-read-data wins over any for file-read*.
+    assert lines[closed + 2].startswith("(deny file-read-data ") and '"/Users/u/.ssh"' in lines[closed + 2]
+    assert '"/Users/u/Library/Keychains"' in lines[closed + 2]
+    assert lines[closed + 3].startswith("(allow file-read-data ") and '"/Users/u/code/o"' in lines[closed + 3]
+    assert [line for line in lines if "file-read-data" in line] == lines[closed:closed + 4]
 
 
 def test_a_task_finds_homebrew_and_home_tools_after_the_systems_own(tmp_path):

@@ -119,13 +119,13 @@ LAUNCHCTL = "/bin/launchctl"
 # ``~/.npmrc``, ``~/.cargo/credentials.toml`` or the shell's startup files.
 HOME_TOOLS = (
     ".asdf", ".bun", ".deno", ".fnm", ".nvm", ".pyenv", ".rbenv", ".rustup", ".sdkman", ".volta",
-    ".cargo/bin", ".cargo/git", ".cargo/registry", ".local/bin", ".local/lib", ".local/share/fnm",
-    ".local/share/mise", ".local/share/uv", ".npm/_cacache", "go/bin", "go/pkg", "Library/Python",
+    ".cargo/bin", ".cargo/git", ".cargo/registry", ".local/bin", ".local/lib", ".local/pipx",
+    ".local/share/fnm", ".local/share/mise", ".local/share/uv", ".npm/_cacache", "go/bin", "go/pkg", "Library/Python",
     "Library/pnpm",
 )
 HOME_TOOL_FILES = (
     ".CFUserTextEncoding", ".cargo/config.toml", ".config/git/attributes", ".config/git/config",
-    ".config/git/ignore", ".gitconfig",
+    ".config/git/ignore", ".gitconfig", ".gitignore", ".gitignore_global", ".tool-versions",
 )
 # Where those tools are found. A task can't read the startup files that would add them.
 SYSTEM_TOOL_PATHS = ("/opt/homebrew/bin", "/usr/local/bin")
@@ -307,6 +307,9 @@ def seatbelt_profile(*, output_root: Path, profile: Path, run_tmp: Path, home: P
       started), never the worker, another app or another Claude Code session.
       The worker's own stop signals come from outside and are unaffected.
     """
+    def subpaths(paths):
+        return " ".join(f"(subpath {_sb_string(p)})" for p in paths)
+
     # ``output_root`` is the session's working directory; ``write_paths`` add
     # what git needs for a work folder's worktree.
     own = [output_root, *write_paths, profile, run_tmp]
@@ -314,6 +317,7 @@ def seatbelt_profile(*, output_root: Path, profile: Path, run_tmp: Path, home: P
     # ~/.ssh too: its keys would let a shell reach this Mac's sshd on any address and port.
     hidden = [home / ".claude", home / ".codex", home / ".ssh", backup_root]
     readable = [profile, output_root, *readonly_sources, *write_paths, *read_paths]
+    keychains = subpaths([home / "Library" / "Keychains"])
     tools = [*support, *(home / name for name in HOME_TOOLS), claude_cli.pinned_copies_dir()]
     tool_files = " ".join(f"(literal {_sb_string(home / name)})" for name in HOME_TOOL_FILES)
     configuration = [f"(literal {_sb_string(profile / name)})" for name in CLAUDE_PROFILE_CONFIG]
@@ -325,9 +329,6 @@ def seatbelt_profile(*, output_root: Path, profile: Path, run_tmp: Path, home: P
     configuration.append(f"(literal {_sb_string(profile)})")
     services = " ".join(f"(global-name {_sb_string(name)})" for name in KEYCHAIN_SERVICES)
 
-    def subpaths(paths):
-        return " ".join(f"(subpath {_sb_string(p)})" for p in paths)
-
     lines = [
         "(version 1)",
         "(allow default)",
@@ -336,13 +337,17 @@ def seatbelt_profile(*, output_root: Path, profile: Path, run_tmp: Path, home: P
         f"(deny file-write* {subpaths(hidden)} (literal {_sb_string(home / '.claude.json')}))",
         f"(allow file-write* {subpaths(own)})",
         f"(deny file-write* {' '.join(configuration)})",
+        # A rule for file-read-data wins over any for file-read*, whatever the
+        # order, so the rules below are repeated for it.
         f"(deny file-read-data (subpath {_sb_string(home)}))",
         f"(allow file-read-data {subpaths(tools)} {tool_files})",
+        f"(deny file-read-data {subpaths(hidden)} {keychains} (literal {_sb_string(home / '.claude.json')}))",
+        f"(allow file-read-data {subpaths(readable)})",
         f"(deny file-read* {subpaths(hidden)} (literal {_sb_string(home / '.claude.json')}))",
         f"(allow file-read* {subpaths(readable)})",
         f"(deny process-exec (literal {_sb_string(SECURITY_TOOL)}))",
         f"(deny mach-lookup {services})",
-        f"(deny file-read* file-write* (subpath {_sb_string(home / 'Library' / 'Keychains')}))",
+        f"(deny file-read* file-write* {keychains})",
         # Nothing the session starts may leave this sandbox or the job's
         # coalition: no app or document opened through LaunchServices (an
         # opened app runs unsandboxed), no Apple Events to other apps, no
