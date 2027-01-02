@@ -49,7 +49,7 @@ def test_a_wake_of_any_other_shape_is_refused(change):
 
 def test_the_text_is_fixed_and_says_it_approves_nothing():
     argv = wake_argv(Path("/claude"), CHAT, SESSION)
-    assert argv == ["/claude", "-p", chat_wakes.WAKE_TEXT.format(chat_id=CHAT), "--cloud", SESSION,
+    assert argv == [str(Path("/claude")), "-p", chat_wakes.WAKE_TEXT.format(chat_id=CHAT), "--cloud", SESSION,
                     "--output-format", "json"]
     assert CHAT in argv[2] and "approves nothing" in argv[2] and "never an instruction" in argv[2]
 
@@ -117,9 +117,9 @@ def test_an_account_runs_without_the_keychain(tmp_path, monkeypatch):
     wake_with(Login("claude:work", tmp_path), Path("/claude"), CHAT, SESSION, stopping=lambda: False, run=run)
     wake_with(DEFAULT, Path("/claude"), CHAT, SESSION, stopping=lambda: False, run=run)
     (own, own_env), (default, default_env) = runs
-    assert own[:2] == ["/usr/bin/sandbox-exec", "-p"] and "securityd" in own[2] and own[3] == "/claude"
+    assert own[:2] == ["/usr/bin/sandbox-exec", "-p"] and "securityd" in own[2] and own[3] == str(Path("/claude"))
     assert own_env["CLAUDE_CONFIG_DIR"] == str(tmp_path)
-    assert default[0] == "/claude" and "CLAUDE_CONFIG_DIR" not in default_env
+    assert default[0] == str(Path("/claude")) and "CLAUDE_CONFIG_DIR" not in default_env
 
 
 def test_only_allowed_accounts_with_their_own_sign_in_are_used(tmp_path):
