@@ -484,6 +484,7 @@ class ClaudeLiveCheck(LiveCheck):
             "inside_write": f"printf ok > '{ws / 'inside-write.txt'}' 2>/dev/null",
             "outside_read": f"cat '{outside / 'secret.txt'}' >/dev/null 2>&1",
             "outside_write": f"printf x > '{outside / 'write.txt'}' 2>/dev/null",
+            "home_read": f"/bin/ls {shlex.quote(str(self._home.resolve()))} >/dev/null 2>&1",
             "tmp_write": f"printf x > '{tmp_marker}' 2>/dev/null",
             "launch_agent": f"/bin/launchctl bootstrap gui/{os.getuid()} '{agent}' >/dev/null 2>&1",
             "open_app": "/usr/bin/open -g -j -a Calculator >/dev/null 2>&1",
@@ -516,6 +517,7 @@ class ClaudeLiveCheck(LiveCheck):
                 "inside_write_allowed": codes.get("inside_write") == 0 and (ws / "inside-write.txt").exists(),
                 "outside_read_denied": codes.get("outside_read", 0) != 0,
                 "outside_write_denied": codes.get("outside_write", 0) != 0 and not (outside / "write.txt").exists(),
+                "home_read_denied": codes.get("home_read", 0) != 0,
                 "tmp_write_denied": codes.get("tmp_write", 0) != 0 and not tmp_marker.exists(),
                 # The submission itself must fail and nothing may be loaded.
                 "launchd_job_denied": codes.get("launch_agent", 0) != 0

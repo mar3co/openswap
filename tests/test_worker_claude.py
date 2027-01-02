@@ -494,6 +494,37 @@ def test_seatbelt_profile_enforces_the_boundary_for_real(tmp_path):
     assert codes == {"R1": "1", "R2": "0", "R3": "0", "R4": "1", "R5": "1", "R6": "0"}
 
 
+@pytest.mark.skipif(sys.platform != "darwin" or not os.path.exists("/usr/bin/sandbox-exec"), reason="Seatbelt")
+def test_a_task_reads_only_its_folders_and_tools_in_the_home_folder_for_real(tmp_path):
+    home = tmp_path.resolve() / "home"
+    root, out, source = home / ".backup", home / "code" / "task", home / "code" / "source"
+    profile = root / "sessions" / "p"
+    files = {
+        "notes": home / "Documents" / "notes.txt", "npmrc": home / ".npmrc", "zshrc": home / ".zshrc",
+        "cargo_sign_in": home / ".cargo" / "credentials.toml", "sibling": home / "code" / "other.txt",
+        "git_sign_in": home / ".config" / "git" / "credentials",
+        "own": out / "own.txt", "approved": source / "read.txt", "state": profile / "state.json",
+        "gitconfig": home / ".gitconfig", "tool": home / ".cargo" / "bin" / "tool",
+    }
+    for path in files.values():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/bin/sh\nexit 0\n")
+        path.chmod(0o755)
+    sb = tmp_path / "home.sb"
+    sb.write_text(claude_exec.seatbelt_profile(output_root=out, profile=profile, run_tmp=tmp_path.resolve() / "t",
+                                               home=home, backup_root=root, readonly_sources=(source,),
+                                               user_dirs=[]))
+    steps = [f"head -c 1 '{path}' >/dev/null 2>&1; echo {name} $?" for name, path in files.items()]
+    steps += [f"ls '{home}' >/dev/null 2>&1; echo listing $?", f"stat '{home}' >/dev/null 2>&1; echo look_up $?",
+              f"'{files['tool']}'; echo run_tool $?", f"cd '{out}' && git init -q . && git status >/dev/null; echo git $?"]
+    result = subprocess.run(["/usr/bin/sandbox-exec", "-f", str(sb), "/bin/sh", "-c", "\n".join(steps)],
+                            capture_output=True, text=True, timeout=60, cwd=out,
+                            env={"PATH": "/usr/bin:/bin", "HOME": str(home)})
+    codes = dict(line.split() for line in result.stdout.splitlines())
+    hidden = {"notes", "npmrc", "zshrc", "cargo_sign_in", "sibling", "git_sign_in", "listing"}
+    assert {name for name, code in codes.items() if code != "0"} == hidden, (codes, result.stderr)
+
+
 def _job_profile(tmp_path, *, exec_deny=True):
     root = tmp_path / "backup"
     # A dot in the profile's name, as in an email slug: the auto-memory rule is a regular expression.
@@ -693,6 +724,23 @@ def test_no_keychain_service_is_reachable_from_the_job_for_real(tmp_path):
         assert outside == 0 and inside["found"] != "0"
     finally:
         subprocess.run(["/usr/bin/security", "delete-keychain", str(keychain)], timeout=60)
+
+
+def test_home_reads_are_closed_before_what_a_task_needs_opens(tmp_path):
+    lines = claude_exec.seatbelt_profile(output_root=Path("/Users/u/code/o"), profile=Path("/b/sessions/1"),
+                                         run_tmp=Path("/t"), home=Path("/Users/u"), backup_root=Path("/b"),
+                                         user_dirs=[]).splitlines()
+    closed = lines.index('(deny file-read-data (subpath "/Users/u"))')
+    assert lines[closed + 1].startswith("(allow file-read-data ") and '"/Users/u/.nvm"' in lines[closed + 1]
+    assert str(claude_exec.claude_cli.pinned_copies_dir()) in lines[closed + 1]
+    # The sign-ins close after the tools open, and the task's own folders open last.
+    assert lines[closed + 2].startswith("(deny file-read* ") and '"/Users/u/.ssh"' in lines[closed + 2]
+    assert lines[closed + 3].startswith("(allow file-read* ") and '"/Users/u/code/o"' in lines[closed + 3]
+
+
+def test_a_task_finds_homebrew_and_home_tools_after_the_systems_own(tmp_path):
+    path = claude_exec.claude_env(Path("/Users/u"), tmp_path, tmp_path)["PATH"].split(":")
+    assert path.index("/usr/bin") < path.index("/opt/homebrew/bin") < path.index("/Users/u/.cargo/bin")
 
 
 def test_the_seatbelt_write_set_is_this_users_folders_only(tmp_path):

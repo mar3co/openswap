@@ -2018,8 +2018,13 @@ instead of a tool list OpenSwap picks
   writes to the owner's working copy; the identity checks and
   case-insensitive path checks. These hold in every mode, including
   `bypassPermissions` and `danger-full-access`. Outside them a session can do
-  what `claude` or `codex` could do there, for example read files in your
-  home folder that its mode allows.
+  what `claude` or `codex` could do there.
+- **Your home folder.** A Claude task reads only its own folders, the approved
+  sources, caches, git's settings and installed developer tools there
+  (`HOME_TOOLS` in `claude_exec.py`). It does not read the shell's startup
+  files, so its `PATH` is a fixed list: the system's folders, Homebrew's and
+  the usual tool folders in your home folder. A tool that only a startup file
+  puts on the `PATH`, such as Node from `nvm`, needs its full path.
 - **The account's own sign-in.** Claude Code reads it from the profile's
   credentials file, so the Seatbelt profile cannot hide that file from the
   session. Claude's file tools are kept off it by deny rules OpenSwap adds to

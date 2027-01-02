@@ -31,9 +31,9 @@ recovery and retention this class reuses:
 - **Sandbox.** The CLI runs under ``sandbox-exec`` with a Seatbelt profile that
   holds whatever the mode, ``bypassPermissions`` included: writes only to the
   job folder (or the task's worktree), its own profile (never the files there
-  that configure later sessions), its temporary directory and caches; no
-  reads of the default Claude and Codex logins or of OpenSwap's backup root
-  other than this profile and the job folder; and no Keychain at all (no
+  that configure later sessions), its temporary directory and caches; in the
+  home folder, reads only of those, of the approved sources and of installed
+  developer tools (:data:`HOME_TOOLS`); and no Keychain at all (no
   ``security`` command, no Keychain service), so a shell command cannot read
   another account's sign-in, the default login or the worker's own keys. Claude
   Code finds a ``security`` that answers for an empty Keychain instead
@@ -114,6 +114,23 @@ echo "security: there is no Keychain here." >&2
 exit 1
 """
 LAUNCHCTL = "/bin/launchctl"
+# What a task may read in the home folder besides its own folders: installed developer tools,
+# their package caches, and git's settings. Never a place where tools keep a sign-in, such as
+# ``~/.npmrc``, ``~/.cargo/credentials.toml`` or the shell's startup files.
+HOME_TOOLS = (
+    ".asdf", ".bun", ".deno", ".fnm", ".nvm", ".pyenv", ".rbenv", ".rustup", ".sdkman", ".volta",
+    ".cargo/bin", ".cargo/git", ".cargo/registry", ".local/bin", ".local/lib", ".local/share/fnm",
+    ".local/share/mise", ".local/share/uv", ".npm/_cacache", "go/bin", "go/pkg", "Library/Python",
+    "Library/pnpm",
+)
+HOME_TOOL_FILES = (
+    ".CFUserTextEncoding", ".cargo/config.toml", ".config/git/attributes", ".config/git/config",
+    ".config/git/ignore", ".gitconfig",
+)
+# Where those tools are found. A task can't read the startup files that would add them.
+SYSTEM_TOOL_PATHS = ("/opt/homebrew/bin", "/usr/local/bin")
+HOME_TOOL_PATHS = (".local/bin", ".cargo/bin", ".bun/bin", ".deno/bin", ".volta/bin", ".asdf/shims",
+                   ".pyenv/shims", ".rbenv/shims", ".local/share/mise/shims", "go/bin", "Library/pnpm")
 MANAGED_CLAUDE_PATHS = (
     "/Library/Application Support/ClaudeCode/managed-settings.json",
     "/Library/Application Support/ClaudeCode/managed-mcp.json",
@@ -270,6 +287,10 @@ def seatbelt_profile(*, output_root: Path, profile: Path, run_tmp: Path, home: P
       frameworks need them). Never the profile files that configure later
       sessions (settings, memory, agents, commands, skills, hooks, plugins),
       so one task cannot widen the next.
+    - Reads in the home folder: only the above, the approved sources and
+      installed developer tools. Names and sizes stay visible, since tools
+      look at the folders above the one they work in; contents and folder
+      listings do not.
     - The other accounts, OpenSwap's own state and the owner's default
       Claude/Codex logins are neither readable nor writable.
     - No Keychain: the ``security`` tool cannot start and the Keychain's
@@ -293,6 +314,8 @@ def seatbelt_profile(*, output_root: Path, profile: Path, run_tmp: Path, home: P
     # ~/.ssh too: its keys would let a shell reach this Mac's sshd on any address and port.
     hidden = [home / ".claude", home / ".codex", home / ".ssh", backup_root]
     readable = [profile, output_root, *readonly_sources, *write_paths, *read_paths]
+    tools = [*support, *(home / name for name in HOME_TOOLS), claude_cli.pinned_copies_dir()]
+    tool_files = " ".join(f"(literal {_sb_string(home / name)})" for name in HOME_TOOL_FILES)
     configuration = [f"(literal {_sb_string(profile / name)})" for name in CLAUDE_PROFILE_CONFIG]
     # A subpath also covers the entry itself, so nothing can be renamed or
     # linked into place (``projects/`` holds each project's auto-memory).
@@ -313,6 +336,8 @@ def seatbelt_profile(*, output_root: Path, profile: Path, run_tmp: Path, home: P
         f"(deny file-write* {subpaths(hidden)} (literal {_sb_string(home / '.claude.json')}))",
         f"(allow file-write* {subpaths(own)})",
         f"(deny file-write* {' '.join(configuration)})",
+        f"(deny file-read-data (subpath {_sb_string(home)}))",
+        f"(allow file-read-data {subpaths(tools)} {tool_files})",
         f"(deny file-read* {subpaths(hidden)} (literal {_sb_string(home / '.claude.json')}))",
         f"(allow file-read* {subpaths(readable)})",
         f"(deny process-exec (literal {_sb_string(SECURITY_TOOL)}))",
@@ -418,7 +443,7 @@ def claude_env(home: Path, profile: Path, run_dir: Path) -> dict[str, str]:
     except (ImportError, KeyError, AttributeError):
         user = "user"
     return {
-        "PATH": claude_path(),
+        "PATH": ":".join([claude_path(), *SYSTEM_TOOL_PATHS, *(str(home / name) for name in HOME_TOOL_PATHS)]),
         # The real home: Claude Code finds the profile's Keychain item through it.
         "HOME": str(home),
         "CLAUDE_CONFIG_DIR": str(profile),
