@@ -1865,7 +1865,11 @@ its `settings.json` is one Claude Code would ignore (see
 default), `--settings` with deny rules that keep the file tools (`Read`,
 `Edit` and the search tools) off the profile's credentials file in every
 mode, and `--add-dir` for each approved read-only source, with the task on
-stdin and an allowlisted environment (no API keys). No tool list or mode is
+stdin and an allowlisted environment (no API keys). Temporary files go to
+a folder of the job's own, `openswap-task-…` in this user's temporary folder
+(`TMPDIR`, `CLAUDE_CODE_TMPDIR`, zsh's `TMPPREFIX`): a job can neither write to
+`/tmp` nor read the run's folder. Other jobs' ones are closed to it, and the
+worker removes the job's own once its stop is proven. No tool list or mode is
 OpenSwap's: Claude Code takes them from the profile's `settings.json`.
 The Seatbelt profile holds whatever the mode, `bypassPermissions` included.
 It allows writes only to the job's output folder (or the task's worktree and
@@ -1917,6 +1921,8 @@ Seatbelt profile can refuse (a read in the job folder must work; reads
 outside it, of a sentinel beside the other accounts' profiles and of
 `~/.claude.json` must fail; the job's own profile is readable, because Claude
 Code works from it).
+The work folder job must also run a shell command, and a shell must be able to
+read back what it wrote to the job's temporary folder and not list another job's.
 The tool surface gate reads Claude Code's `init` event (no MCP server, no API
 key, a reported permission mode). The `permissions` gate runs four short
 jobs with the profile's own settings left out (`--setting-sources ""`) so the
@@ -2018,8 +2024,14 @@ instead of a tool list OpenSwap picks
   writes to the owner's working copy; the identity checks and
   case-insensitive path checks. These hold in every mode, including
   `bypassPermissions` and `danger-full-access`. Outside them a session can do
-  what `claude` or `codex` could do there, for example read files in your
-  home folder that its mode allows.
+  what `claude` or `codex` could do there.
+- **Your home folder.** A Claude task reads only its own folders, the approved
+  sources, caches, git's settings and installed developer tools there
+  (`HOME_TOOLS` in `claude_exec.py`). It does not read the shell's startup
+  files, so its `PATH` is a fixed list: the system's folders, Homebrew's and
+  the usual tool folders in your home folder. A tool that only a startup file
+  puts on the `PATH`, such as Node from `nvm`, needs its full path, and one
+  that keeps its settings elsewhere in your home folder runs without them.
 - **The account's own sign-in.** Claude Code reads it from the profile's
   credentials file, so the Seatbelt profile cannot hide that file from the
   session. Claude's file tools are kept off it by deny rules OpenSwap adds to

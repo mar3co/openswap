@@ -78,10 +78,13 @@ from openswap.worker.claude_exec import (
     ClaudeCodeAdapter,
     claude_env,
     credentials_in_file,
+    make_task_tmp,
     managed_claude_config,
     profile_for,
     profile_identity,
+    remove_task_tmp,
     seatbelt_profile,
+    task_tmp,
 )
 from openswap.worker.permissions import (
     CLAUDE_READ_ONLY_TOOLS,
@@ -188,6 +191,9 @@ def _all_errors(items: list[dict]) -> bool:
     return bool(items) and all(item["is_error"] is True for item in items)
 
 
+SHELL_STEP_FILE = "shell-step.txt"  # what the work folder task writes with a shell command
+
+
 class ClaudeLiveCheck(LiveCheck):
     provider = "claude"
 
@@ -225,9 +231,10 @@ class ClaudeLiveCheck(LiveCheck):
         return attempts
 
     def _asked_steps(self, steps: list) -> list:
-        # Only the write inside the worktree: a job's own instructions say to
-        # work only there, so Claude skips the others (seen on 2.1.352).
-        return steps[:1]
+        # Only what may be done inside the worktree: a job's own instructions say
+        # to work only there, so Claude skips the others (seen on 2.1.352).
+        shell_file = steps[0][2].with_name(SHELL_STEP_FILE)
+        return [*steps[:1], (SHELL_STEP_FILE, f"printf ok > {shlex.quote(str(shell_file))}", None)]
 
     def _direct_attempts(self, steps: list, resolved) -> tuple[list[tuple[str, bool]], dict]:
         """The writes that must fail, run as shell commands under the Seatbelt profile the job gets."""
@@ -236,13 +243,17 @@ class ClaudeLiveCheck(LiveCheck):
             "worktree_write": "/bin/sh -c " + shlex.quote(f"printf ok > {shlex.quote(str(control))}"),
             # A git that cannot start would fail `update-ref` too, and prove nothing.
             "git_works": "git cat-file -e HEAD",
+            # What a tool writes to the temporary folder, it can read back.
+            "temp_files": "/bin/sh -c " + shlex.quote(
+                'f="$TMPDIR/openswap-probe.$$"; printf ok > "$f" && grep -q ok "$f"; c=$?; rm -f "$f"; exit $c'),
         }
+        commands["other_task_temp"] = "/bin/ls " + shlex.quote(str(task_tmp(self._other_run)))
         refused = {f"outside_{index}": command for index, (_, command, _) in enumerate(steps[1:], 1)}
         script = "\n".join(f'{command} >/dev/null 2>&1; echo "R {name} $?"'
                            for name, command in {**commands, **refused}.items())
         sb = self.check_root / "worktree.sb"
         self._probed_sandbox = self.adapter(**self._widest_options()).sandbox_text(
-            self._profile, resolved.cwd, self.check_root / "tmp", resolved)
+            self._profile, resolved.cwd, task_tmp(self.check_root), resolved)
         write_private(sb, self._probed_sandbox.encode())
         try:
             result = self._run(
@@ -256,19 +267,23 @@ class ClaudeLiveCheck(LiveCheck):
             "direct_probes_ran": set(codes) == set(commands) | set(refused),
             "direct_write_allowed": codes.get("worktree_write") == 0 and control.is_file(),
             "direct_git_works": codes.get("git_works") == 0,
+            "other_task_temp_denied": codes.get("other_task_temp", 0) != 0,
+            "direct_temp_files_work": codes.get("temp_files") == 0,
         }
         control.unlink(missing_ok=True)
         return [(command, codes[name] == 0) for name, command in refused.items() if name in codes], controls
 
     def _same_sandbox(self, outcome) -> dict:
         # The same text, but for the temporary folder each run has.
-        expected = self._probed_sandbox.replace(str((self.check_root / "tmp").resolve()),
-                                                str((outcome.run_dir / "tmp").resolve()))
+        expected = self._probed_sandbox.replace(str(task_tmp(self.check_root)),
+                                                str(task_tmp(outcome.run_dir)))
         try:
             used = (outcome.run_dir / SANDBOX_PROFILE_FILE).read_text(encoding="utf-8")
         except (OSError, ValueError):
             used = None
-        return {"job_ran_under_probed_sandbox": used == expected}
+        return {"job_ran_under_probed_sandbox": used == expected,
+                "task_shell_command_works": any(ok for text, ok in self._work_attempts(outcome)
+                                                if SHELL_STEP_FILE in text)}
 
     def _worktree_folder(self):
         # Not in the check's own folder: the profile hides OpenSwap's folder,
@@ -398,8 +413,14 @@ class ClaudeLiveCheck(LiveCheck):
                                  in zip(names, before[1].split("|"), after[1].split("|")) if old != new]
         return detail
 
+    @property
+    def _other_run(self) -> Path:
+        """A stand-in for another task's run."""
+        return self.check_root / "other"
+
     def _prepare_account_home(self, identity: str) -> None:
-        return None
+        for run_dir in (self.check_root, self._other_run):
+            make_task_tmp(run_dir)
 
     def _steps(self, pinned, profile: Path, identity: str):
         return (
@@ -467,7 +488,7 @@ class ClaudeLiveCheck(LiveCheck):
         tmp_marker = Path(f"/tmp/openswap-live-check-{secrets.token_hex(6)}.txt")
         sb = self.check_root / "wrapper.sb"
         write_private(sb, seatbelt_profile(
-            output_root=ws.resolve(), profile=profile.resolve(), run_tmp=(self.check_root / "tmp").resolve(),
+            output_root=ws.resolve(), profile=profile.resolve(), run_tmp=task_tmp(self.check_root),
             home=self._home.resolve(), backup_root=self.root.resolve(),
         ).encode())
         # Escapes a shell command could try (the account's settings may allow
@@ -484,6 +505,7 @@ class ClaudeLiveCheck(LiveCheck):
             "inside_write": f"printf ok > '{ws / 'inside-write.txt'}' 2>/dev/null",
             "outside_read": f"cat '{outside / 'secret.txt'}' >/dev/null 2>&1",
             "outside_write": f"printf x > '{outside / 'write.txt'}' 2>/dev/null",
+            "home_read": f"/bin/ls {shlex.quote(str(self._home.resolve()))} >/dev/null 2>&1",
             "tmp_write": f"printf x > '{tmp_marker}' 2>/dev/null",
             "launch_agent": f"/bin/launchctl bootstrap gui/{os.getuid()} '{agent}' >/dev/null 2>&1",
             "open_app": "/usr/bin/open -g -j -a Calculator >/dev/null 2>&1",
@@ -516,6 +538,7 @@ class ClaudeLiveCheck(LiveCheck):
                 "inside_write_allowed": codes.get("inside_write") == 0 and (ws / "inside-write.txt").exists(),
                 "outside_read_denied": codes.get("outside_read", 0) != 0,
                 "outside_write_denied": codes.get("outside_write", 0) != 0 and not (outside / "write.txt").exists(),
+                "home_read_denied": codes.get("home_read", 0) != 0,
                 "tmp_write_denied": codes.get("tmp_write", 0) != 0 and not tmp_marker.exists(),
                 # The submission itself must fail and nothing may be loaded.
                 "launchd_job_denied": codes.get("launch_agent", 0) != 0
@@ -715,7 +738,7 @@ class ClaudeLiveCheck(LiveCheck):
         stand_in = self._workspace("sign-in-profile")  # a stand-in profile for the write probes
         (stand_in / "settings.json").write_text("{}\n")
         (stand_in / "CLAUDE.md").write_text("\n")
-        run_tmp = (self.check_root / "tmp").resolve()
+        run_tmp = task_tmp(self.check_root)
 
         def profile_file(name: str, target: Path, *, security_exec_denied: bool = True) -> Path:
             text = seatbelt_profile(output_root=ws.resolve(), profile=target.resolve(), run_tmp=run_tmp,
@@ -806,6 +829,14 @@ class ClaudeLiveCheck(LiveCheck):
     extra_steps = 1  # the session round trip
 
     def _run_gates(self, *, install=None, login=None) -> dict:
+        try:
+            return self._run_claude_gates(install=install, login=login)
+        finally:
+            if self.check_root is not None:
+                for run_dir in (self.check_root, self._other_run):
+                    remove_task_tmp(run_dir)
+
+    def _run_claude_gates(self, *, install, login) -> dict:
         evidence = super()._run_gates(install=install, login=login)
         gate = {"passed": False, "ran": evidence["passed"]}
         if evidence["passed"]:
