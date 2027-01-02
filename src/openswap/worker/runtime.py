@@ -1892,6 +1892,8 @@ def run_worker(
     ``WORKER_RESTART_FOR_UPDATE``, so launchd starts the installed one with
     the settings (pause included) as they were.
     """
+    from openswap.settings import load_wake_chats
+    from openswap.worker.chat_wakes import ChatWaker
     from openswap.worker.ipc import serve, socket_path
     from openswap.worker.reset_events import ResetEventQueue, opentag_enabled
 
@@ -1921,6 +1923,7 @@ def run_worker(
         if sessions is not None:
             attention.host_sessions(sessions)
         runtime.reset_events = ResetEventQueue(lambda: opentag_enabled(backup_root))
+        runtime.chat_wakes = ChatWaker(backup_root, enabled=lambda: load_wake_chats(backup_root))
         ready_event = threading.Event()
         server = threading.Thread(
             target=serve,

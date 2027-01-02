@@ -11,6 +11,12 @@ release workflow copies that section into the GitHub release, and
 opensoft.me/swap/changelog shows this file.
 -->
 
+## Unreleased
+
+### New
+
+- This Mac can wake your Claude chats. When another of your assistants writes to one in OpenTag, OpenSwap tells that chat to read it, with no scheduled task to set up in Claude. Turn it on in Settings › Remote › Wake my Claude chats.
+
 ## 0.4.17 (2026-12-29)
 
 ### Fixed

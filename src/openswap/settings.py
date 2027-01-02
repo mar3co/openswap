@@ -805,6 +805,41 @@ def write_refused_origins(backup_root: Path, kinds) -> tuple[str, ...]:
         return _refused_origins_from_raw(raw)
 
 
+# Waking the owner's Claude chats for OpenTag (``openswap.worker.chat_wakes``), set on this Mac only.
+_WAKE_CHATS_KEY = "wakeClaudeChats"
+
+
+def load_wake_chats(backup_root: Path) -> bool:
+    """Whether this Mac wakes the owner's Claude chats: off by default, and when it can't be read."""
+    path = settings_path(Path(backup_root))
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    section = raw.get("worker") if isinstance(raw, dict) else None
+    return isinstance(section, dict) and section.get(_WAKE_CHATS_KEY) is True
+
+
+def write_wake_chats(backup_root: Path, enabled: bool) -> bool:
+    """Turn it on or off, keeping every other setting."""
+    if type(enabled) is not bool:
+        raise ValueError("the switch is a boolean")
+    path = settings_path(Path(backup_root))
+    with _settings_write_lock(Path(backup_root)):
+        raw = _read_raw_for_write(path)
+        raw["schemaVersion"] = raw.get("schemaVersion", SETTINGS_SCHEMA_VERSION)
+        section = raw.get("worker")
+        if not isinstance(section, dict):
+            section = {}
+        if enabled:
+            section[_WAKE_CHATS_KEY] = True
+        else:
+            section.pop(_WAKE_CHATS_KEY, None)
+        raw["worker"] = section
+        atomic_write_json(path, raw)
+    return enabled
+
+
 # Session attention (plan 025), set on this Mac only: whether this Mac tells the
 # control service when a session needs the owner, and whether it sends details.
 _ATTENTION_KEY = "attention"

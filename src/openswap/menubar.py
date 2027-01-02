@@ -1149,7 +1149,7 @@ def run(switcher, codex=None) -> int:
             """The worker snapshot Settings › Remote draws, with the setup window's folder
             lock and the session attention switches as saved now."""
             from openswap.attention import claude_launcher, other_launchers, recorded_programs
-            from openswap.settings import load_attention_settings
+            from openswap.settings import load_attention_settings, load_wake_chats
             from openswap.worker.attention import read_problems
 
             root = self.switcher.backup_dir
@@ -1168,6 +1168,7 @@ def run(switcher, codex=None) -> int:
                 status["setup_changing_folders"] = True
             policy = self._worker_policy
             if policy.control_service_url is not None:
+                status["attention"]["wake_chats"] = load_wake_chats(root)
                 status["linked"] = {"workspace": policy.control_service_workspace_label,
                                     "owner": policy.control_service_owner_label,
                                     "server": urlsplit(policy.control_service_url).netloc}
@@ -2762,6 +2763,8 @@ def run(switcher, codex=None) -> int:
                             "remote_attention_replies", "remote_attention_assistant_replies",
                             "remote_attention_slack_replies"):
                 self._toggle_attention(row_id)
+            elif row_id == "remote_wake_chats":
+                self._toggle_wake_chats()
             elif row_id == "kickoff_time":
                 self.on_kickoff_time(value)
                 # The popup already shows the pick; do not rebuild the page
@@ -2907,6 +2910,15 @@ def run(switcher, codex=None) -> int:
                 set_installed(paths.get_claude_config_home(), self.switcher.backup_dir, enable)
             except (ClaudeSwitchError, OSError) as e:
                 self._show_error(f"Couldn't change the Claude Code status line: {e}")
+
+        def _toggle_wake_chats(self) -> None:
+            from openswap.settings import load_wake_chats, write_wake_chats
+
+            root = self.switcher.backup_dir
+            try:
+                write_wake_chats(root, not load_wake_chats(root))
+            except (ClaudeSwitchError, OSError, ValueError) as e:
+                self._show_error(f"Couldn't change Wake my Claude chats: {e}")
 
         def _toggle_attention(self, row_id) -> None:
             """Settings › Remote › Sessions: flip one switch as saved now. Turning

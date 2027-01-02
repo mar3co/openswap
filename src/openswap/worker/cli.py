@@ -1729,7 +1729,7 @@ def _migration_message(exc: ClaudeSwitchError) -> str:
 
 _WORKER_COMMANDS = (
     "setup", "connect", "pair", "unpair", "status", "enable", "disable", "pause", "stop", "account", "workspace",
-    "worktrees", "permissions", "origins", "codex", "claude", "live", "live-check", "lease", "run",
+    "worktrees", "permissions", "origins", "wake-chats", "codex", "claude", "live", "live-check", "lease", "run",
     "submit-test", "refserver",
 )
 
@@ -2080,6 +2080,15 @@ def main(argv: list[str] | None = None, *, backup_root: Path | None = None) -> i
     origins_parser.add_argument("action", nargs="?", choices=("list", "refuse", "allow"))
     origins_parser.add_argument("kind", nargs="?", choices=("slack", "assistant", "portal", "test", "unspecified"))
     origins_parser.add_argument("--json", action="store_true")
+    wake_parser = commands.add_parser(
+        "wake-chats", help="let this Mac wake your Claude chats, or stop it",
+        description="When another of your assistants writes to one of your Claude chats in OpenTag, this Mac tells "
+                    "that chat to read it, with Claude Code's own `claude -p --cloud`. Off by default and set only "
+                    "here, never remotely. Works for the account Claude Code is signed in to, and for accounts "
+                    "allowed and signed in for tasks.",
+    )
+    wake_parser.add_argument("state", nargs="?", choices=("on", "off"))
+    wake_parser.add_argument("--json", action="store_true")
     worktrees_parser.add_argument("action", nargs="?", choices=("list", "prune"), default="list")
     worktrees_parser.add_argument("--force", action="store_true",
                                   help="with prune: also remove worktrees with uncommitted work or a lock")
@@ -2210,6 +2219,20 @@ def main(argv: list[str] | None = None, *, backup_root: Path | None = None) -> i
         return _worktrees_command(root, args)
     if args.command == "origins":
         return _origins_command(root, args)
+    if args.command == "wake-chats":
+        from openswap.settings import load_wake_chats, write_wake_chats
+
+        value = load_wake_chats(root)
+        if args.state is not None:
+            try:
+                _migrate_legacy_before_worker_state_change(root)
+                value = write_wake_chats(root, args.state == "on")
+            except (ClaudeSwitchError, OSError, RuntimeError, ValueError):
+                print(SETTINGS_MESSAGE, file=sys.stderr)
+                return 1
+        _write({"wake_chats": value}, as_json=args.json,
+               human="This Mac wakes your Claude chats." if value else "This Mac doesn't wake your Claude chats.")
+        return 0
     if args.command == "permissions":
         if args.limit is None:
             value = permission_override(root)
